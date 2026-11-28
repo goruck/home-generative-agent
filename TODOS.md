@@ -2148,6 +2148,25 @@ label pair ("Server URL" vs "Base URL").
 
 ## Model Providers
 
+### Reasoning-off warning (#1065): edge cases left after review
+
+**What:** The once-per-model warning in `core/utils.py` (`_note_reasoning_despite_off`, PR #1102) has six known gaps, all a rare or misdirected log line, never a behavior change:
+1. Ambiguity only compares exact `configurable["model"]` names. A cloud member configured by `model_name`, or an alias (`qwen3` vs `qwen3:latest`), sharing a tag with a reasoning-off Ollama fallback can blame the unused fallback.
+2. `_note_reasoning_despite_off` runs unguarded after every Sentinel call; nothing can make it raise today, but a raise would turn a good reply into a failure or mask the `TimeoutError`.
+3. `_THINK_TEXT` matches `<think>` anywhere; a device name containing `<think>` quoted in an explanation would warn once. Anchoring the match to the start of the reply would close it.
+4. gpt-oss gets `reasoning: False` from `reasoning_field` but cannot turn reasoning off and returns it in Ollama's `thinking` field (dropped by ChatOllama), so only the timeout warning fires, and its "pull the tag again" advice cannot help.
+5. Any reply resets the timeout count across categories: triage (10 s) timing out while explanations (30 s) still answer never reaches 3. Only matters when the reasoning is invisible (the `thinking` field case).
+6. Thinking models `_guess_ollama_reasoning` does not recognize get no `reasoning` key, so they are never covered.
+
+**Why:** Third review cycle of PR #1102 (2026-11-28); both adversarial passes said ship as-is and Lindo chose to ship and record these.
+
+**How to apply:** (1) collect `model or model_name` and normalize (lowercase, `:latest` when untagged) in `_reasoning_off_ollama_members` and on the echoed name; (2) wrap both calls in `run_sentinel_model_call` in `try/except Exception` with a debug log; (3) anchor `_THINK_TEXT` at `\A\s*`; (4) give gpt-oss (`OLLAMA_GPT_EFFORT`) its own text or leave it out; (5) key the count by (model, category); (6) docs note or a broader name guess.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** PR #1102 merged
+
+
 ### Direct embedding callers with a short limit never fail over
 
 **What:** Two callers call the embedding chain directly, not through the store, and bound it with a limit no longer than a provider's in `FallbackEmbeddings` (30 s plus 0.25 s per text, #969): the camera caption scan (`_RECENT_CAPTION_SCAN_TIMEOUT_SEC`, 10 s, `core/video_analyzer.py`, its `embeddings.aembed_documents`) and the embedding-size probe (`_PROBE_TIMEOUT_S`, 15 s, `core/embedding_store.py`). With a frozen primary and a healthy fallback, the caller cancels the call before the primary's limit fires. A cancel is not a failure, so nothing is recorded, no hold starts and the fallback is never tried there; the caption scan's dedup then fails open. This was already true before #969; it is not a regression. Calls through the store (memory and tool search, the tool-index top-up, caption writes) are not affected: LangGraph's batched store runs them in its own task, so a caller's limit only stops it waiting and the chain carries on.
