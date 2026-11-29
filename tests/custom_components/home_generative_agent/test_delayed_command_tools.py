@@ -39,6 +39,9 @@ from custom_components.home_generative_agent.agent.graph import (
     _run_ha_tool,
 )
 from custom_components.home_generative_agent.agent.helpers import (
+    START_TIMER_INTENT,
+    TIMER_COMMAND_SLOT,
+    _recognize_intents,
     command_sets_its_own_delay,
 )
 
@@ -297,6 +300,73 @@ async def home(
     return hass
 
 
+def _default_agent_recognize_target() -> str:
+    """Name the recognizer Home Assistant's own agent has in this version."""
+    from homeassistant.components.conversation.default_agent import (  # noqa: PLC0415
+        DefaultAgent,
+    )
+
+    name = (
+        "async_recognize_intents"  # Home Assistant 2026.12 and later
+        if hasattr(DefaultAgent, "async_recognize_intents")
+        else "async_recognize_intent"
+    )
+    return f"homeassistant.components.conversation.default_agent.DefaultAgent.{name}"
+
+
+def _recognized(name: str, *slots: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        intent=SimpleNamespace(name=name), entities=dict.fromkeys(slots)
+    )
+
+
+_TIMER_WITH_COMMAND = _recognized(START_TIMER_INTENT, "minutes", TIMER_COMMAND_SLOT)
+
+
+async def test_recognizer_before_2026_12_gives_one_result() -> None:
+    """Home Assistant 2026.11 and earlier: one result, or None."""
+    agent = SimpleNamespace(
+        async_recognize_intent=AsyncMock(return_value=_TIMER_WITH_COMMAND)
+    )
+    assert await _recognize_intents(agent, object()) == [_TIMER_WITH_COMMAND]
+    agent.async_recognize_intent.return_value = None
+    assert await _recognize_intents(agent, object()) == []
+
+
+async def test_recognizer_since_2026_12_gives_every_candidate() -> None:
+    """Home Assistant 2026.12: the candidates it tries, in order; all are kept."""
+    other = _recognized("HassTurnOn", "name")
+    agent = SimpleNamespace(
+        async_recognize_intents=AsyncMock(return_value=[other, _TIMER_WITH_COMMAND]),
+        async_recognize_intent=AsyncMock(side_effect=AssertionError("not used")),
+    )
+    assert await _recognize_intents(agent, object()) == [other, _TIMER_WITH_COMMAND]
+
+
+@pytest.mark.parametrize(
+    ("candidates", "expected"),
+    [
+        ([_recognized("HassTurnOn", "name"), _TIMER_WITH_COMMAND], True),
+        ([_recognized(START_TIMER_INTENT, "minutes")], False),
+        ([], False),
+    ],
+)
+async def test_any_timer_candidate_with_a_command_counts(
+    home: HomeAssistant, candidates: list[SimpleNamespace], *, expected: bool
+) -> None:
+    """A later candidate HA may fall back to counts; a plain timer does not."""
+    helpers_module = sys.modules[command_sets_its_own_delay.__module__]
+    with patch.object(
+        helpers_module, "_recognize_intents", AsyncMock(return_value=candidates)
+    ):
+        assert (
+            await command_sets_its_own_delay(
+                home, "anything", language="en", device_id=None
+            )
+            is expected
+        )
+
+
 async def test_command_naming_its_delay_is_read_as_a_timer(home: HomeAssistant) -> None:
     """Home Assistant's agent would start a second timer for this command."""
     assert await command_sets_its_own_delay(
@@ -318,8 +388,7 @@ async def test_command_alone_is_not(home: HomeAssistant, command: str) -> None:
 async def test_unreadable_command_is_left_to_the_gate(home: HomeAssistant) -> None:
     """A failure reading the command answers False: the PIN gate still holds it."""
     with patch(
-        "homeassistant.components.conversation.default_agent.DefaultAgent."
-        "async_recognize_intent",
+        _default_agent_recognize_target(),
         side_effect=RuntimeError("boom"),
     ):
         assert not await command_sets_its_own_delay(
@@ -508,8 +577,7 @@ async def test_unreadable_command_is_warned_about_once(
     with (
         patch.object(helpers_module, "_DELAY_CHECK_WARNED", new=False),
         patch(
-            "homeassistant.components.conversation.default_agent.DefaultAgent."
-            "async_recognize_intent",
+            _default_agent_recognize_target(),
             side_effect=RuntimeError("boom"),
         ),
     ):
