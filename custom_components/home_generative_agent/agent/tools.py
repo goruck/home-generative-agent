@@ -1897,36 +1897,55 @@ def _is_numeric_series(state_values: list[dict[str, str]]) -> bool:
 
 
 _SUMMARY_MAX_STATES = 10
+# A return to a state this soon after leaving it is flagged as a possible
+# sensor bounce. Duration alone cannot tell a bounce from a real event: on the
+# box's front door (#1103) a 0-4 s "closed" read inside one opening sat next
+# to real 4 s openings, so a quick return is still counted, only flagged.
+_QUICK_REENTRY = timedelta(seconds=10)
 
 
-def _summarize_state_changes(
+def _summarize_state_changes(  # noqa: PLR0912
     data: list[dict[str, str]],
     period: tuple[datetime, datetime] | None = None,
     limit: int = HISTORY_TOOL_CONTEXT_LIMIT,
 ) -> dict[str, Any]:
     """
-    Return a discrete history, or its latest changes and a summary of all.
+    Return a discrete history's changes and a summary of each state.
 
     Sampling every Nth entry of a history that alternates (off, on, off, ...)
     with an even N kept one state only, so a light that toggled 100 times
     read as never on (#715). Rows that repeat the previous state (a
     thermostat records one per attribute update) are dropped first, so the
-    limit counts changes. Over `limit` changes, the latest `limit` are kept
-    whole, and each state gets, over the whole period: how many times it was
-    entered, when first and last, and the minutes spent in it. A blip to
-    unavailable or unknown and back does not count as entering the state
-    again.
+    limit counts changes. Over `limit` changes, only the latest `limit` are
+    listed.
+
+    Each state also gets, over the whole period: how many times it was
+    entered, when first and last, and the minutes spent in it. The model used
+    to count a short list itself, and qwen3.8 gave 9, 10 and 13 for the same
+    14 door openings (#1103). A short history with more distinct states than
+    the summary keeps (a timestamp sensor, a media player's sources) is
+    returned as the list alone, since a summary capped at
+    `_SUMMARY_MAX_STATES` would leave some out. The state at the start of the
+    period is marked ``in_state_at_start``: it was not entered in the period,
+    so its ``times_entered`` does not count it. A blip to unavailable or
+    unknown and back does not count as entering the state again. A return to
+    a state within `_QUICK_REENTRY` of leaving it is counted and also tallied
+    in ``quick_reentries``, so the answer can mention a possible bounce.
     """
     changes: list[dict[str, str]] = []
     for value in _state_values(data):
         if not changes or value["state"] != changes[-1]["state"]:
             changes.append(value)
-    if len(changes) <= limit:
+    truncated = len(changes) > limit
+    if not changes or (
+        not truncated and len({c["state"] for c in changes}) > _SUMMARY_MAX_STATES
+    ):
         return {"values": changes}
 
     times = [dt_util.parse_datetime(c["last_changed"]) for c in changes]
     start, end = period or (times[0], times[-1])
     stats: dict[str, dict[str, Any]] = {}
+    left_at: dict[str, datetime] = {}
     previous_known: str | None = None
     for i, change in enumerate(changes):
         state = change["state"]
@@ -1940,26 +1959,46 @@ def _summarize_state_changes(
             entry["times_entered"] += 1
             entry.setdefault("first_entered", change["last_changed"])
             entry["last_entered"] = change["last_changed"]
+            left = left_at.get(state)
+            if (
+                not unavailable
+                and left is not None
+                and began is not None
+                and began - left <= _QUICK_REENTRY
+            ):
+                entry["quick_reentries"] = entry.get("quick_reentries", 0) + 1
+        if i and began is not None:
+            left_at[changes[i - 1]["state"]] = began
         if not unavailable:
             previous_known = state
+    stats[changes[0]["state"]]["in_state_at_start"] = True
     ranked = sorted(stats.items(), key=lambda kv: -kv[1]["minutes_in_state"])
     states = {
         state: {**entry, "minutes_in_state": round(entry["minutes_in_state"], 1)}
         for state, entry in ranked[:_SUMMARY_MAX_STATES]
     }
-    note = (
-        f"{len(changes)} state changes in this period; values lists only the "
-        f"latest {limit}. states covers the whole period: times_entered, "
-        "first_entered, last_entered and minutes_in_state per state."
-    )
+    notes: list[str] = []
+    if truncated:
+        notes.append(
+            f"{len(changes)} state changes in this period; values lists only "
+            f"the latest {limit}. states covers the whole period: times_entered, "
+            "first_entered, last_entered and minutes_in_state per state."
+        )
+    if any("quick_reentries" in entry for entry in states.values()):
+        notes.append(
+            "times_entered is the count. quick_reentries is how many of those "
+            f"came within {int(_QUICK_REENTRY.total_seconds())} s of leaving "
+            "the state; mention them as possible sensor bounces, do not "
+            "subtract them."
+        )
     if start is not None and times[0] is not None and times[0] > start:
-        note += f" No history before {changes[0]['last_changed']}."
-    return {
-        "state_at_start": changes[0],
-        "states": states,
-        "values": changes[-limit:],
-        "note": note,
-    }
+        notes.append(f"No history before {changes[0]['last_changed']}.")
+    result: dict[str, Any] = {"states": states, "values": changes[-limit:]}
+    if truncated:
+        result = {"state_at_start": changes[0], **result}
+    if notes:
+        result["note"] = " ".join(notes)
+    return result
 
 
 def _gen_dict_extract(key: str, var: dict) -> Generator[str]:
@@ -2239,11 +2278,16 @@ async def get_entity_history(  # noqa: D417
                     {"state": "on", "last_changed": "2025-07-24T04:47:28-0700"},
                     ...]}
             }.
-        When a device changed state more times than can be listed, its entry
-        lists only the latest changes in "values" and adds "state_at_start",
-        "states" (for each state over the whole period: times_entered,
-        first_entered, last_entered, minutes_in_state) and a "note". Answer
-        counts, first times and durations from "states".
+        A device whose states are not numbers usually also gets "states": for
+        each state over the whole period, times_entered, first_entered,
+        last_entered, minutes_in_state, in_state_at_start for the state it
+        was already in when the period began (not counted in times_entered),
+        and quick_reentries when it came back within seconds. A "note" may
+        explain more. When "states" is present, answer counts, first times
+        and durations from it, not by counting "values". When a device
+        changed state more times than can be listed, "values" lists only the
+        latest changes and "state_at_start" gives the state the period began
+        in.
         On error, returns {"error": "<description>"} so the model can report the
         problem to the user (e.g. ambiguous entity name) and request clarification.
 
