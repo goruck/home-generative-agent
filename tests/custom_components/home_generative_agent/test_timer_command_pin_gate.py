@@ -305,8 +305,18 @@ async def _timer_manager_call(manager: Any, name: str, *args: Any) -> None:
         getattr(manager, name)(*args)
 
 
-@pytest.mark.parametrize("paused", [False, True])
-@pytest.mark.parametrize(("intent_type", "slots"), _TIMER_CHANGES)
+# Each change from a state it applies in: pausing a paused timer or resuming
+# a running one leaves it as it is whatever the matcher does.
+_TIMER_CHANGE_CASES = [
+    pytest.param(intent_type, slots, paused, id=f"{intent_type}-{state}")
+    for intent_type, slots in _TIMER_CHANGES
+    for paused, state in ((False, "running"), (True, "paused"))
+    if not (intent_type == "HassPauseTimer" and paused)
+    and not (intent_type == "HassUnpauseTimer" and not paused)
+]
+
+
+@pytest.mark.parametrize(("intent_type", "slots", "paused"), _TIMER_CHANGE_CASES)
 async def test_timer_intents_cannot_reach_a_command_timer(
     hass: HomeAssistant, intent_type: str, slots: dict[str, Any], *, paused: bool
 ) -> None:
@@ -318,17 +328,25 @@ async def test_timer_intents_cannot_reach_a_command_timer(
     reaches the approved command only if Home Assistant's matcher does. It
     skips such timers (2026.8 to 2026.12). If this fails, hold those intents
     in `_is_critical_action` when a targeted timer carries a command.
+
+    Set up as the control below, on a timer device and called from it, so
+    the command is the only difference: an error from a call with no device
+    cannot pass this test.
     """
     from homeassistant.components.intent.const import (  # noqa: PLC0415
         TIMER_DATA,
+    )
+    from homeassistant.components.intent.timers import (  # noqa: PLC0415
+        async_register_timer_handler,
     )
     from homeassistant.helpers import intent  # noqa: PLC0415
 
     assert await async_setup_component(hass, "homeassistant", {})
     assert await async_setup_component(hass, "intent", {})
     manager = hass.data[TIMER_DATA]
+    unregister = async_register_timer_handler(hass, "satellite", lambda *_: None)
     timer_id = manager.start_timer(
-        None,
+        "satellite",
         None,
         10,
         None,
@@ -343,7 +361,9 @@ async def test_timer_intents_cannot_reach_a_command_timer(
         before = (timer.seconds, timer.is_active)
 
         with contextlib.suppress(intent.IntentHandleError):
-            await intent.async_handle(hass, "test", intent_type, slots)
+            await intent.async_handle(
+                hass, "test", intent_type, slots, device_id="satellite"
+            )
 
         assert timer_id in manager.timers
         timer = manager.timers[timer_id]
@@ -351,6 +371,7 @@ async def test_timer_intents_cannot_reach_a_command_timer(
     finally:
         if timer_id in manager.timers:
             await _timer_manager_call(manager, "cancel_timer", timer_id)
+        unregister()
 
 
 def _plain_timer_changed(
