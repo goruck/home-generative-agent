@@ -2,16 +2,16 @@
 
 ## Agent
 
-### A timer that carries a PIN-approved command can be changed without the PIN
+### Naming this agent in the LLM context moves delayed commands onto it
 
-**What:** After the PIN approves a timer's `conversation_command` (#1087), `HassDecreaseTimer`, `HassUnpauseTimer`, `HassCancelTimer` and `HassCancelAllTimers` still pass the gate: they are in `READ_ONLY_INTENTS` (`agent/helpers.py`). A later turn can bring the approved command forward to a time the user did not approve (decrease, unpause), or drop a protective one ("lock the front door in 10 minutes") without asking.
+**What:** The delayed-command hold (#1087) assumes Home Assistant runs a timer's `conversation_command` (and 2026.12's `intent__schedule_command`) on its own agent, past this gate, because `LLMContext` (`conversation.py`, `_async_handle_message`) sets no `agent_id`. Setting one makes HA 2026.12 offer `intent__schedule_command` and run the command on this agent, in a new conversation with nobody to answer a second PIN prompt, so the approved command would be parked and never run. `command_sets_its_own_delay` (`agent/helpers.py`, #1099) reads the command on HA's own agent for the same reason.
 
-**Why:** Claude adversarial pass, pass 3 of the #1087 review (2026-11-26). Lindo chose to show the delay in the PIN line in #1087 and leave this as a follow-up. Related coupling from the same review: the hold assumes the command runs past this gate because `LLMContext` (`conversation.py`, `_async_handle_message`) sets no `agent_id`. Setting one makes HA 2026.12 offer `intent__schedule_command` and run the command on this agent, in a new conversation with nobody to answer a second PIN prompt, so the approved command would be parked and never run.
+**Why:** Claude adversarial pass, pass 3 of the #1087 review (2026-11-26). The other half of that finding, that `HassDecreaseTimer`, `HassUnpauseTimer`, `HassCancelTimer` and `HassCancelAllTimers` could change an approved command without the PIN, does not happen: HA's timer matcher skips timers that carry a command (2026.8.0 to 2026.12.0b2, checked 2026-11-29). `test_timer_intents_cannot_reach_a_command_timer` (`test_timer_command_pin_gate.py`) pins that; if it ever fails, hold those intents in `_is_critical_action` when a targeted timer carries a command.
 
-**How to apply:** In `_is_critical_action`, for those four intents, find the targeted timers through HA's `TimerManager` (`hass.data[TIMER_DATA]`, matched by device id and name as `_find_timer` does) and hold when any carries a `conversation_command`. Before anyone sets `agent_id`, decide how a delayed command that comes back to this agent is handled (carry the approval with it, or refuse it). The same change must update `command_sets_its_own_delay` (`agent/helpers.py`, #1099), which reads the command on Home Assistant's own agent to catch a doubled delay: with `agent_id` set, the command would run on this agent instead.
+**How to apply:** Before anyone sets `agent_id`, decide how a delayed command that comes back to this agent is handled (carry the approval with it, or refuse it), and update `command_sets_its_own_delay` to read the command as this agent will. `test_agent_llm_context_names_no_agent` trips on the change.
 
 **Effort:** M
-**Priority:** P2
+**Priority:** P3
 **Depends on:** None
 
 ### An always-included short name is not checked against exclusions after the lookup

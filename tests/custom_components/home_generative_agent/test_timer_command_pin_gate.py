@@ -11,6 +11,7 @@ unlocked it with no PIN.
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -279,3 +280,127 @@ async def test_a_remote_timer_shows_the_whole_command_and_server(
         describe_pending_action(home, action)
         == f'run "{command}" in 0:10:00 on "Upstairs HA"'
     )
+
+
+# The timer intents a later turn could use to change an approved command:
+# bring it forward, pause, resume or drop it. Aimed at the command timer by
+# its name. They stay ungated (READ_ONLY_INTENTS) because Home Assistant's
+# timer matcher skips a timer that carries a command.
+_TIMER_CHANGES = [
+    ("HassCancelTimer", {"name": {"value": "door"}}),
+    ("HassCancelAllTimers", {}),
+    ("HassDecreaseTimer", {"name": {"value": "door"}, "minutes": {"value": 9}}),
+    ("HassIncreaseTimer", {"name": {"value": "door"}, "minutes": {"value": 9}}),
+    ("HassPauseTimer", {"name": {"value": "door"}}),
+    ("HassUnpauseTimer", {"name": {"value": "door"}}),
+]
+
+
+async def _timer_manager_call(manager: Any, name: str, *args: Any) -> None:
+    """Call a TimerManager method under its sync (<= 2026.11) or async name."""
+    method = getattr(manager, f"async_{name}", None)
+    if method is not None:
+        await method(*args)
+    else:
+        getattr(manager, name)(*args)
+
+
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize(("intent_type", "slots"), _TIMER_CHANGES)
+async def test_timer_intents_cannot_reach_a_command_timer(
+    hass: HomeAssistant, intent_type: str, slots: dict[str, Any], *, paused: bool
+) -> None:
+    """
+    Tripwire: a timer intent never changes a timer that carries a command.
+
+    The PIN approves a timer's command and its delay when the timer starts.
+    The timer intents that change a timer are left ungated, so a later turn
+    reaches the approved command only if Home Assistant's matcher does. It
+    skips such timers (2026.8 to 2026.12). If this fails, hold those intents
+    in `_is_critical_action` when a targeted timer carries a command.
+    """
+    from homeassistant.components.intent.const import (  # noqa: PLC0415
+        TIMER_DATA,
+    )
+    from homeassistant.helpers import intent  # noqa: PLC0415
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert await async_setup_component(hass, "intent", {})
+    manager = hass.data[TIMER_DATA]
+    timer_id = manager.start_timer(
+        None,
+        None,
+        10,
+        None,
+        language="en",
+        name="door",
+        conversation_command="unlock the front door",
+    )
+    try:
+        if paused:
+            await _timer_manager_call(manager, "pause_timer", timer_id)
+        timer = manager.timers[timer_id]
+        before = (timer.seconds, timer.is_active)
+
+        with contextlib.suppress(intent.IntentHandleError):
+            await intent.async_handle(hass, "test", intent_type, slots)
+
+        assert timer_id in manager.timers
+        timer = manager.timers[timer_id]
+        assert (timer.seconds, timer.is_active) == before
+    finally:
+        if timer_id in manager.timers:
+            await _timer_manager_call(manager, "cancel_timer", timer_id)
+
+
+def _plain_timer_changed(
+    intent_type: str, before: tuple[int, bool], after: tuple[int, bool] | None
+) -> bool:
+    if intent_type in {"HassCancelTimer", "HassCancelAllTimers"}:
+        return after is None
+    assert after is not None
+    return {
+        "HassDecreaseTimer": after[0] < before[0],
+        "HassIncreaseTimer": after[0] > before[0],
+        "HassPauseTimer": before[1] and not after[1],
+        "HassUnpauseTimer": not before[1] and after[1],
+    }[intent_type]
+
+
+@pytest.mark.parametrize(("intent_type", "slots"), _TIMER_CHANGES)
+async def test_the_same_timer_intents_change_a_plain_timer(
+    hass: HomeAssistant, intent_type: str, slots: dict[str, Any]
+) -> None:
+    """Control for the tripwire: the same calls do change a plain timer."""
+    from homeassistant.components.intent.const import (  # noqa: PLC0415
+        TIMER_DATA,
+    )
+    from homeassistant.components.intent.timers import (  # noqa: PLC0415
+        async_register_timer_handler,
+    )
+    from homeassistant.helpers import intent  # noqa: PLC0415
+
+    assert await async_setup_component(hass, "homeassistant", {})
+    assert await async_setup_component(hass, "intent", {})
+    manager = hass.data[TIMER_DATA]
+    unregister = async_register_timer_handler(hass, "satellite", lambda *_: None)
+    timer_id = manager.start_timer(
+        "satellite", None, 10, None, language="en", name="door"
+    )
+    try:
+        if intent_type == "HassUnpauseTimer":
+            await _timer_manager_call(manager, "pause_timer", timer_id)
+        timer = manager.timers[timer_id]
+        before = (timer.seconds, timer.is_active)
+
+        await intent.async_handle(
+            hass, "test", intent_type, slots, device_id="satellite"
+        )
+
+        timer = manager.timers.get(timer_id)
+        after = None if timer is None else (timer.seconds, timer.is_active)
+        assert _plain_timer_changed(intent_type, before, after)
+    finally:
+        if timer_id in manager.timers:
+            await _timer_manager_call(manager, "cancel_timer", timer_id)
+        unregister()
