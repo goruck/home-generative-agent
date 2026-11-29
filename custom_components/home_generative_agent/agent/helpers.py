@@ -2827,8 +2827,8 @@ async def command_sets_its_own_delay(
     user's trigger runs instead of the built-in sentence).
 
     Home Assistant runs the command on its own agent because this integration
-    names none in its LLM context (see TODOS.md, "A timer that carries a
-    PIN-approved command"); if it ever names itself, this must read the
+    names none in its LLM context (see TODOS.md, "Naming this agent in the
+    LLM context"); if it ever names itself, this must read the
     command as that agent will.
 
     It only decides whether the model is asked to drop the delay: anything

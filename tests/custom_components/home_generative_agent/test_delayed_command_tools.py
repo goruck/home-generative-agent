@@ -639,7 +639,8 @@ def test_agent_llm_context_names_no_agent() -> None:
     Home Assistant runs a timer's command on the agent the LLM context names,
     and this integration names none, so it runs on Home Assistant's own agent
     (`command_sets_its_own_delay`). Naming one moves it to this agent: update
-    that check and the PIN hold (TODOS.md) in the same change, then this test.
+    that check and the PIN hold (TODOS.md, "Naming this agent in the LLM
+    context") in the same change, then this test.
     """
     tree = ast.parse(_CONVERSATION_SOURCE.read_text(encoding="utf-8"))
     contexts = [
