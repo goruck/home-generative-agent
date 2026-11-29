@@ -2864,7 +2864,7 @@ async def command_sets_its_own_delay(
         # Only matches: the trigger's actions run when the command is handled.
         if await agent.async_recognize_sentence_trigger(user_input) is not None:
             return False
-        result = await agent.async_recognize_intent(user_input)
+        results = await _recognize_intents(agent, user_input)
     except Exception:  # advisory only: the PIN gate still holds the call
         if not _DELAY_CHECK_WARNED:
             _DELAY_CHECK_WARNED = True
@@ -2874,11 +2874,27 @@ async def command_sets_its_own_delay(
                 exc_info=True,
             )
         return False
-    return (
-        result is not None
-        and getattr(result.intent, "name", None) == START_TIMER_INTENT
+    return any(
+        getattr(result.intent, "name", None) == START_TIMER_INTENT
         and TIMER_COMMAND_SLOT in (getattr(result, "entities", None) or {})
+        for result in results
     )
+
+
+async def _recognize_intents(agent: Any, user_input: Any) -> list[Any]:
+    """
+    Return the intents Home Assistant's own agent may run for `user_input`.
+
+    Home Assistant 2026.12 returns the candidates it tries in order
+    (`async_recognize_intents`); before, one result or None
+    (`async_recognize_intent`). Any candidate counts: one read as a timer that
+    carries a command only asks the model to take the delay out of the
+    command, which never harms it.
+    """
+    if (recognize_all := getattr(agent, "async_recognize_intents", None)) is not None:
+        return list(await recognize_all(user_input))
+    result = await agent.async_recognize_intent(user_input)
+    return [] if result is None else [result]
 
 
 # The first failure of `command_sets_its_own_delay` is warned about, once.
