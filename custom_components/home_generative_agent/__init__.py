@@ -371,6 +371,10 @@ from .core.provider_recheck import (
     endpoint_label,
 )
 from .core.provider_stall import ProviderStallTracker
+from .core.retired_model_guard import (
+    async_clear_retired_model_issue,
+    async_setup_retired_model_issue,
+)
 from .core.runtime import HGAConfigEntry, HGAData
 from .core.subentry_resolver import (
     KEYED_PROVIDER_TYPES,
@@ -381,6 +385,7 @@ from .core.subentry_resolver import (
     legacy_model_provider_configs,
     provider_credential,
     resolve_fallback_chains,
+    resolve_feature_configs,
     resolve_model_provider_configs,
     resolve_runtime_options,
     split_embedding_chain,
@@ -2366,6 +2371,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     register_memory_services(hass, entry, _register_entry_service)
     _ensure_default_feature_subentries(hass, entry)
     _assign_first_provider_if_needed(hass, entry)
+
+    # Setup saved the default model into each feature, so an install made
+    # before #1108 still runs gpt-5 / gpt-5-nano after OpenAI shuts them down;
+    # nothing else tells the user which feature to change (#1110). Synced
+    # first, from saved settings alone (no network), so a reload whose setup
+    # fails later (database down) still drops a line for a model the user has
+    # changed. A timer re-checks at each shutdown date while the entry is up.
+    # It only reports, so a fault in it must never fail setup.
+    try:
+        saved_options = {**entry.data, **entry.options}
+        saved_providers = resolve_model_provider_configs(entry, saved_options)
+        async_setup_retired_model_issue(
+            hass,
+            entry,
+            resolve_feature_configs(entry, saved_providers, saved_options),
+            saved_providers,
+        )
+    except Exception:
+        LOGGER.exception("Could not check features for retired OpenAI models")
 
     db_uri = build_database_uri_from_entry(entry)
 
@@ -5822,7 +5846,7 @@ async def _cancel_build_watch(rd: HGAData) -> None:
         await _cancel_and_wait(note, "embedding writer note")
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:  # noqa: PLR0915
     """Unload the config entry."""
     # Platforms come down FIRST, and a refusal aborts before anything is torn
     # down. Every teardown below is irreversible — the engines set a one-way
@@ -5921,9 +5945,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
-    # Same for the left-out and the held embedding fallbacks: setup re-syncs
-    # them, so a reload keeps the user's dismissal; a disable drops them.
+    # Same for the left-out and the held embedding fallbacks and the retired
+    # OpenAI model issues (#1110): setup re-syncs them, so a reload keeps the
+    # user's dismissal; a disable drops them.
     if entry.disabled_by is not None:
+        async_clear_retired_model_issue(hass, entry.entry_id)
         async_clear_other_model_fallback_issue(hass, entry.entry_id)
         async_clear_other_build_fallback_issue(hass, entry.entry_id)
         async_clear_held_fallback_issue(hass, entry.entry_id)
@@ -5947,6 +5973,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     """
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
+    async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
     async_clear_other_model_fallback_issue(hass, entry.entry_id)

@@ -1,0 +1,464 @@
+# ruff: noqa: S101
+"""
+Tests for the repair issues on a feature that runs a retired OpenAI model.
+
+Setup saves the default model into each feature, so an install made before
+#1108 still runs gpt-5 / gpt-5-nano after OpenAI shuts them down on
+2026-12-11, and nothing says which feature to change (#1110).
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast, get_args
+from unittest.mock import patch
+
+import pytest
+from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
+
+import custom_components.home_generative_agent as hga_component
+from custom_components.home_generative_agent.const import (
+    CHAT_MODEL_OPENAI_SUPPORTED,
+    CONF_FEATURE_MODEL_NAME,
+    DOMAIN,
+    SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+    VLM_OPENAI_SUPPORTED,
+)
+from custom_components.home_generative_agent.core.retired_model_guard import (
+    ISSUE_RETIRED_OPENAI_MODEL,
+    ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
+    RETIRED_OPENAI_MODELS,
+    async_clear_retired_model_issue,
+    async_setup_retired_model_issue,
+    async_sync_retired_model_issue,
+    issue_id,
+    retired_model_uses,
+    retirement_for,
+)
+from custom_components.home_generative_agent.core.subentry_types import (
+    FeatureConfig,
+    ModelProviderConfig,
+)
+
+from .test_fallback_setup import _fallback_setup_data, _patch_setup_dependencies
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+ENTRY_ID = "entry-1"
+NOW = "custom_components.home_generative_agent.core.retired_model_guard.dt_util.now"
+GPT5 = dt.date(2026, 12, 11)
+O4 = dt.date(2026, 10, 23)
+
+
+def _warning(day: dt.date, entry_id: str = ENTRY_ID) -> str:
+    return issue_id(ISSUE_RETIRED_OPENAI_MODEL, day, entry_id)
+
+
+def _error(day: dt.date, entry_id: str = ENTRY_ID) -> str:
+    return issue_id(ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN, day, entry_id)
+
+
+ALL_IDS = [_warning(GPT5), _error(GPT5), _warning(O4), _error(O4)]
+
+
+def _provider(entry_id: str, provider_type: str) -> ModelProviderConfig:
+    return ModelProviderConfig(
+        entry_id=entry_id,
+        name=entry_id,
+        provider_type=cast("Any", provider_type),
+        capabilities={"chat", "vlm", "summarization"},
+        data={"settings": {}},
+    )
+
+
+PROVIDERS = {
+    "openai1": _provider("openai1", "openai"),
+    "compat1": _provider("compat1", "openai_compatible"),
+    "ollama1": _provider("ollama1", "ollama"),
+}
+
+
+def _feature(feature_type: str, provider_id: str, model: str | None) -> FeatureConfig:
+    return FeatureConfig(
+        entry_id=f"{feature_type}-{provider_id}",
+        name=feature_type,
+        feature_type=feature_type,
+        model_provider_id=provider_id,
+        model={CONF_FEATURE_MODEL_NAME: model} if model else {},
+        config={},
+    )
+
+
+def _features(*features: FeatureConfig) -> dict[str, FeatureConfig]:
+    return {f.entry_id: f for f in features}
+
+
+GPT5_CONVERSATION = _features(_feature("conversation", "openai1", "gpt-5"))
+O4_AND_GPT5 = _features(
+    _feature("conversation", "openai1", "o4-mini"),
+    _feature("camera_image_analysis", "openai1", "gpt-5"),
+)
+
+
+def _at(day: dt.date) -> Any:
+    return patch(
+        NOW,
+        return_value=dt.datetime(
+            day.year, day.month, day.day, 12, tzinfo=dt_util.get_default_time_zone()
+        ),
+    )
+
+
+@pytest.fixture(autouse=True)
+def entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Register ENTRY_ID: HA 2026.11 links each issue to an existing entry."""
+    registered = MockConfigEntry(domain=DOMAIN, entry_id=ENTRY_ID, data={})
+    registered.add_to_hass(hass)
+    return registered
+
+
+def _issue(hass: HomeAssistant, an_id: str) -> ir.IssueEntry | None:
+    return ir.async_get(hass).async_get_issue(DOMAIN, an_id)
+
+
+def _present(hass: HomeAssistant) -> set[str]:
+    return {i for i in ALL_IDS if _issue(hass, i) is not None}
+
+
+def _placeholder(issue: ir.IssueEntry | None) -> str:
+    assert issue is not None
+    assert issue.translation_placeholders is not None
+    return issue.translation_placeholders["features"]
+
+
+async def _fire(hass: HomeAssistant, day: dt.date) -> None:
+    with _at(day):
+        async_fire_time_changed(
+            hass, dt_util.start_of_local_day(day) + dt.timedelta(seconds=1)
+        )
+        await hass.async_block_till_done()
+
+
+@pytest.mark.parametrize(
+    ("model", "replacement"),
+    [
+        ("gpt-5", "gpt-6.1-sol"),
+        ("gpt-5-mini", "gpt-6.1-terra"),
+        ("gpt-5-nano", "gpt-6-luna"),
+        ("o4-mini", "gpt-6.1-terra"),
+        ("gpt-4.1-nano", "gpt-6-luna"),
+        (" GPT-5-Nano ", "gpt-6-luna"),
+        ("gpt-5-2025-08-07", "gpt-6.1-sol"),
+    ],
+)
+def test_retired_ids_and_their_snapshots_are_known(
+    model: str, replacement: str
+) -> None:
+    retirement = retirement_for(model)
+    assert retirement is not None
+    assert retirement.replacement == replacement
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["gpt-6-luna", "gpt-6.1-terra", "gpt-4o", "gpt-4.1", "gpt-5.6-sol", "", None, 5],
+)
+def test_current_models_are_not_retired(model: object) -> None:
+    assert retirement_for(model) is None
+
+
+def test_every_replacement_is_offered_in_the_openai_lists() -> None:
+    """The issue tells the user to pick it, so the dropdown must have it."""
+    offered = {
+        m
+        for lst in (
+            CHAT_MODEL_OPENAI_SUPPORTED,
+            VLM_OPENAI_SUPPORTED,
+            SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+        )
+        for m in get_args(lst)
+    }
+    for retirement in RETIRED_OPENAI_MODELS.values():
+        assert retirement.replacement in offered
+
+
+def test_only_features_running_on_openai_are_reported() -> None:
+    """A compatible server or Ollama may serve any name; it is not OpenAI's."""
+    uses = retired_model_uses(
+        _features(
+            _feature("conversation", "openai1", "gpt-5"),
+            _feature("camera_image_analysis", "openai1", "gpt-6-luna"),
+            _feature("conversation_summary", "compat1", "gpt-5-nano"),
+        ),
+        PROVIDERS,
+    )
+    assert [(u.feature, u.model) for u in uses] == [("Conversation", "gpt-5")]
+
+
+def test_a_pin_to_a_deleted_provider_is_checked_where_it_runs() -> None:
+    """Runtime keeps the model on the next OpenAI account; so must the check."""
+    providers = {"openai2": _provider("openai2", "openai")}
+    uses = retired_model_uses(
+        _features(_feature("conversation", "openai-deleted", "gpt-5")), providers
+    )
+    assert [(u.feature, u.model) for u in uses] == [("Conversation", "gpt-5")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("day", [dt.date(2026, 12, 1), dt.date(2026, 12, 10)])
+async def test_before_the_shutdown_only_its_warning_is_raised(
+    hass: HomeAssistant, day: dt.date
+) -> None:
+    features = _features(
+        _feature("conversation", "openai1", "gpt-5"),
+        _feature("camera_image_analysis", "openai1", "gpt-5-nano"),
+    )
+    with _at(day):
+        next_date = async_sync_retired_model_issue(hass, ENTRY_ID, features, PROVIDERS)
+
+    assert next_date == GPT5
+    assert _present(hass) == {_warning(GPT5)}
+    issue = _issue(hass, _warning(GPT5))
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_key == ISSUE_RETIRED_OPENAI_MODEL
+    assert _placeholder(issue) == (
+        "- **Conversation**: `gpt-5` → `gpt-6.1-sol` (2026-12-11)\n"
+        "- **Camera Image Analysis**: `gpt-5-nano` → `gpt-6-luna` (2026-12-11)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_on_the_shutdown_day_it_moves_to_the_error(hass: HomeAssistant) -> None:
+    with _at(GPT5):
+        next_date = async_sync_retired_model_issue(
+            hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS
+        )
+
+    assert next_date is None
+    assert _present(hass) == {_error(GPT5)}
+    issue = _issue(hass, _error(GPT5))
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue.translation_key == ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN
+
+
+@pytest.mark.asyncio
+async def test_each_shutdown_date_gets_its_own_issue(hass: HomeAssistant) -> None:
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+
+    assert _present(hass) == {_error(O4), _warning(GPT5)}
+    assert "`o4-mini`" in _placeholder(_issue(hass, _error(O4)))
+    assert "`gpt-5`" in _placeholder(_issue(hass, _warning(GPT5)))
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_warning_does_not_hide_the_shutdown_error(
+    hass: HomeAssistant,
+) -> None:
+    """HA keeps a dismissal through an update, so the error needs its own id."""
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
+    ir.async_ignore_issue(hass, DOMAIN, _warning(GPT5), ignore=True)
+
+    with _at(GPT5):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
+
+    error = _issue(hass, _error(GPT5))
+    assert error is not None
+    assert error.dismissed_version is None
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_earlier_error_does_not_hide_a_later_shutdown(
+    hass: HomeAssistant,
+) -> None:
+    """Ignoring o4-mini's error must not swallow gpt-5's on 2026-12-11."""
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+    ir.async_ignore_issue(hass, DOMAIN, _error(O4), ignore=True)
+
+    with _at(GPT5):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+
+    later = _issue(hass, _error(GPT5))
+    assert later is not None
+    assert later.dismissed_version is None
+    assert "`o4-mini`" not in _placeholder(later)
+
+
+@pytest.mark.asyncio
+async def test_switching_the_model_clears_the_issue(hass: HomeAssistant) -> None:
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+        async_sync_retired_model_issue(
+            hass,
+            ENTRY_ID,
+            _features(_feature("conversation", "openai1", "gpt-6.1-sol")),
+            PROVIDERS,
+        )
+
+    assert _present(hass) == set()
+
+
+@pytest.mark.asyncio
+async def test_clear_drops_every_issue(hass: HomeAssistant) -> None:
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+
+    async_clear_retired_model_issue(hass, ENTRY_ID)
+
+    assert _present(hass) == set()
+
+
+@pytest.mark.asyncio
+async def test_a_loaded_entry_moves_each_date_to_its_error(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    """No restart needed: a timer fires at each shutdown day and re-arms."""
+    with _at(dt.date(2026, 10, 1)):
+        async_setup_retired_model_issue(hass, entry, O4_AND_GPT5, PROVIDERS)
+    assert _present(hass) == {_warning(O4), _warning(GPT5)}
+
+    await _fire(hass, O4)
+    assert _present(hass) == {_error(O4), _warning(GPT5)}
+
+    await _fire(hass, GPT5)
+    assert _present(hass) == {_error(O4), _error(GPT5)}
+
+
+@pytest.mark.asyncio
+async def test_unload_cancels_the_shutdown_timer(
+    hass: HomeAssistant, entry: MockConfigEntry
+) -> None:
+    with _at(dt.date(2026, 12, 10)):
+        async_setup_retired_model_issue(hass, entry, GPT5_CONVERSATION, PROVIDERS)
+
+    await entry._async_process_on_unload(hass)
+    await _fire(hass, GPT5)
+
+    assert _present(hass) == {_warning(GPT5)}
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "strings.json",
+        "translations/en.json",
+        "translations/cs.json",
+        "translations/zh-Hans.json",
+    ],
+)
+@pytest.mark.parametrize(
+    "key", [ISSUE_RETIRED_OPENAI_MODEL, ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN]
+)
+def test_each_issue_has_a_title_and_description(name: str, key: str) -> None:
+    """A translation_key with no strings shows an empty repair card."""
+    root = Path(__file__).parents[3] / "custom_components" / DOMAIN
+    issues = json.loads((root / name).read_text(encoding="utf-8"))["issues"]
+    assert issues[key]["title"]
+    assert "{features}" in issues[key]["description"]
+
+
+@pytest.mark.asyncio
+async def test_each_issue_is_linked_to_its_entry(hass: HomeAssistant) -> None:
+    """Linked, HA hides it while the entry is disabled, even mid setup retry."""
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+
+    for an_id in (_error(O4), _warning(GPT5)):
+        issue = _issue(hass, an_id)
+        assert issue is not None
+        assert issue.config_entry_id == ENTRY_ID
+
+
+@pytest.mark.asyncio
+async def test_a_fault_in_the_check_does_not_fail_setup(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The check only reports; it must never take the entry down."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    _patch_setup_dependencies(hass, monkeypatch, _fallback_setup_data())
+
+    def _boom(*_args: object) -> None:
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(hga_component, "async_setup_retired_model_issue", _boom)
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+    assert "Could not check features for retired OpenAI models" in caplog.text
+    await _unload(hass, entry)
+
+
+async def _setup_with_gpt5(
+    hass: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    disabled_by: ConfigEntryDisabler | None = None,
+) -> tuple[MockConfigEntry, str]:
+    entry = MockConfigEntry(domain=DOMAIN, data={}, disabled_by=disabled_by)
+    entry.add_to_hass(hass)
+    data = _fallback_setup_data()
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    monkeypatch.setattr(
+        hga_component, "resolve_feature_configs", lambda *_: GPT5_CONVERSATION
+    )
+    with _at(dt.date(2026, 12, 1)):
+        assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+    return entry, _warning(GPT5, entry.entry_id)
+
+
+async def _unload(hass: Any, entry: MockConfigEntry) -> None:
+    assert await cast("Any", hga_component).async_unload_entry(hass, entry) is True
+    # HA runs these on a real unload; a direct call to the hook does not.
+    await entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_setup_reports_and_a_reload_keeps_the_dismissal(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unload leaves the issue (and an Ignore) for the next setup to re-sync."""
+    entry, an_id = await _setup_with_gpt5(hass, monkeypatch)
+    assert _issue(hass, an_id) is not None
+    ir.async_ignore_issue(hass, DOMAIN, an_id, ignore=True)
+
+    await _unload(hass, entry)
+
+    issue = _issue(hass, an_id)
+    assert issue is not None
+    assert issue.dismissed_version is not None
+
+
+@pytest.mark.asyncio
+async def test_disabling_the_entry_drops_the_issue(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry, an_id = await _setup_with_gpt5(
+        hass, monkeypatch, disabled_by=ConfigEntryDisabler.USER
+    )
+    assert _issue(hass, an_id) is not None
+
+    await _unload(hass, entry)
+
+    assert _issue(hass, an_id) is None
+
+
+@pytest.mark.asyncio
+async def test_removing_the_entry_drops_the_issue(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry, an_id = await _setup_with_gpt5(hass, monkeypatch)
+
+    await _unload(hass, entry)
+    await cast("Any", hga_component).async_remove_entry(hass, entry)
+
+    assert _issue(hass, an_id) is None

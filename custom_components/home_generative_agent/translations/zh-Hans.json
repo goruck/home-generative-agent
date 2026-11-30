@@ -621,6 +621,14 @@
     "llm_api_admin_only_selection": {
       "title": "智能体所选的 LLM API 仅对管理员用户加载",
       "description": "**控制 Home Assistant** 中只选择了 {apis}，而 Home Assistant 仅在管理员用户发起的对话中加载这些 API。语音卫星、自动化或非管理员用户会收到 \"No LLM APIs could be loaded\"。\n\n要修复此问题，请打开 **设置 → 设备与服务 → Home Generative Agent → 配置**，在 **控制 Home Assistant** 中同时选择 **Assist** 或其他 API。条目以每次对话都能加载的选择重新加载后，此问题会自动清除。"
+    },
+    "retired_openai_model": {
+      "title": "某个功能使用的 OpenAI 模型即将被 OpenAI 停用",
+      "description": "从所示日期起，OpenAI 会拒绝对这些模型的所有请求，相应功能将无法工作：\n\n{features}\n\n每一行依次列出功能、当前使用的模型、应改选的模型以及 OpenAI 的停用日期。设置时已把当时的默认模型保存到每个功能中，因此更新 Home Generative Agent 不会改变它。\n\n要修复此问题，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
+    },
+    "retired_openai_model_shut_down": {
+      "title": "某个功能使用的 OpenAI 模型已停用：其请求正在失败",
+      "description": "OpenAI 已停用这些模型，并拒绝对它们的所有请求，因此以下功能无法工作：\n\n{features}\n\n每一行依次列出功能、使用的模型、应改选的模型以及 OpenAI 停用它的日期。\n\n要修复此问题，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
     }
   }
 }
