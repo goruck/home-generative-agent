@@ -668,17 +668,16 @@ CHAT_MODEL_TOP_P = 1.0
 # *SUPPORTED are used as defaults and fallbacks for Ollama in the UI.
 CHAT_MODEL_OLLAMA_SUPPORTED = Literal["gpt-oss", "qwen2.5:32b", "qwen3:32b", "qwen3:8b"]
 # GPT-6 models run on the Responses API (core/utils.openai_uses_responses_api).
+# OpenAI shut down o4-mini and gpt-4.1-nano on 2026-10-23 and shuts down the
+# GPT-5 family on 2026-12-11, so none of them are offered. The model field
+# takes custom values, so a saved one still loads until OpenAI rejects it.
 CHAT_MODEL_OPENAI_SUPPORTED = Literal[
-    "gpt-5",
-    "gpt-5-mini",
-    "gpt-5-nano",
-    "gpt-6-astra",
-    "gpt-6.1-sol",
     "gpt-6.1-terra",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
     "gpt-6-luna",
     "gpt-4o",
     "gpt-4.1",
-    "o4-mini",
 ]
 CHAT_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
@@ -712,7 +711,7 @@ CHAT_MODEL_MAX_TOKENS = None
 CHAT_MODEL_REPEAT_PENALTY = 1.05  # Ollama only
 
 CONF_OPENAI_CHAT_MODEL = "openai_chat_model"
-RECOMMENDED_OPENAI_CHAT_MODEL: CHAT_MODEL_OPENAI_SUPPORTED = "gpt-5"
+RECOMMENDED_OPENAI_CHAT_MODEL: CHAT_MODEL_OPENAI_SUPPORTED = "gpt-6.1-terra"
 
 CONF_OPENAI_COMPATIBLE_CHAT_MODEL = "openai_compatible_chat_model"
 RECOMMENDED_OPENAI_COMPATIBLE_CHAT_MODEL = "gpt-4o"
@@ -747,9 +746,7 @@ RECOMMENDED_MAX_MESSAGES_IN_CONTEXT = 60
 # ---------------- VLM (vision) ----------------
 VLM_TOP_P = 1.0
 VLM_OLLAMA_SUPPORTED = Literal["qwen2.5vl:7b", "qwen3-vl:8b", "gemma3:4b"]
-VLM_OPENAI_SUPPORTED = Literal[
-    "gpt-5-nano", "gpt-6.1-terra", "gpt-6-luna", "gpt-4.1", "gpt-4.1-nano"
-]
+VLM_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra", "gpt-4.1"]
 VLM_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
     "gemini-3.5-flash",
@@ -783,7 +780,7 @@ VLM_REPEAT_PENALTY = 1.05  # Ollama only
 VLM_MIRO_STAT = 0  # Ollama only
 
 CONF_OPENAI_VLM = "openai_vlm"
-RECOMMENDED_OPENAI_VLM: VLM_OPENAI_SUPPORTED = "gpt-5-nano"
+RECOMMENDED_OPENAI_VLM: VLM_OPENAI_SUPPORTED = "gpt-6-luna"
 
 CONF_OPENAI_COMPATIBLE_VLM = "openai_compatible_vlm"
 RECOMMENDED_OPENAI_COMPATIBLE_VLM = "gpt-4o"
@@ -876,9 +873,7 @@ VLM_IMAGE_HEIGHT = 1080
 # ---------------- Summarization ----------------
 SUMMARIZATION_MODEL_TOP_P = 1.0
 SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = Literal["qwen3:1.7b", "qwen3:8b"]
-SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal[
-    "gpt-5-nano", "gpt-6-luna", "gpt-4.1", "gpt-4.1-nano"
-]
+SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-4.1"]
 SUMMARIZATION_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
     "gemini-3.5-flash",
@@ -917,7 +912,7 @@ SUMMARIZATION_MIRO_STAT = 0  # Ollama only
 
 CONF_OPENAI_SUMMARIZATION_MODEL = "openai_summarization_model"
 RECOMMENDED_OPENAI_SUMMARIZATION_MODEL: SUMMARIZATION_MODEL_OPENAI_SUPPORTED = (
-    "gpt-5-nano"
+    "gpt-6-luna"
 )
 
 CONF_OPENAI_COMPATIBLE_SUMMARIZATION_MODEL = "openai_compatible_summarization_model"
@@ -966,7 +961,7 @@ SENTINEL_MODEL_REPEAT_PENALTY = 1.05  # Ollama only
 SENTINEL_MIRO_STAT = 0  # Ollama only
 
 CONF_OPENAI_SENTINEL_MODEL = "openai_sentinel_model"
-RECOMMENDED_OPENAI_SENTINEL_MODEL: SENTINEL_MODEL_OPENAI_SUPPORTED = "gpt-5-nano"
+RECOMMENDED_OPENAI_SENTINEL_MODEL: SENTINEL_MODEL_OPENAI_SUPPORTED = "gpt-6-luna"
 
 CONF_OPENAI_COMPATIBLE_SENTINEL_MODEL = "openai_compatible_sentinel_model"
 RECOMMENDED_OPENAI_COMPATIBLE_SENTINEL_MODEL = "gpt-4o"
