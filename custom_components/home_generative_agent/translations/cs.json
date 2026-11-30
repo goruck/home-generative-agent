@@ -623,8 +623,12 @@
       "description": "Výběr **Ovládat Home Assistant** obsahuje pouze {apis}, které Home Assistant načítá jen pro konverzaci zahájenou správcem. Hlasový satelit, automatizace nebo uživatel bez práv správce dostane chybu \"No LLM APIs could be loaded\".\n\nOpravíte to v **Nastavení → Zařízení a služby → Home Generative Agent → Nastavit**, kde v poli **Ovládat Home Assistant** vyberte také **Assist** nebo jiné API. Tento problém zmizí, jakmile se položka znovu načte s výběrem, který lze načíst pro každou konverzaci."
     },
     "retired_openai_model": {
-      "title": "Funkce používá model OpenAI, který OpenAI vypnulo nebo vypíná",
-      "description": "Po uvedeném datu OpenAI odmítá každý požadavek na tyto modely, takže funkce přestane fungovat:\n\n{features}\n\nKaždý řádek uvádí funkci, model, který nyní používá, model, který máte vybrat místo něj, a datum vypnutí u OpenAI. Nastavení uložilo do každé funkce tehdejší výchozí model, takže aktualizace Home Generative Agent ho nezměnila.\n\nOpravíte to v **Nastavení → Zařízení a služby → Home Generative Agent**, kde otevřete každou uvedenou funkci (například **Conversation**) a vyberete model uvedený za šipkou. Tento problém zmizí, jakmile se položka znovu načte a žádná funkce už nepoužívá vypnutý model."
+      "title": "Funkce používá model OpenAI, který OpenAI vypíná",
+      "description": "Od uvedeného data OpenAI odmítá každý požadavek na tyto modely a funkce přestane fungovat:\n\n{features}\n\nKaždý řádek uvádí funkci, model, který nyní používá, model, který máte vybrat místo něj, a datum vypnutí u OpenAI. Nastavení uložilo do každé funkce tehdejší výchozí model, takže aktualizace Home Generative Agent ho nezměnila.\n\nOpravíte to v **Nastavení → Zařízení a služby → Home Generative Agent**, kde otevřete každou uvedenou funkci (například **Conversation**) a vyberete model uvedený za šipkou. Tento problém zmizí, jakmile se položka znovu načte a žádná funkce už tyto modely nepoužívá."
+    },
+    "retired_openai_model_shut_down": {
+      "title": "Model OpenAI funkce byl vypnut: její požadavky selhávají",
+      "description": "OpenAI tyto modely vypnulo a odmítá každý požadavek na ně, takže tyto funkce nefungují:\n\n{features}\n\nKaždý řádek uvádí funkci, model, který používá, model, který máte vybrat místo něj, a datum, kdy jej OpenAI vypnulo.\n\nOpravíte to v **Nastavení → Zařízení a služby → Home Generative Agent**, kde otevřete každou uvedenou funkci (například **Conversation**) a vyberete model uvedený za šipkou. Tento problém zmizí, jakmile se položka znovu načte a žádná funkce už tyto modely nepoužívá."
     }
   }
 }

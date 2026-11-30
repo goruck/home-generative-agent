@@ -1205,6 +1205,28 @@ def _model_for_resolved_provider(
     }
 
 
+def resolved_feature_models(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> list[tuple[FeatureConfig, str, ModelProviderConfig, object]]:
+    """
+    Return (feature, category, provider, model name) as the runtime pairs them.
+
+    The same resolution resolve_runtime_options applies, so a check of what a
+    feature runs (#1110) follows a dropped or dangling pin the way the model
+    calls do. The model name is None when the recommended model stands in.
+    """
+    providers_by_id = dict(providers)
+    paired: list[tuple[FeatureConfig, str, ModelProviderConfig, object]] = []
+    for cat, provider in _resolve_category_providers(features, providers_by_id).items():
+        for feature in features.values():
+            if FEATURE_CATEGORY_MAP.get(feature.feature_type) != cat:
+                continue
+            model = _model_for_resolved_provider(feature, provider, providers_by_id)
+            paired.append((feature, cat, provider, model.get(CONF_FEATURE_MODEL_NAME)))
+    return paired
+
+
 def resolve_runtime_options(entry: ConfigEntry) -> dict[str, Any]:
     """
     Return effective options merging subentries with legacy values.

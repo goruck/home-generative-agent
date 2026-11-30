@@ -623,8 +623,12 @@
       "description": "The **Control Home Assistant** selection holds only {apis}, which Home Assistant loads only for a conversation started by an admin user. A voice satellite, an automation, or a user who is not an admin gets \"No LLM APIs could be loaded\".\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent → Configure** and also select **Assist** or another API under **Control Home Assistant**. This issue clears when the entry reloads with a selection every conversation can load."
     },
     "retired_openai_model": {
-      "title": "A feature runs an OpenAI model that OpenAI has shut down or is shutting down",
-      "description": "After the date shown, OpenAI rejects every request to these models, so the feature stops working:\n\n{features}\n\nEach line names the feature, the model it runs now, the model to pick instead, and OpenAI's shutdown date. Setup saved the default model of the time into each feature, so updating Home Generative Agent did not change it.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on a retired model."
+      "title": "A feature runs an OpenAI model that OpenAI is shutting down",
+      "description": "On the date shown, OpenAI starts rejecting every request to these models, and the feature stops working:\n\n{features}\n\nEach line names the feature, the model it runs now, the model to pick instead, and OpenAI's shutdown date. Setup saved the default model of the time into each feature, so updating Home Generative Agent did not change it.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_model_shut_down": {
+      "title": "A feature's OpenAI model has been shut down: its requests are failing",
+      "description": "OpenAI has shut these models down and now rejects every request to them, so these features are not working:\n\n{features}\n\nEach line names the feature, the model it runs, the model to pick instead, and the date OpenAI shut it down.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on these models."
     }
   }
 }
