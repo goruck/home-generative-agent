@@ -371,6 +371,10 @@ from .core.provider_recheck import (
     endpoint_label,
 )
 from .core.provider_stall import ProviderStallTracker
+from .core.retired_model_guard import (
+    async_clear_retired_model_issue,
+    async_sync_retired_model_issue,
+)
 from .core.runtime import HGAConfigEntry, HGAData
 from .core.subentry_resolver import (
     KEYED_PROVIDER_TYPES,
@@ -381,6 +385,7 @@ from .core.subentry_resolver import (
     legacy_model_provider_configs,
     provider_credential,
     resolve_fallback_chains,
+    resolve_feature_configs,
     resolve_model_provider_configs,
     resolve_runtime_options,
     split_embedding_chain,
@@ -5652,6 +5657,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # saved one before the Options form refused it (#998) has no other notice
     # (#1037). An options save reloads the entry, which re-checks it.
     async_sync_llm_api_issue(hass, entry.entry_id, options)
+    # Same placement. Setup saved the default model into each feature, so an
+    # install made before #1108 still runs gpt-5 / gpt-5-nano after OpenAI
+    # shuts them down; nothing else tells the user which feature to change
+    # (#1110). A feature save reloads the entry, which re-checks it.
+    async_sync_retired_model_issue(
+        hass,
+        entry.entry_id,
+        resolve_feature_configs(entry, providers, options),
+        providers,
+    )
 
     # Same placement. Checked off the setup path: a model listing and a size
     # request per server that just answered its health check, plus one read of
@@ -5822,7 +5837,7 @@ async def _cancel_build_watch(rd: HGAData) -> None:
         await _cancel_and_wait(note, "embedding writer note")
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:  # noqa: PLR0915
     """Unload the config entry."""
     # Platforms come down FIRST, and a refusal aborts before anything is torn
     # down. Every teardown below is irreversible — the engines set a one-way
@@ -5919,6 +5934,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # setup re-raises it if the database is still missing.
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
+    async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
     # Same for the left-out and the held embedding fallbacks: setup re-syncs
@@ -5947,6 +5963,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     """
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
+    async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
     async_clear_other_model_fallback_issue(hass, entry.entry_id)
