@@ -31,7 +31,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_CHAT_MODEL_PROVIDER` | `ollama` | Default provider for conversation |
 | `RECOMMENDED_OLLAMA_CHAT_MODEL` | `gpt-oss` | Ollama chat model |
-| `RECOMMENDED_OPENAI_CHAT_MODEL` | `gpt-5` | OpenAI chat model |
+| `RECOMMENDED_OPENAI_CHAT_MODEL` | `gpt-6.1-terra` | OpenAI chat model |
 | `RECOMMENDED_GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` | Gemini chat model |
 | `RECOMMENDED_ANTHROPIC_CHAT_MODEL` | `claude-sonnet-4-6` | Anthropic chat model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_CHAT_MODEL` | `gpt-4o` | OpenAI-compatible chat model |
@@ -55,7 +55,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `CHAT_MODEL_OLLAMA_SUPPORTED` | `gpt-oss`, `qwen2.5:32b`, `qwen3:32b`, `qwen3:8b` |
-| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-4o`, `gpt-4.1`, `o4-mini` |
+| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna`, `gpt-4o`, `gpt-4.1` |
 | `CHAT_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `CHAT_MODEL_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -69,7 +69,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_VLM_PROVIDER` | `ollama` | Default provider for image/camera analysis |
 | `RECOMMENDED_OLLAMA_VLM` | `qwen3-vl:8b` | Ollama VLM model |
-| `RECOMMENDED_OPENAI_VLM` | `gpt-5-nano` | OpenAI VLM model |
+| `RECOMMENDED_OPENAI_VLM` | `gpt-6-luna` | OpenAI VLM model |
 | `RECOMMENDED_GEMINI_VLM` | `gemini-3.5-flash-lite` | Gemini VLM model |
 | `RECOMMENDED_ANTHROPIC_VLM` | `claude-sonnet-4-6` | Anthropic VLM model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_VLM` | `gpt-4o` | OpenAI-compatible VLM model |
@@ -95,7 +95,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `VLM_OLLAMA_SUPPORTED` | `qwen2.5vl:7b`, `qwen3-vl:8b`, `gemma3:4b` |
-| `VLM_OPENAI_SUPPORTED` | `gpt-5-nano`, `gpt-4.1`, `gpt-4.1-nano` |
+| `VLM_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-4.1` |
 | `VLM_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `VLM_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -109,7 +109,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_SUMMARIZATION_MODEL_PROVIDER` | `ollama` | Default provider for context summarization |
 | `RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL` | `qwen3:8b` | Ollama summarization model |
-| `RECOMMENDED_OPENAI_SUMMARIZATION_MODEL` | `gpt-5-nano` | OpenAI summarization model |
+| `RECOMMENDED_OPENAI_SUMMARIZATION_MODEL` | `gpt-6-luna` | OpenAI summarization model |
 | `RECOMMENDED_GEMINI_SUMMARIZATION_MODEL` | `gemini-3.5-flash-lite` | Gemini summarization model |
 | `RECOMMENDED_ANTHROPIC_SUMMARIZATION_MODEL` | `claude-haiku-4-5-20251001` | Anthropic summarization model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_SUMMARIZATION_MODEL` | `gpt-4o` | OpenAI-compatible summarization model |
@@ -131,7 +131,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `SUMMARIZATION_MODEL_OLLAMA_SUPPORTED` | `qwen3:1.7b`, `qwen3:8b` |
-| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-5-nano`, `gpt-4.1`, `gpt-4.1-nano` |
+| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-4.1` |
 | `SUMMARIZATION_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED` | `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -145,7 +145,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 |---|---|---|---|
 | `RECOMMENDED_SENTINEL_MODEL_PROVIDER` | `sentinel_model_provider` | `ollama` | Provider type the feature resolved to; absent when the feature is off |
 | `RECOMMENDED_OLLAMA_SENTINEL_MODEL` | `ollama_sentinel_model` | `qwen3:4b` | Ollama model; `qwen3:1.7b`, `qwen3:8b`, `qwen3:32b` and `gpt-oss` are listed too |
-| `RECOMMENDED_OPENAI_SENTINEL_MODEL` | `openai_sentinel_model` | `gpt-5-nano` | OpenAI model (the chat list) |
+| `RECOMMENDED_OPENAI_SENTINEL_MODEL` | `openai_sentinel_model` | `gpt-6-luna` | OpenAI model (the chat list) |
 | `RECOMMENDED_OPENAI_COMPATIBLE_SENTINEL_MODEL` | `openai_compatible_sentinel_model` | `gpt-4o` | OpenAI-compatible model |
 | `RECOMMENDED_GEMINI_SENTINEL_MODEL` | `gemini_sentinel_model` | `gemini-3.5-flash-lite` | Gemini model (the chat list) |
 | `RECOMMENDED_ANTHROPIC_SENTINEL_MODEL` | `anthropic_sentinel_model` | `claude-haiku-4-5-20251001` | Anthropic model (the chat list) |
