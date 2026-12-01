@@ -25,6 +25,7 @@ from custom_components.home_generative_agent.core.utils import (
     cancel_and_wait,
     cancel_requested,
     extract_final,
+    loads_model_json_object,
     run_sentinel_model_call,
     wait_sentinel_call_gap,
 )
@@ -72,6 +73,8 @@ LOGGER = logging.getLogger(__name__)
 # Hard cap on discovery LLM calls: prevents the chat model from being
 # monopolised when the snapshot is large (observed 180s+ without a cap).
 _DISCOVERY_LLM_TIMEOUT_S: float = 60.0
+# How much of an unparseable discovery reply the debug log shows (#1114).
+_INVALID_OUTPUT_LOG_CHARS = 500
 # Max semantic keys sent in the discovery prompt. The post-hoc filter catches
 # any duplicates that slip through, so a generous cap is safe.
 _MAX_SEMANTIC_KEYS_IN_PROMPT: int = 60
@@ -643,11 +646,19 @@ class SentinelDiscoveryEngine:
             return
 
         try:
-            payload = json.loads(content)
-        except (json.JSONDecodeError, TypeError):
+            # Claude and Gemini often fence the JSON or lead with a sentence
+            # (#1114).
+            payload = loads_model_json_object(content)
+        except ValueError:
             self._log_limiter.warning(
                 "invalid_output",
-                "Discovery output was not valid JSON.",
+                "Discovery output was not valid JSON (%d chars); debug logging "
+                "shows the start of the reply.",
+                len(content),
+            )
+            LOGGER.debug(
+                "Discovery output that was not valid JSON: %s",
+                content[:_INVALID_OUTPUT_LOG_CHARS],
             )
             return
 

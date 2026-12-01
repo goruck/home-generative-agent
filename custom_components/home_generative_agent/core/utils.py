@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -2312,6 +2313,38 @@ def extract_final(
     if last_space is not None and last_space.start() > 0:
         segment = segment[: last_space.start()]
     return _TRAILING_PUNCT_OR_SPACE.sub("", segment)
+
+
+def loads_model_json_object(text: str) -> dict[str, Any]:
+    """
+    Return the JSON object in a model reply.
+
+    Told to answer in JSON only, Claude and Gemini still often wrap the object
+    in a Markdown fence (```json ... ```) or put a sentence before it, while
+    Ollama in JSON mode returns it bare. A bare object parses as is; otherwise
+    this returns the first complete object found in the text (#1114). Only an
+    object counts, so "[3]" in a sentence before the reply is not taken.
+
+    Raises ``ValueError`` when the text holds no complete JSON object, for
+    example a reply cut off by the output-token limit.
+    """
+    stripped = text.strip()
+    with contextlib.suppress(json.JSONDecodeError):
+        payload = json.loads(stripped)
+        if isinstance(payload, dict):
+            return cast("dict[str, Any]", payload)
+    decoder = json.JSONDecoder()
+    idx = stripped.find("{")
+    while idx >= 0:
+        try:
+            payload, _ = decoder.raw_decode(stripped, idx)
+        except json.JSONDecodeError:
+            idx = stripped.find("{", idx + 1)
+            continue
+        # raw_decode starting at "{" can only return an object.
+        return cast("dict[str, Any]", payload)
+    msg = "no complete JSON object in the model reply"
+    raise ValueError(msg)
 
 
 def _close_pending_coroutines(tasks: list[Any]) -> None:
