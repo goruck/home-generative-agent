@@ -2379,7 +2379,7 @@ label pair ("Server URL" vs "Base URL").
 
 **Why:** Codex structured review [P2] and Claude adversarial #4 on the retired-TTS branch (2026-11-30); deferred by Lindo as rare and behind a separate setup failure.
 
-**How to apply:** Watch subentry changes at domain scope, as `async_watch_database_deletion` (`core/lifecycle.py`) does for the Database subentry, and call `async_sync_retired_model_issue` with `saved_inputs(entry)` for an entry that is not loaded. Test: entry in `SETUP_ERROR` with an OpenAI TTS subentry and its warning; remove the subentry; the warning is gone.
+**How to apply:** Watch subentry changes at domain scope, as `async_watch_subentry_deletion` (`core/lifecycle.py`) does for Database and Model Provider subentries, and call `async_sync_retired_model_issue` with `saved_inputs(entry)` for an entry that is not loaded. Test: entry in `SETUP_ERROR` with an OpenAI TTS subentry and its warning; remove the subentry; the warning is gone.
 
 **Effort:** S
 **Priority:** P3

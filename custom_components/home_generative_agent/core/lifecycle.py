@@ -14,8 +14,11 @@ from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_state_added_domain
 
-from ..const import DOMAIN  # noqa: TID252
-from .subentry_resolver import get_database_subentry
+from ..const import (  # noqa: TID252
+    DOMAIN,
+    SUBENTRY_TYPE_DATABASE,
+    SUBENTRY_TYPE_MODEL_PROVIDER,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -33,6 +36,8 @@ DATABASE_DOWN_STATES = (ConfigEntryState.SETUP_RETRY, ConfigEntryState.SETUP_ERR
 # would otherwise keep the old pool and memory store until some later restart
 # (#870), and one that is down on that database (#883).
 _RELOAD_ON_DELETION_STATES = (ConfigEntryState.LOADED, *DATABASE_DOWN_STATES)
+# Subentries whose deletion reloads the entry (see async_watch_subentry_deletion).
+_RELOAD_ON_DELETION_TYPES = (SUBENTRY_TYPE_DATABASE, SUBENTRY_TYPE_MODEL_PROVIDER)
 
 
 @callback
@@ -143,40 +148,45 @@ def async_track_cameras(
     )
 
 
-def _database_subentry_id(hass: HomeAssistant, entry: ConfigEntry) -> str | None:
-    subentry = get_database_subentry(hass, entry)
-    return subentry.subentry_id if subentry else None
+def _watched_subentry_ids(entry: ConfigEntry) -> frozenset[str]:
+    """Return the ids of the entry's Database and Model Provider subentries."""
+    return frozenset(
+        subentry.subentry_id
+        for subentry in entry.subentries.values()
+        if subentry.subentry_type in _RELOAD_ON_DELETION_TYPES
+    )
 
 
 @callback
-def async_watch_database_deletion(hass: HomeAssistant) -> None:
+def async_watch_subentry_deletion(hass: HomeAssistant) -> None:
     """
-    Reload an entry when its Database subentry is deleted from the UI.
+    Reload an entry when a Database or Model Provider subentry is deleted.
 
-    Home Assistant reloads nothing when a subentry is removed, and the setup
-    wizard is the one path that adds or changes the database, scheduling its
-    own reload (which HA does not deduplicate). So a deletion is the one
-    database change to react to, and this watches for it across every entry
-    of the domain for the whole run, registered from `async_setup`:
+    Home Assistant reloads nothing when a subentry is removed, while the flows
+    that add or change these subentries schedule their own reload (which HA
+    does not deduplicate). So a deletion is the one change to react to, and
+    this watches for it across every entry of the domain for the whole run,
+    registered from `async_setup`:
 
-    * A loaded entry would keep the old pool and memory store until some
-      later restart (#870).
+    * A loaded entry would keep the old pool and memory store (#870), or the
+      deleted provider's client, model and API key in every feature that ran
+      on it (#1115), until some later restart.
     * An entry in setup retry ("Cannot reach the PostgreSQL database yet")
-      or setup error came up on in-memory storage only at its next retry, up
+      or setup error came up without the change only at its next retry, up
       to 10 minutes later, or not before a restart. That is the state a user
       is most likely in when they delete the database (#883).
     * A deletion while a setup attempt is in flight (a retry waiting on its
       connect, say) is kept until that attempt ends: the attempt read the
-      subentry before it was deleted, so whether it loads or fails, the
-      entry reloads then. It is dropped if the entry ends up unloaded, or a
-      Database subentry is added back meanwhile (the wizard reloads).
+      subentries before the deletion, so whether it loads or fails, the entry
+      reloads then. It is dropped if the entry ends up unloaded, or a watched
+      subentry is added meanwhile (its flow reloads).
 
     The same signal is sent for every state change, including those of the
-    reload this schedules, so only the change that removes the subentry
-    counts: each entry's Database subentry at its last change is remembered.
+    reload this schedules, so only the change that removes a subentry counts:
+    each entry's watched subentries at its last change are remembered.
     """
-    last_seen: dict[str, str | None] = {
-        entry.entry_id: _database_subentry_id(hass, entry)
+    last_seen: dict[str, frozenset[str]] = {
+        entry.entry_id: _watched_subentry_ids(entry)
         for entry in hass.config_entries.async_entries(DOMAIN)
     }
     pending: set[str] = set()  # Deleted during a setup attempt still running.
@@ -190,16 +200,16 @@ def async_watch_database_deletion(hass: HomeAssistant) -> None:
             last_seen.pop(entry_id, None)
             pending.discard(entry_id)
             return
-        current = _database_subentry_id(hass, entry)
+        current = _watched_subentry_ids(entry)
         previous = last_seen.get(entry_id)
         last_seen[entry_id] = current
         if change_type != ConfigEntryChange.UPDATED:
             return
-        removed_now = previous is not None and current is None
+        removed_now = previous is not None and bool(previous - current)
         if not removed_now and entry_id not in pending:
             return
-        if current is not None:
-            pending.discard(entry_id)  # Added back: the wizard reloads.
+        if not removed_now and previous is not None and current - previous:
+            pending.discard(entry_id)  # Added meanwhile: its flow reloads.
             return
         if entry.state is ConfigEntryState.SETUP_IN_PROGRESS:
             pending.add(entry_id)

@@ -51,6 +51,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_DB_PORT,
     RECOMMENDED_DB_USERNAME,
     SUBENTRY_TYPE_DATABASE,
+    SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_SENTINEL,
 )
 from custom_components.home_generative_agent.core import face_guard, pipeline_guard
@@ -767,6 +768,85 @@ async def test_deleting_one_entrys_database_leaves_another_down_entry_alone(
 
     reloads.assert_called_once_with(second.entry_id)
     assert first.entry_id not in [c.args[0] for c in reloads.call_args_list]
+
+
+def _add_model_provider(hass: Any, entry: MockConfigEntry) -> str:
+    """Add a Model Provider subentry the way its flow saves one; return its id."""
+    subentry = ConfigSubentry(
+        data=MappingProxyType({"provider_type": "ollama"}),
+        subentry_type=SUBENTRY_TYPE_MODEL_PROVIDER,
+        title="Primary Ollama",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(entry, subentry)
+    return subentry.subentry_id
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_model_provider_reloads_the_entry(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted provider's client, model and key must not stay in use (#1115)."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+    # Adding one is left to the provider flow's own reload.
+    reloads.assert_not_called()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    _signal_state_change(hass, entry)  # The reload's unload starting.
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_a_model_provider_edit_is_left_to_the_flows_own_reload(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reconfiguring a provider keeps its id; the flow reloads, not the watcher."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_update_subentry(
+        entry, entry.subentries[provider_id], data={"provider_type": "openai"}
+    )
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_model_provider_of_a_down_entry_reloads_it(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An entry in setup retry retries now rather than at its next interval."""
+    entry, reloads = await _fail_setup_on_the_database(hass, monkeypatch)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_a_model_provider_deleted_from_an_unloaded_entry_schedules_nothing(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not loaded and not retrying: the next setup reads the entry as it is."""
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, state=ConfigEntryState.NOT_LOADED
+    )
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
 
 
 @pytest.mark.asyncio

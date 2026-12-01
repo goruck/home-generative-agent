@@ -351,7 +351,7 @@ from .core.fallback import (
     _safe_err_summary,
 )
 from .core.lifecycle import (
-    async_watch_database_deletion,
+    async_watch_subentry_deletion,
     defer_start_until_hass_started,
 )
 from .core.llm_api_guard import (
@@ -491,7 +491,7 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     hass.data.setdefault(DOMAIN, {})
     # Watches every entry of the domain, including one whose setup attempts
     # all fail and so never registers a listener of its own (#870, #883).
-    async_watch_database_deletion(hass)
+    async_watch_subentry_deletion(hass)
     # Here and not in entry setup, so the cards load when an entry's setup
     # fails early (database or provider unreachable). A dashboard would
     # otherwise show "Custom element doesn't exist" with nothing in the log
@@ -5591,9 +5591,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         if s.subentry_type == SUBENTRY_TYPE_SENTINEL
     }
 
-    # A Database subentry deleted from the UI is reloaded for by the domain's
-    # own watcher (`async_watch_database_deletion`, #870, #883), which also
-    # covers an entry that never finished a setup; not here.
+    # A Database or Model Provider subentry deleted from the UI is reloaded for
+    # by the domain's own watcher (`async_watch_subentry_deletion`, #870, #883,
+    # #1115), which also covers an entry that never finished a setup; not here.
 
     # The diff lasts until the reload replaces this listener, and the
     # reload's own state changes (unload in progress) fire this signal too, so
