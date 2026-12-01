@@ -1084,6 +1084,47 @@ def _warn_unserved_opt_in(
             )
 
 
+def _warn_moved_features(
+    demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]],
+    dangling: list[tuple[FeatureConfig, str]],
+    category_provider: Mapping[str, ModelProviderConfig],
+) -> None:
+    """Log each feature that does not run on the provider it is assigned."""
+    for feature, cat, pinned in demoted:
+        replacement = category_provider.get(cat)
+        LOGGER.warning(
+            "Feature '%s' is assigned model provider '%s' (%s), which has "
+            "no %s support; %s. Reassign the feature to a provider that "
+            "supports %s to silence this.",
+            feature.feature_type,
+            pinned.name,
+            pinned.provider_type,
+            cat,
+            f"using '{replacement.name}' instead"
+            if replacement
+            else "it runs on the Conversation model instead"
+            if cat in OPT_IN_CATEGORIES
+            else "no configured provider can serve it either",
+            cat,
+        )
+    # Deleting a provider reloads at once (#1115), and the feature moves to
+    # the first provider that can serve it, which may be a cloud one when a
+    # local server was deleted: say where it went.
+    for feature, cat in dangling:
+        replacement = category_provider.get(cat)
+        LOGGER.warning(
+            "Feature '%s' is assigned a model provider that no longer exists; "
+            "%s. Reconfigure the feature to choose its provider.",
+            feature.feature_type,
+            f"using '{replacement.name}' ({replacement.provider_type}, "
+            f"{replacement.deployment}) instead"
+            if replacement
+            else "it runs on the Conversation model instead"
+            if cat in OPT_IN_CATEGORIES
+            else "no configured provider can serve it",
+        )
+
+
 def _resolve_category_providers(
     features: Mapping[str, FeatureConfig],
     providers_by_id: Mapping[str, ModelProviderConfig],
@@ -1106,6 +1147,8 @@ def _resolve_category_providers(
     """
     category_provider: dict[str, ModelProviderConfig] = {}
     demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]] = []
+    # Pinned to a provider that no longer exists (deleted, #1115).
+    dangling: list[tuple[FeatureConfig, str]] = []
 
     for feature in features.values():
         cat = FEATURE_CATEGORY_MAP.get(feature.feature_type)
@@ -1117,6 +1160,8 @@ def _resolve_category_providers(
         pinned = providers_by_id.get(feature.model_provider_id or "")
         if pinned and (not chain or chain[0].entry_id != pinned.entry_id):
             demoted.append((feature, cat, pinned))
+        elif feature.model_provider_id and not pinned:
+            dangling.append((feature, cat))
 
     for cat in MODEL_CATEGORIES:
         if cat in category_provider or cat in OPT_IN_CATEGORIES:
@@ -1139,23 +1184,7 @@ def _resolve_category_providers(
 
     if warn:
         _warn_unserved_opt_in(features, category_provider, providers_by_id)
-        for feature, cat, pinned in demoted:
-            replacement = category_provider.get(cat)
-            LOGGER.warning(
-                "Feature '%s' is assigned model provider '%s' (%s), which has "
-                "no %s support; %s. Reassign the feature to a provider that "
-                "supports %s to silence this.",
-                feature.feature_type,
-                pinned.name,
-                pinned.provider_type,
-                cat,
-                f"using '{replacement.name}' instead"
-                if replacement
-                else "it runs on the Conversation model instead"
-                if cat in OPT_IN_CATEGORIES
-                else "no configured provider can serve it either",
-                cat,
-            )
+        _warn_moved_features(demoted, dangling, category_provider)
 
     return category_provider
 

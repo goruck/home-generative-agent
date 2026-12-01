@@ -51,6 +51,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_DB_PORT,
     RECOMMENDED_DB_USERNAME,
     SUBENTRY_TYPE_DATABASE,
+    SUBENTRY_TYPE_FEATURE,
     SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_SENTINEL,
 )
@@ -818,11 +819,14 @@ async def test_a_model_provider_edit_is_left_to_the_flows_own_reload(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state", [ConfigEntryState.SETUP_RETRY, ConfigEntryState.SETUP_ERROR]
+)
 async def test_deleting_a_model_provider_of_a_down_entry_reloads_it(
-    hass: Any, monkeypatch: pytest.MonkeyPatch
+    hass: Any, monkeypatch: pytest.MonkeyPatch, state: ConfigEntryState
 ) -> None:
-    """An entry in setup retry retries now rather than at its next interval."""
-    entry, reloads = await _fail_setup_on_the_database(hass, monkeypatch)
+    """A retrying or failed entry sets up again now, without the provider."""
+    entry, reloads = await _fail_setup_on_the_database(hass, monkeypatch, state=state)
     provider_id = _add_model_provider(hass, entry)
     await hass.async_block_till_done()
 
@@ -844,6 +848,54 @@ async def test_a_model_provider_deleted_from_an_unloaded_entry_schedules_nothing
     await hass.async_block_till_done()
 
     hass.config_entries.async_remove_subentry(entry, provider_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [1, 2])
+async def test_model_providers_deleted_during_a_setup_attempt_reload_once(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, deleted: int
+) -> None:
+    """
+    Deleted while an attempt runs: one reload when it ends, however many.
+
+    The attempt read the providers before the deletion, so it must not be the
+    setup that stands (#1115).
+    """
+
+    async def _delete_while_connecting() -> None:
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        provider_ids = [_add_model_provider(hass, entry) for _ in range(deleted)]
+        for provider_id in provider_ids:
+            hass.config_entries.async_remove_subentry(entry, provider_id)
+
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, while_connecting=_delete_while_connecting
+    )
+    _signal_state_change(hass, entry)
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_feature_is_not_watched(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only Database and Model Provider deletions reload through the watcher."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    feature = ConfigSubentry(
+        data=MappingProxyType({"feature_type": "conversation"}),
+        subentry_type=SUBENTRY_TYPE_FEATURE,
+        title="Conversation",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(entry, feature)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, feature.subentry_id)
     await hass.async_block_till_done()
 
     reloads.assert_not_called()

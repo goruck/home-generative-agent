@@ -104,6 +104,7 @@ from custom_components.home_generative_agent.core.subentry_resolver import (
     build_model_deployments,
     legacy_model_provider_configs,
     resolve_fallback_chains,
+    resolve_model_provider_configs,
     resolve_runtime_options,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
@@ -4761,6 +4762,68 @@ def test_dangling_pin_keeps_the_users_model_name() -> None:
 
     options = resolve_runtime_options(entry)  # type: ignore[arg-type]
     assert options[CONF_OLLAMA_EMBEDDING_MODEL] == "my-custom-embed"
+
+
+def _dangling_conversation_entry() -> DummyEntry:
+    """Conversation pinned to a deleted provider; an OpenAI provider remains."""
+    openai = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["chat", "vlm", "summarization", "embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    conversation = DummySubentry(
+        "conv_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Conversation",
+        {
+            "feature_type": "conversation",
+            "model_provider_id": "deleted-ollama",
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: "qwen3.8:latest"},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {s.subentry_id: s for s in (openai, conversation)}
+    return entry
+
+
+def test_dangling_pin_warns_where_the_feature_moved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A feature whose provider was deleted must not move without a word (#1115).
+
+    Deleting the provider now reloads at once, and the resolver hands the
+    feature to the first provider that can serve it - possibly a cloud one
+    when a local server was deleted. The log says where it went.
+    """
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(_dangling_conversation_entry())  # type: ignore[arg-type]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    moved = [m for m in warnings if "no longer exists" in m]
+    assert len(moved) == 1
+    assert "'conversation'" in moved[0]
+    assert "using 'Primary OpenAI' (openai, cloud) instead" in moved[0]
+
+
+def test_dangling_pin_warning_only_on_the_reload_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The other resolvers run the same decision and must not repeat the line."""
+    entry = _dangling_conversation_entry()
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+
+    with caplog.at_level("WARNING"):
+        build_model_deployments(entry, providers, {})  # type: ignore[arg-type]
+        resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
 
 
 def test_dropped_pin_warning_names_the_provider_actually_used(

@@ -32,9 +32,10 @@ if TYPE_CHECKING:
 # it has no update listener and its next retry can be 10 minutes away.
 DATABASE_DOWN_STATES = (ConfigEntryState.SETUP_RETRY, ConfigEntryState.SETUP_ERROR)
 
-# The states a Database subentry deletion reloads from: a running entry, which
-# would otherwise keep the old pool and memory store until some later restart
-# (#870), and one that is down on that database (#883).
+# The states a Database or Model Provider subentry deletion reloads from: a
+# running entry, which would otherwise keep the old pool and memory store
+# (#870) or the deleted provider's client and key (#1115) until some later
+# restart, and one that is down (#883).
 _RELOAD_ON_DELETION_STATES = (ConfigEntryState.LOADED, *DATABASE_DOWN_STATES)
 # Subentries whose deletion reloads the entry (see async_watch_subentry_deletion).
 _RELOAD_ON_DELETION_TYPES = (SUBENTRY_TYPE_DATABASE, SUBENTRY_TYPE_MODEL_PROVIDER)
