@@ -629,6 +629,14 @@
     "retired_openai_model_shut_down": {
       "title": "某个功能使用的 OpenAI 模型已停用：其请求正在失败",
       "description": "OpenAI 已停用这些模型，并拒绝对它们的所有请求，因此以下功能无法工作：\n\n{features}\n\n每一行依次列出功能、使用的模型、应改选的模型以及 OpenAI 停用它的日期。\n\n要修复此问题，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
+    },
+    "retired_openai_tts_model": {
+      "title": "某个文字转语音提供方使用的 OpenAI 语音模型即将被 OpenAI 停用",
+      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。条目重新加载且不再有 OpenAI TTS 提供方使用这些模型后，此问题会自动清除。"
+    },
+    "retired_openai_tts_model_shut_down": {
+      "title": "某个文字转语音提供方的 OpenAI 语音模型已停用：它无法发声",
+      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。条目重新加载且不再有 OpenAI TTS 提供方使用这些模型后，此问题会自动清除。"
     }
   }
 }

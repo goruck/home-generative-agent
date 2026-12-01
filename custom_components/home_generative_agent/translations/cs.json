@@ -629,6 +629,14 @@
     "retired_openai_model_shut_down": {
       "title": "Model OpenAI funkce byl vypnut: její požadavky selhávají",
       "description": "OpenAI tyto modely vypnulo a odmítá každý požadavek na ně, takže tyto funkce nefungují:\n\n{features}\n\nKaždý řádek uvádí funkci, model, který používá, model, který máte vybrat místo něj, a datum, kdy jej OpenAI vypnulo.\n\nOpravíte to v **Nastavení → Zařízení a služby → Home Generative Agent**, kde otevřete každou uvedenou funkci (například **Conversation**) a vyberete model uvedený za šipkou. Tento problém zmizí, jakmile se položka znovu načte a žádná funkce už tyto modely nepoužívá."
+    },
+    "retired_openai_tts_model": {
+      "title": "Poskytovatel převodu textu na řeč používá řečový model OpenAI, který OpenAI vypíná",
+      "description": "Od uvedeného data OpenAI odmítá každý požadavek na tyto řečové modely a tito poskytovatelé převodu textu na řeč přestanou mluvit:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum vypnutí u OpenAI. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nAby řeč dál fungovala, otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidejte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberte v každém kanálu Assist, který používá uvedené poskytovatele. Tento problém zmizí, jakmile se položka znovu načte a žádný poskytovatel TTS od OpenAI už tyto modely nepoužívá."
+    },
+    "retired_openai_tts_model_shut_down": {
+      "title": "Řečový model OpenAI poskytovatele převodu textu na řeč byl vypnut: poskytovatel nemluví",
+      "description": "OpenAI tyto řečové modely vypnulo a odmítá každý požadavek na ně, takže tito poskytovatelé převodu textu na řeč nemluví:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum, kdy ho OpenAI vypnulo. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nŘeč obnovíte tak, že otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidáte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberete v každém kanálu Assist, který používá uvedené poskytovatele. Tento problém zmizí, jakmile se položka znovu načte a žádný poskytovatel TTS od OpenAI už tyto modely nepoužívá."
     }
   }
 }
