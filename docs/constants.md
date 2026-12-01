@@ -55,7 +55,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `CHAT_MODEL_OLLAMA_SUPPORTED` | `gpt-oss`, `qwen2.5:32b`, `qwen3:32b`, `qwen3:8b` |
-| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna`, `gpt-4o`, `gpt-4.1` |
+| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna` |
 | `CHAT_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `CHAT_MODEL_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -95,7 +95,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `VLM_OLLAMA_SUPPORTED` | `qwen2.5vl:7b`, `qwen3-vl:8b`, `gemma3:4b` |
-| `VLM_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-4.1` |
+| `VLM_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra` |
 | `VLM_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `VLM_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -131,7 +131,7 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `SUMMARIZATION_MODEL_OLLAMA_SUPPORTED` | `qwen3:1.7b`, `qwen3:8b` |
-| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-4.1` |
+| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra` |
 | `SUMMARIZATION_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
 | `SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED` | `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
@@ -554,7 +554,7 @@ The same rules screen two surfaces: direct tool calls from the conversation agen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-4o-mini-tts` | Default OpenAI speech model for the TTS provider. Supported values: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`. |
+| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-4o-mini-tts` | Default OpenAI speech model for the TTS provider. Supported values: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`, all shut down by OpenAI on 2027-01-06. |
 | `RECOMMENDED_OPENAI_TTS_VOICE` | `voice` | `alloy` | Default OpenAI voice; any of the 13 built-in voices in `OPENAI_TTS_VOICES` can be chosen, and the configured one leads the Assist pipeline's voice list. |
 | `RECOMMENDED_LOCAL_TTS_MODEL` | `model_name` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | Default model for a local OpenAI-compatible TTS server (Speaches). Any model ID the server serves can be typed in. |
 | `RECOMMENDED_LOCAL_TTS_VOICE` | `voice` | `af_heart` | Default voice for the local model. |

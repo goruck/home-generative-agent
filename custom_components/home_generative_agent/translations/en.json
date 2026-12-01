@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "Model, voice & advanced options",
-          "description": "Select a model and voice, and optional advanced settings.",
+          "description": "Select a model and voice, and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down all of its speech models (gpt-4o-mini-tts, tts-1, tts-1-hd) on 2027-01-06, and a provider of type OpenAI stops speaking on that date. Local providers are not affected.",
           "data": {
             "model_name": "Model",
             "voice": "Voice",
@@ -629,6 +629,14 @@
     "retired_openai_model_shut_down": {
       "title": "A feature's OpenAI model has been shut down: its requests are failing",
       "description": "OpenAI has shut these models down and now rejects every request to them, so these features are not working:\n\n{features}\n\nEach line names the feature, the model it runs, the model to pick instead, and the date OpenAI shut it down.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_tts_model": {
+      "title": "A text-to-speech provider uses an OpenAI speech model that OpenAI is shutting down",
+      "description": "On the date shown, OpenAI starts rejecting every request to these speech models, and these text-to-speech providers stop speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and OpenAI's shutdown date. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo keep speech working, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider of type OpenAI uses these models."
+    },
+    "retired_openai_tts_model_shut_down": {
+      "title": "A text-to-speech provider's OpenAI speech model has been shut down: it is not speaking",
+      "description": "OpenAI has shut these speech models down and now rejects every request to them, so these text-to-speech providers are not speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and the date OpenAI shut it down. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo restore speech, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider of type OpenAI uses these models."
     }
   }
 }

@@ -385,7 +385,6 @@ from .core.subentry_resolver import (
     legacy_model_provider_configs,
     provider_credential,
     resolve_fallback_chains,
-    resolve_feature_configs,
     resolve_model_provider_configs,
     resolve_runtime_options,
     split_embedding_chain,
@@ -2374,20 +2373,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Setup saved the default model into each feature, so an install made
     # before #1108 still runs gpt-5 / gpt-5-nano after OpenAI shuts them down;
-    # nothing else tells the user which feature to change (#1110). Synced
-    # first, from saved settings alone (no network), so a reload whose setup
-    # fails later (database down) still drops a line for a model the user has
-    # changed. A timer re-checks at each shutdown date while the entry is up.
-    # It only reports, so a fault in it must never fail setup.
+    # nothing else tells the user which feature to change (#1110). TTS
+    # providers get their own issue: every OpenAI speech model shuts down on
+    # 2027-01-06 with no replacement the TTS platform can call. Synced first,
+    # from saved settings alone (no network), so a reload whose setup fails
+    # later (database down) still drops a line for a model the user has
+    # changed. While the entry is up, a timer re-checks at each shutdown date
+    # and a deleted subentry (which reloads nothing) re-checks at once. It
+    # only reports, so a fault in it must never fail setup.
     try:
-        saved_options = {**entry.data, **entry.options}
-        saved_providers = resolve_model_provider_configs(entry, saved_options)
-        async_setup_retired_model_issue(
-            hass,
-            entry,
-            resolve_feature_configs(entry, saved_providers, saved_options),
-            saved_providers,
-        )
+        async_setup_retired_model_issue(hass, entry)
     except Exception:
         LOGGER.exception("Could not check features for retired OpenAI models")
 

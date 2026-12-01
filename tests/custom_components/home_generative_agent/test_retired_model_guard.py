@@ -12,11 +12,12 @@ from __future__ import annotations
 import datetime as dt
 import json
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast, get_args
 from unittest.mock import patch
 
 import pytest
-from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigSubentry
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
@@ -26,19 +27,31 @@ from custom_components.home_generative_agent.const import (
     CHAT_MODEL_OPENAI_SUPPORTED,
     CONF_FEATURE_MODEL_NAME,
     DOMAIN,
+    MODEL_CATEGORY_SPECS,
+    SUBENTRY_TYPE_TTS_PROVIDER,
     SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+    TTS_MODEL_OPENAI_SUPPORTED,
     VLM_OPENAI_SUPPORTED,
+)
+from custom_components.home_generative_agent.core import (
+    retired_model_guard as guard_module,
 )
 from custom_components.home_generative_agent.core.retired_model_guard import (
     ISSUE_RETIRED_OPENAI_MODEL,
     ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
+    ISSUE_RETIRED_OPENAI_TTS_MODEL,
+    ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
     RETIRED_OPENAI_MODELS,
+    RETIRED_OPENAI_TTS_MODELS,
+    SavedInputs,
     async_clear_retired_model_issue,
     async_setup_retired_model_issue,
     async_sync_retired_model_issue,
     issue_id,
     retired_model_uses,
+    retired_tts_uses,
     retirement_for,
+    saved_tts_models,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
     FeatureConfig,
@@ -48,12 +61,17 @@ from custom_components.home_generative_agent.core.subentry_types import (
 from .test_fallback_setup import _fallback_setup_data, _patch_setup_dependencies
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
 
 ENTRY_ID = "entry-1"
 NOW = "custom_components.home_generative_agent.core.retired_model_guard.dt_util.now"
 GPT5 = dt.date(2026, 12, 11)
 O4 = dt.date(2026, 10, 23)
+GPT4O = dt.date(2027, 1, 14)
+TTS = dt.date(2027, 1, 6)
 
 
 def _warning(day: dt.date, entry_id: str = ENTRY_ID) -> str:
@@ -64,7 +82,32 @@ def _error(day: dt.date, entry_id: str = ENTRY_ID) -> str:
     return issue_id(ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN, day, entry_id)
 
 
-ALL_IDS = [_warning(GPT5), _error(GPT5), _warning(O4), _error(O4)]
+def _tts_warning(day: dt.date = TTS, entry_id: str = ENTRY_ID) -> str:
+    return issue_id(ISSUE_RETIRED_OPENAI_TTS_MODEL, day, entry_id)
+
+
+def _tts_error(day: dt.date = TTS, entry_id: str = ENTRY_ID) -> str:
+    return issue_id(ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN, day, entry_id)
+
+
+ALL_IDS = [
+    _warning(GPT5),
+    _error(GPT5),
+    _warning(O4),
+    _error(O4),
+    _warning(GPT4O),
+    _error(GPT4O),
+    _tts_warning(),
+    _tts_error(),
+]
+TTS_ON_OPENAI = [("TTS - OpenAI", "gpt-4o-mini-tts")]
+
+
+def _reader(
+    features: dict[str, FeatureConfig],
+) -> Callable[[ConfigEntry], SavedInputs]:
+    """Read fixed features with the entry's real TTS subentries."""
+    return lambda e: SavedInputs(features, PROVIDERS, saved_tts_models(e))
 
 
 def _provider(entry_id: str, provider_type: str) -> ModelProviderConfig:
@@ -155,6 +198,11 @@ async def _fire(hass: HomeAssistant, day: dt.date) -> None:
         ("gpt-4.1-nano", "gpt-6-luna"),
         (" GPT-5-Nano ", "gpt-6-luna"),
         ("gpt-5-2025-08-07", "gpt-6.1-sol"),
+        ("gpt-4o", "gpt-6-luna"),
+        ("gpt-4o-mini", "gpt-6-luna"),
+        ("gpt-4.1", "gpt-6-luna"),
+        ("gpt-4.1-mini", "gpt-6-luna"),
+        ("gpt-4o-2024-11-20", "gpt-6-luna"),
     ],
 )
 def test_retired_ids_and_their_snapshots_are_known(
@@ -167,7 +215,7 @@ def test_retired_ids_and_their_snapshots_are_known(
 
 @pytest.mark.parametrize(
     "model",
-    ["gpt-6-luna", "gpt-6.1-terra", "gpt-4o", "gpt-4.1", "gpt-5.6-sol", "", None, 5],
+    ["gpt-6-luna", "gpt-6.1-terra", "gpt-5.6-sol", "gpt-4o-mini-tts", "", None, 5],
 )
 def test_current_models_are_not_retired(model: object) -> None:
     assert retirement_for(model) is None
@@ -186,6 +234,97 @@ def test_every_replacement_is_offered_in_the_openai_lists() -> None:
     }
     for retirement in RETIRED_OPENAI_MODELS.values():
         assert retirement.replacement in offered
+
+
+def test_no_offered_chat_model_is_retired() -> None:
+    """A new setup must not be able to pick a model with a notice on it."""
+    for lst in (
+        CHAT_MODEL_OPENAI_SUPPORTED,
+        VLM_OPENAI_SUPPORTED,
+        SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+    ):
+        for model in get_args(lst):
+            assert retirement_for(model) is None, model
+
+
+@pytest.mark.parametrize("category", ["chat", "vlm", "summarization", "sentinel"])
+def test_compatible_pickers_offer_their_own_default(category: str) -> None:
+    """Dropping gpt-4o from OpenAI's lists must not drop it from these."""
+    spec = MODEL_CATEGORY_SPECS[category]
+    default = spec["recommended_models"]["openai_compatible"]
+    assert spec["providers"]["openai_compatible"][0] == default
+    openai_models = spec["providers"]["openai"]
+    assert spec["providers"]["openai_compatible"][1:] == [
+        m for m in openai_models if m != default
+    ]
+
+
+def test_every_offered_tts_model_is_covered() -> None:
+    """All three speech models shut down; none may slip past the TTS notice."""
+    for model in get_args(TTS_MODEL_OPENAI_SUPPORTED):
+        retirement = retirement_for(model, RETIRED_OPENAI_TTS_MODELS)
+        assert retirement is not None
+        assert retirement.shutdown == TTS
+        assert retirement.replacement is None
+
+
+def test_tts_and_chat_tables_do_not_read_each_other() -> None:
+    assert retirement_for("gpt-4o-mini-tts") is None
+    assert retirement_for("gpt-4o", RETIRED_OPENAI_TTS_MODELS) is None
+    assert retirement_for("gpt-4o-mini-tts-2025-12-15", RETIRED_OPENAI_TTS_MODELS)
+
+
+def test_retired_tts_uses_name_each_provider() -> None:
+    uses = retired_tts_uses(
+        [("Kitchen", "tts-1-hd"), ("Other", "gpt-realtime-2.1-mini")]
+    )
+    assert [(u.feature, u.model) for u in uses] == [("Kitchen", "tts-1-hd")]
+
+
+def _tts_subentry(sub_id: str, title: str, data: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "subentry_type": SUBENTRY_TYPE_TTS_PROVIDER,
+        "subentry_id": sub_id,
+        "title": title,
+        "unique_id": None,
+        "data": data,
+    }
+
+
+def test_saved_tts_models_reads_only_openai_tts_providers() -> None:
+    """Local servers may serve any name; a missing model is the entity default."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        subentries_data=cast(
+            "Any",
+            [
+                _tts_subentry(
+                    "t1",
+                    "Picked",
+                    {"provider_type": "openai", "model": {"model_name": "tts-1"}},
+                ),
+                _tts_subentry("t2", "Defaulted", {"provider_type": "openai"}),
+                _tts_subentry("t3", "Untyped", {"model": {}}),
+                _tts_subentry(
+                    "t4",
+                    "Speaches",
+                    {"provider_type": "local", "model": {"model_name": "tts-1"}},
+                ),
+                {
+                    "subentry_type": "model_provider",
+                    "subentry_id": "p1",
+                    "title": "OpenAI",
+                    "unique_id": None,
+                    "data": {"model": {"model_name": "tts-1"}},
+                },
+            ],
+        ),
+    )
+    assert sorted(saved_tts_models(entry)) == [
+        ("Defaulted", "gpt-4o-mini-tts"),
+        ("Picked", "tts-1"),
+        ("Untyped", "gpt-4o-mini-tts"),
+    ]
 
 
 def test_only_features_running_on_openai_are_reported() -> None:
@@ -295,6 +434,344 @@ async def test_an_ignored_earlier_error_does_not_hide_a_later_shutdown(
 
 
 @pytest.mark.asyncio
+async def test_a_tts_provider_gets_its_own_issue(hass: HomeAssistant) -> None:
+    """No model to pick, so its own text; and its own id next to a chat one."""
+    with _at(dt.date(2026, 12, 1)):
+        next_date = async_sync_retired_model_issue(
+            hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS, TTS_ON_OPENAI
+        )
+
+    assert next_date == GPT5
+    assert _present(hass) == {_warning(GPT5), _tts_warning()}
+    issue = _issue(hass, _tts_warning())
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_key == ISSUE_RETIRED_OPENAI_TTS_MODEL
+    assert _placeholder(issue) == "- **TTS - OpenAI**: `gpt-4o-mini-tts` (2027-01-06)"
+    assert "gpt-4o-mini-tts" not in _placeholder(_issue(hass, _warning(GPT5)))
+
+
+@pytest.mark.asyncio
+async def test_the_tts_issue_turns_to_an_error_on_its_date(
+    hass: HomeAssistant,
+) -> None:
+    with _at(TTS):
+        next_date = async_sync_retired_model_issue(
+            hass, ENTRY_ID, {}, PROVIDERS, TTS_ON_OPENAI
+        )
+
+    assert next_date is None
+    assert _present(hass) == {_tts_error()}
+    issue = _issue(hass, _tts_error())
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.ERROR
+    assert issue.translation_key == ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN
+
+
+TTS_ENTRY_ID = "entry-tts"
+
+
+def _tts_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Return an entry holding one OpenAI TTS provider on a retiring model."""
+    tts_entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=TTS_ENTRY_ID,
+        subentries_data=cast(
+            "Any",
+            [
+                _tts_subentry(
+                    "tts1",
+                    "TTS - OpenAI",
+                    {
+                        "provider_type": "openai",
+                        "model": {"model_name": "gpt-4o-mini-tts"},
+                    },
+                )
+            ],
+        ),
+    )
+    tts_entry.add_to_hass(hass)
+    return tts_entry
+
+
+def _tts_present(hass: HomeAssistant) -> set[str]:
+    ids = {_tts_warning(TTS, TTS_ENTRY_ID), _tts_error(TTS, TTS_ENTRY_ID)}
+    return {i for i in ids if _issue(hass, i) is not None}
+
+
+@pytest.mark.asyncio
+async def test_a_loaded_entry_moves_tts_then_chat_to_their_errors(
+    hass: HomeAssistant,
+) -> None:
+    """The timer re-arms across kinds: Jan 6 for speech, then Jan 14 for chat."""
+    tts_entry = _tts_entry(hass)
+    features = _features(_feature("conversation", "openai1", "gpt-4o"))
+    with _at(dt.date(2026, 12, 20)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader(features))
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _warning(GPT4O, TTS_ENTRY_ID)) is not None
+
+    await _fire(hass, TTS)
+    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _warning(GPT4O, TTS_ENTRY_ID)) is not None
+
+    await _fire(hass, GPT4O)
+    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _error(GPT4O, TTS_ENTRY_ID)) is not None
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_deleting_the_tts_provider_clears_its_issue_at_once(
+    hass: HomeAssistant,
+) -> None:
+    """
+    HA reloads nothing when a subentry is deleted.
+
+    Without a re-read, the warning stayed until a restart and turned into a
+    false "not speaking" error on 2027-01-06.
+    """
+    tts_entry = _tts_entry(hass)
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+
+    with _at(dt.date(2026, 12, 15)):
+        hass.config_entries.async_remove_subentry(tts_entry, "tts1")
+        await hass.async_block_till_done()
+    assert _tts_present(hass) == set()
+
+    await _fire(hass, TTS)
+    assert _tts_present(hass) == set()
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_moving_the_tts_provider_off_openai_clears_its_issue(
+    hass: HomeAssistant,
+) -> None:
+    tts_entry = _tts_entry(hass)
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+        hass.config_entries.async_update_subentry(
+            tts_entry,
+            tts_entry.subentries["tts1"],
+            data={"provider_type": "local", "model": {"model_name": "kokoro"}},
+        )
+        await hass.async_block_till_done()
+
+    assert _tts_present(hass) == set()
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_unload_stops_watching_the_entry(hass: HomeAssistant) -> None:
+    """After unload, a deleted provider is left for the next setup to sync."""
+    tts_entry = _tts_entry(hass)
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+    await tts_entry._async_process_on_unload(hass)
+
+    with _at(dt.date(2026, 12, 15)):
+        hass.config_entries.async_remove_subentry(tts_entry, "tts1")
+        await hass.async_block_till_done()
+
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+
+
+@pytest.mark.asyncio
+async def test_deleting_an_openai_account_clears_its_feature_lines_at_once(
+    hass: HomeAssistant,
+) -> None:
+    """
+    A deleted model provider reloads nothing either.
+
+    The feature lines must follow the entry, not a setup-time snapshot, or the
+    deleted account's warning turns into a false error on 2026-12-11.
+    """
+    tts_entry = _tts_entry(hass)
+
+    def _read(e: ConfigEntry) -> SavedInputs:
+        on_openai = "tts1" in e.subentries
+        return SavedInputs(GPT5_CONVERSATION if on_openai else {}, PROVIDERS, [])
+
+    with _at(dt.date(2026, 12, 1)):
+        async_setup_retired_model_issue(hass, tts_entry, _read)
+    assert _issue(hass, _warning(GPT5, TTS_ENTRY_ID)) is not None
+
+    with _at(dt.date(2026, 12, 1)):
+        hass.config_entries.async_remove_subentry(tts_entry, "tts1")
+        await hass.async_block_till_done()
+    assert _issue(hass, _warning(GPT5, TTS_ENTRY_ID)) is None
+
+    await _fire(hass, GPT5)
+    assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is None
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_sync_is_retried_on_the_next_change(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The snapshot is taken only after a sync succeeds."""
+    tts_entry = _tts_entry(hass)
+    real_sync = guard_module.async_sync_retired_model_issue
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+
+    def _boom(*_args: Any, **_kwargs: Any) -> None:
+        msg = "registry fault"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(guard_module, "async_sync_retired_model_issue", _boom)
+    with _at(dt.date(2026, 12, 15)):
+        hass.config_entries.async_update_entry(tts_entry, title="first")
+        hass.config_entries.async_remove_subentry(tts_entry, "tts1")
+        await hass.async_block_till_done()
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+
+    monkeypatch.setattr(guard_module, "async_sync_retired_model_issue", real_sync)
+    with _at(dt.date(2026, 12, 15)):
+        hass.config_entries.async_update_entry(tts_entry, title="second")
+        await hass.async_block_till_done()
+    assert _tts_present(hass) == set()
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_after_the_dates_deleting_tts_drops_only_its_error(
+    hass: HomeAssistant,
+) -> None:
+    """Past both dates: the TTS error goes with its provider, the chat one stays."""
+    tts_entry = _tts_entry(hass)
+    late = dt.date(2027, 1, 7)
+    with _at(late):
+        async_setup_retired_model_issue(hass, tts_entry, _reader(GPT5_CONVERSATION))
+    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is not None
+
+    with _at(late):
+        hass.config_entries.async_remove_subentry(tts_entry, "tts1")
+        await hass.async_block_till_done()
+    assert _tts_present(hass) == set()
+    assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is not None
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_unload_keeps_the_errors_and_clear_drops_them(
+    hass: HomeAssistant,
+) -> None:
+    tts_entry = _tts_entry(hass)
+    late = dt.date(2027, 1, 7)
+    with _at(late):
+        async_setup_retired_model_issue(hass, tts_entry, _reader(GPT5_CONVERSATION))
+    await tts_entry._async_process_on_unload(hass)
+    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is not None
+
+    async_clear_retired_model_issue(hass, TTS_ENTRY_ID)
+    assert _tts_present(hass) == set()
+    assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is None
+
+
+@pytest.mark.asyncio
+async def test_deleting_one_of_two_identical_tts_providers_resyncs(
+    hass: HomeAssistant,
+) -> None:
+    """Same title and model on two providers: the count changes, not the set."""
+    tts_entry = _tts_entry(hass)
+    hass.config_entries.async_add_subentry(
+        tts_entry,
+        ConfigSubentry(
+            data=MappingProxyType(
+                {"provider_type": "openai", "model": {"model_name": "gpt-4o-mini-tts"}}
+            ),
+            subentry_id="tts2",
+            subentry_type=SUBENTRY_TYPE_TTS_PROVIDER,
+            title="TTS - OpenAI",
+            unique_id=None,
+        ),
+    )
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+    warning = _issue(hass, _tts_warning(TTS, TTS_ENTRY_ID))
+    assert _placeholder(warning).count("TTS - OpenAI") == 2
+
+    with _at(dt.date(2026, 12, 15)):
+        hass.config_entries.async_remove_subentry(tts_entry, "tts2")
+        await hass.async_block_till_done()
+    warning = _issue(hass, _tts_warning(TTS, TTS_ENTRY_ID))
+    assert _placeholder(warning).count("TTS - OpenAI") == 1
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_a_fault_at_the_shutdown_timer_retries_later(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A spent timer whose re-check fails arms a retry instead of stopping."""
+    tts_entry = _tts_entry(hass)
+    fail = {"on": False}
+
+    def _read(e: ConfigEntry) -> SavedInputs:
+        if fail["on"]:
+            msg = "malformed subentry"
+            raise RuntimeError(msg)
+        return _reader({})(e)
+
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _read)
+    fail["on"] = True
+    await _fire(hass, TTS)
+    assert "Could not re-check features for retired OpenAI models" in caplog.text
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+
+    fail["on"] = False
+    with _at(TTS):
+        async_fire_time_changed(
+            hass, dt_util.start_of_local_day(TTS) + dt.timedelta(hours=1, seconds=2)
+        )
+        await hass.async_block_till_done()
+    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_entry_change_does_not_resync(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """State transitions fire the same signal; only a TTS change re-syncs."""
+    tts_entry = _tts_entry(hass)
+    calls: list[str] = []
+    real_sync = guard_module.async_sync_retired_model_issue
+
+    def _counting_sync(*args: Any, **kwargs: Any) -> dt.date | None:
+        calls.append("sync")
+        return real_sync(*args, **kwargs)
+
+    monkeypatch.setattr(guard_module, "async_sync_retired_model_issue", _counting_sync)
+    with _at(dt.date(2026, 12, 15)):
+        async_setup_retired_model_issue(hass, tts_entry, _reader({}))
+        hass.config_entries.async_update_entry(tts_entry, title="renamed")
+        await hass.async_block_till_done()
+
+    assert calls == ["sync"]
+    await tts_entry._async_process_on_unload(hass)
+
+
+@pytest.mark.asyncio
+async def test_switching_the_tts_provider_clears_its_issue(
+    hass: HomeAssistant,
+) -> None:
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, {}, PROVIDERS, TTS_ON_OPENAI)
+        async_sync_retired_model_issue(hass, ENTRY_ID, {}, PROVIDERS, [])
+
+    assert _present(hass) == set()
+
+
+@pytest.mark.asyncio
 async def test_switching_the_model_clears_the_issue(hass: HomeAssistant) -> None:
     with _at(dt.date(2026, 12, 1)):
         async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
@@ -311,7 +788,9 @@ async def test_switching_the_model_clears_the_issue(hass: HomeAssistant) -> None
 @pytest.mark.asyncio
 async def test_clear_drops_every_issue(hass: HomeAssistant) -> None:
     with _at(dt.date(2026, 12, 1)):
-        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
+        async_sync_retired_model_issue(
+            hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS, TTS_ON_OPENAI
+        )
 
     async_clear_retired_model_issue(hass, ENTRY_ID)
 
@@ -324,7 +803,7 @@ async def test_a_loaded_entry_moves_each_date_to_its_error(
 ) -> None:
     """No restart needed: a timer fires at each shutdown day and re-arms."""
     with _at(dt.date(2026, 10, 1)):
-        async_setup_retired_model_issue(hass, entry, O4_AND_GPT5, PROVIDERS)
+        async_setup_retired_model_issue(hass, entry, _reader(O4_AND_GPT5))
     assert _present(hass) == {_warning(O4), _warning(GPT5)}
 
     await _fire(hass, O4)
@@ -339,7 +818,7 @@ async def test_unload_cancels_the_shutdown_timer(
     hass: HomeAssistant, entry: MockConfigEntry
 ) -> None:
     with _at(dt.date(2026, 12, 10)):
-        async_setup_retired_model_issue(hass, entry, GPT5_CONVERSATION, PROVIDERS)
+        async_setup_retired_model_issue(hass, entry, _reader(GPT5_CONVERSATION))
 
     await entry._async_process_on_unload(hass)
     await _fire(hass, GPT5)
@@ -357,7 +836,13 @@ async def test_unload_cancels_the_shutdown_timer(
     ],
 )
 @pytest.mark.parametrize(
-    "key", [ISSUE_RETIRED_OPENAI_MODEL, ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN]
+    "key",
+    [
+        ISSUE_RETIRED_OPENAI_MODEL,
+        ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
+        ISSUE_RETIRED_OPENAI_TTS_MODEL,
+        ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
+    ],
 )
 def test_each_issue_has_a_title_and_description(name: str, key: str) -> None:
     """A translation_key with no strings shows an empty repair card."""
@@ -409,7 +894,9 @@ async def _setup_with_gpt5(
     data = _fallback_setup_data()
     _patch_setup_dependencies(hass, monkeypatch, data)
     monkeypatch.setattr(
-        hga_component, "resolve_feature_configs", lambda *_: GPT5_CONVERSATION
+        guard_module,
+        "saved_inputs",
+        lambda _: SavedInputs(GPT5_CONVERSATION, PROVIDERS, TTS_ON_OPENAI),
     )
     with _at(dt.date(2026, 12, 1)):
         assert await cast("Any", hga_component).async_setup_entry(hass, entry)
@@ -429,6 +916,7 @@ async def test_setup_reports_and_a_reload_keeps_the_dismissal(
     """Unload leaves the issue (and an Ignore) for the next setup to re-sync."""
     entry, an_id = await _setup_with_gpt5(hass, monkeypatch)
     assert _issue(hass, an_id) is not None
+    assert _issue(hass, _tts_warning(TTS, entry.entry_id)) is not None
     ir.async_ignore_issue(hass, DOMAIN, an_id, ignore=True)
 
     await _unload(hass, entry)

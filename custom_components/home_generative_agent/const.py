@@ -623,6 +623,8 @@ CONF_TTS_VOICE = "voice"
 CONF_TTS_SPEED = "speed"
 CONF_TTS_INSTRUCTIONS = "instructions"
 
+# OpenAI shuts all three down on 2027-01-06; its replacement runs only on the
+# Realtime API, so they stay offered until the TTS platform can call it.
 TTS_MODEL_OPENAI_SUPPORTED = Literal["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
 RECOMMENDED_OPENAI_TTS_MODEL: TTS_MODEL_OPENAI_SUPPORTED = "gpt-4o-mini-tts"
 # Only the gpt-4o-mini-tts family accepts the `instructions` parameter; the API
@@ -669,15 +671,14 @@ CHAT_MODEL_TOP_P = 1.0
 CHAT_MODEL_OLLAMA_SUPPORTED = Literal["gpt-oss", "qwen2.5:32b", "qwen3:32b", "qwen3:8b"]
 # GPT-6 models run on the Responses API (core/utils.openai_uses_responses_api).
 # OpenAI shut down o4-mini and gpt-4.1-nano on 2026-10-23 and shuts down the
-# GPT-5 family on 2026-12-11, so none of them are offered. The model field
-# takes custom values, so a saved one still loads until OpenAI rejects it.
+# GPT-5 family on 2026-12-11 and gpt-4o / gpt-4.1 on 2027-01-14, so none of
+# them are offered. The model field takes custom values, so a saved one still
+# loads until OpenAI rejects it (core/retired_model_guard.py raises a repair).
 CHAT_MODEL_OPENAI_SUPPORTED = Literal[
     "gpt-6.1-terra",
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-6-luna",
-    "gpt-4o",
-    "gpt-4.1",
 ]
 CHAT_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
@@ -746,7 +747,7 @@ RECOMMENDED_MAX_MESSAGES_IN_CONTEXT = 60
 # ---------------- VLM (vision) ----------------
 VLM_TOP_P = 1.0
 VLM_OLLAMA_SUPPORTED = Literal["qwen2.5vl:7b", "qwen3-vl:8b", "gemma3:4b"]
-VLM_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra", "gpt-4.1"]
+VLM_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 VLM_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
     "gemini-3.5-flash",
@@ -873,7 +874,7 @@ VLM_IMAGE_HEIGHT = 1080
 # ---------------- Summarization ----------------
 SUMMARIZATION_MODEL_TOP_P = 1.0
 SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = Literal["qwen3:1.7b", "qwen3:8b"]
-SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-4.1"]
+SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 SUMMARIZATION_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.7-flash",
     "gemini-3.5-flash",
@@ -1481,6 +1482,17 @@ PROVIDER_TYPE_LABELS: dict[str, str] = {
     "anthropic": "Anthropic",
 }
 
+
+def _compatible_models(default: str, openai_models: Any) -> list[str]:
+    """
+    Return an OpenAI-compatible picker: its own default, then OpenAI's models.
+
+    The compatible lists used to be OpenAI's own; once OpenAI's lists dropped
+    gpt-4o (shut down 2027-01-14), the compatible default left its picker too.
+    """
+    return [default, *(m for m in get_args(openai_models) if m != default)]
+
+
 MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
     "chat": {
         "provider_key": CONF_CHAT_MODEL_PROVIDER,
@@ -1490,7 +1502,9 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_CHAT_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(CHAT_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(CHAT_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_CHAT_MODEL, CHAT_MODEL_OPENAI_SUPPORTED
+            ),
             "ollama": list(get_args(CHAT_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(CHAT_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(CHAT_MODEL_ANTHROPIC_SUPPORTED)),
@@ -1518,7 +1532,9 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_VLM_TEMPERATURE,
         "providers": {
             "openai": list(get_args(VLM_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(VLM_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_VLM, VLM_OPENAI_SUPPORTED
+            ),
             "ollama": list(get_args(VLM_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(VLM_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(VLM_ANTHROPIC_SUPPORTED)),
@@ -1546,7 +1562,10 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_SUMMARIZATION_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(SUMMARIZATION_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(SUMMARIZATION_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_SUMMARIZATION_MODEL,
+                SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+            ),
             "ollama": list(get_args(SUMMARIZATION_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(SUMMARIZATION_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED)),
@@ -1574,7 +1593,10 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_SENTINEL_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(SENTINEL_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(SENTINEL_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_SENTINEL_MODEL,
+                SENTINEL_MODEL_OPENAI_SUPPORTED,
+            ),
             "ollama": list(get_args(SENTINEL_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(SENTINEL_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(SENTINEL_MODEL_ANTHROPIC_SUPPORTED)),

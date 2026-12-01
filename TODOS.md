@@ -2373,6 +2373,18 @@ label pair ("Server URL" vs "Base URL").
 
 ## Config Entry Lifecycle
 
+### Retired-model issues are not re-checked while the entry is in a setup error
+
+**What:** `core/retired_model_guard.py` re-reads features, providers and TTS providers on every change to a loaded entry, because Home Assistant reloads nothing when a subentry is deleted. A failed setup runs the entry's unload callbacks, so that listener is gone while the entry sits in `SETUP_ERROR`; the issues stay by design. Deleting an OpenAI TTS provider or model provider then leaves its retired-model warning (or error) until a restart or a successful setup. `SETUP_RETRY` heals itself: the next attempt syncs first.
+
+**Why:** Codex structured review [P2] and Claude adversarial #4 on the retired-TTS branch (2026-11-30); deferred by Lindo as rare and behind a separate setup failure.
+
+**How to apply:** Watch subentry changes at domain scope, as `async_watch_database_deletion` (`core/lifecycle.py`) does for the Database subentry, and call `async_sync_retired_model_issue` with `saved_inputs(entry)` for an entry that is not loaded. Test: entry in `SETUP_ERROR` with an OpenAI TTS subentry and its warning; remove the subentry; the warning is gone.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### A Sentinel write already under way when its stop gives up still lands
 
 **What:** The #988 `StopLatch` (`core/stop_latch.py`) is checked before a write or action starts. A left-behind run's save, database commit or service call that was already in flight when the stop stopped waiting still finishes: a suppression, inventory or discovery `Store.async_save` can then overwrite the reloaded entry's file, or recreate an inventory removing Sentinel has just deleted; a baseline transaction already committing commits; an auto-execute call already running actuates, and its audit row and cooldown are then refused; a notification button handler already running when the notifier stops has its closing saves refused (the latch warning then names a write it did not start). Pushes from a left-behind run are deliberately not latched (a refused push loses an alert whose cooldown was saved earlier).
