@@ -1482,6 +1482,17 @@ PROVIDER_TYPE_LABELS: dict[str, str] = {
     "anthropic": "Anthropic",
 }
 
+
+def _compatible_models(default: str, openai_models: Any) -> list[str]:
+    """
+    Return an OpenAI-compatible picker: its own default, then OpenAI's models.
+
+    The compatible lists used to be OpenAI's own; once OpenAI's lists dropped
+    gpt-4o (shut down 2027-01-14), the compatible default left its picker too.
+    """
+    return [default, *(m for m in get_args(openai_models) if m != default)]
+
+
 MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
     "chat": {
         "provider_key": CONF_CHAT_MODEL_PROVIDER,
@@ -1491,7 +1502,9 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_CHAT_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(CHAT_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(CHAT_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_CHAT_MODEL, CHAT_MODEL_OPENAI_SUPPORTED
+            ),
             "ollama": list(get_args(CHAT_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(CHAT_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(CHAT_MODEL_ANTHROPIC_SUPPORTED)),
@@ -1519,7 +1532,9 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_VLM_TEMPERATURE,
         "providers": {
             "openai": list(get_args(VLM_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(VLM_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_VLM, VLM_OPENAI_SUPPORTED
+            ),
             "ollama": list(get_args(VLM_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(VLM_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(VLM_ANTHROPIC_SUPPORTED)),
@@ -1547,7 +1562,10 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_SUMMARIZATION_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(SUMMARIZATION_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(SUMMARIZATION_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_SUMMARIZATION_MODEL,
+                SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
+            ),
             "ollama": list(get_args(SUMMARIZATION_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(SUMMARIZATION_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED)),
@@ -1575,7 +1593,10 @@ MODEL_CATEGORY_SPECS: dict[str, dict[str, Any]] = {
         "recommended_temperature": RECOMMENDED_SENTINEL_MODEL_TEMPERATURE,
         "providers": {
             "openai": list(get_args(SENTINEL_MODEL_OPENAI_SUPPORTED)),
-            "openai_compatible": list(get_args(SENTINEL_MODEL_OPENAI_SUPPORTED)),
+            "openai_compatible": _compatible_models(
+                RECOMMENDED_OPENAI_COMPATIBLE_SENTINEL_MODEL,
+                SENTINEL_MODEL_OPENAI_SUPPORTED,
+            ),
             "ollama": list(get_args(SENTINEL_MODEL_OLLAMA_SUPPORTED)),
             "gemini": list(get_args(SENTINEL_MODEL_GEMINI_SUPPORTED)),
             "anthropic": list(get_args(SENTINEL_MODEL_ANTHROPIC_SUPPORTED)),

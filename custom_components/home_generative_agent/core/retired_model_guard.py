@@ -30,18 +30,29 @@ Text-to-speech providers are checked the same way, under their own issues:
 OpenAI shuts down every model its speech endpoint serves on 2027-01-06, and
 its replacement runs only on the Realtime API, which the TTS platform does not
 speak yet. Those issues name no model to pick, so they need their own text.
+Home Assistant reloads nothing when a subentry is deleted, so features, model
+providers and TTS providers are read again from the entry on every sync, and
+a change to the entry that moves any reported line syncs at once: a deleted
+OpenAI account or TTS provider must not keep its warning, or turn into a false
+"failing" error on the shutdown day.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import inspect
+import logging
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from homeassistant.config_entries import (
+    SIGNAL_CONFIG_ENTRY_CHANGED,
+    ConfigEntryChange,
+)
 from homeassistant.core import callback
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
@@ -53,7 +64,11 @@ from ..const import (  # noqa: TID252
     SUBENTRY_TYPE_TTS_PROVIDER,
 )
 from .openai_endpoint import load_model_settings
-from .subentry_resolver import resolved_feature_models
+from .subentry_resolver import (
+    resolve_feature_configs,
+    resolve_model_provider_configs,
+    resolved_feature_models,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -62,6 +77,12 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
     from .subentry_types import FeatureConfig, ModelProviderConfig
+
+LOGGER = logging.getLogger(__name__)
+
+# A fault while the shutdown-date timer re-checks spends that timer; try again
+# after this long rather than never moving the warning to its error.
+_RETRY_AFTER_FAULT = dt.timedelta(hours=1)
 
 # Translation keys; the ids add the shutdown date and the entry id.
 ISSUE_RETIRED_OPENAI_MODEL = "retired_openai_model"
@@ -100,7 +121,8 @@ RETIRED_OPENAI_TTS_MODELS: dict[str, Retirement] = {
     "tts-1-hd": Retirement(dt.date(2027, 1, 6), None),
 }
 
-# Per kind of issue: the models it covers and its (warning, error) keys.
+# Per kind of issue: the models it covers and its (warning, error) keys, in the
+# order _uses_per_kind returns each kind's uses.
 _KINDS: tuple[tuple[Mapping[str, Retirement], str, str], ...] = (
     (
         RETIRED_OPENAI_MODELS,
@@ -185,6 +207,48 @@ def retired_tts_uses(tts_models: Iterable[tuple[str, str]]) -> list[RetiredUse]:
     return uses
 
 
+class SavedInputs(NamedTuple):
+    """What the issues are computed from, read from the entry's saved settings."""
+
+    features: Mapping[str, FeatureConfig]
+    providers: Mapping[str, ModelProviderConfig]
+    tts_models: list[tuple[str, str]]
+
+
+def saved_inputs(entry: ConfigEntry) -> SavedInputs:
+    """Resolve features, providers and TTS models as setup and runtime do."""
+    options = {**entry.data, **entry.options}
+    providers = resolve_model_provider_configs(entry, options)
+    return SavedInputs(
+        resolve_feature_configs(entry, providers, options),
+        providers,
+        saved_tts_models(entry),
+    )
+
+
+def _reported(inputs: SavedInputs) -> Counter[tuple[str, RetiredUse]]:
+    """
+    Every line the issues would show, tagged with its kind's warning key.
+
+    Counted, not a set: two TTS providers may share a title and a model, and
+    deleting one of them must still change what is reported.
+    """
+    reported: Counter[tuple[str, RetiredUse]] = Counter()
+    for (_table, warning_key, _error_key), uses in zip(
+        _KINDS, _uses_per_kind(inputs), strict=True
+    ):
+        reported.update((warning_key, use) for use in uses)
+    return reported
+
+
+def _uses_per_kind(inputs: SavedInputs) -> tuple[list[RetiredUse], list[RetiredUse]]:
+    """Each kind's uses, in _KINDS order."""
+    return (
+        retired_model_uses(inputs.features, inputs.providers),
+        retired_tts_uses(inputs.tts_models),
+    )
+
+
 def issue_id(key: str, shutdown: dt.date, entry_id: str) -> str:
     """Return the id of one phase's issue for one shutdown date and entry."""
     return f"{key}_{shutdown:%Y%m%d}_{entry_id}"
@@ -217,23 +281,13 @@ def async_sync_retired_model_issue(
     tts_models: Iterable[tuple[str, str]] = (),
 ) -> dt.date | None:
     """Raise or clear each date's issue; return the next shutdown date still ahead."""
+    uses_per_kind = _uses_per_kind(SavedInputs(features, providers, list(tts_models)))
     by_date: dict[tuple[str, str, dt.date], list[RetiredUse]] = defaultdict(list)
-    for use in retired_model_uses(features, providers):
-        by_date[
-            (
-                ISSUE_RETIRED_OPENAI_MODEL,
-                ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
-                use.retirement.shutdown,
-            )
-        ].append(use)
-    for use in retired_tts_uses(tts_models):
-        by_date[
-            (
-                ISSUE_RETIRED_OPENAI_TTS_MODEL,
-                ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
-                use.retirement.shutdown,
-            )
-        ].append(use)
+    for (_table, warning_key, error_key), uses in zip(
+        _KINDS, uses_per_kind, strict=True
+    ):
+        for use in uses:
+            by_date[(warning_key, error_key, use.retirement.shutdown)].append(use)
     today = dt_util.now().date()
     link: dict[str, Any] = {"config_entry_id": entry_id} if _ISSUE_TAKES_ENTRY else {}
     wanted: set[str] = set()
@@ -262,25 +316,56 @@ def async_sync_retired_model_issue(
 def async_setup_retired_model_issue(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    features: Mapping[str, FeatureConfig],
-    providers: Mapping[str, ModelProviderConfig],
-    tts_models: Iterable[tuple[str, str]] = (),
+    read: Callable[[ConfigEntry], SavedInputs] | None = None,
 ) -> None:
-    """Sync the issues now and again at each shutdown date while loaded."""
-    tts_models = tuple(tts_models)
+    """Sync the issues now, at each shutdown date and on entry changes while loaded."""
+    reader = saved_inputs if read is None else read
     cancel: Callable[[], None] | None = None
+    synced: Counter[tuple[str, RetiredUse]] | None = None
 
     @callback
-    def _resync(_now: dt.datetime | None = None) -> None:
-        nonlocal cancel
-        next_shutdown = async_sync_retired_model_issue(
-            hass, entry.entry_id, features, providers, tts_models
-        )
+    def _resync(now: dt.datetime | None = None) -> None:
+        nonlocal cancel, synced
+        try:
+            inputs = reader(entry)
+            next_shutdown = async_sync_retired_model_issue(
+                hass,
+                entry.entry_id,
+                inputs.features,
+                inputs.providers,
+                inputs.tts_models,
+            )
+        except Exception:
+            LOGGER.exception("Could not re-check features for retired OpenAI models")
+            # The next change to the entry retries. A change-driven fault keeps
+            # the armed timer; a timer-driven one has spent it, so arm a retry.
+            synced = None
+            if now is not None:
+                cancel = async_track_point_in_time(
+                    hass, _resync, now + _RETRY_AFTER_FAULT
+                )
+            return
+        synced = _reported(inputs)
+        if cancel is not None:
+            cancel()
         cancel = None
         if next_shutdown is not None:
             cancel = async_track_point_in_time(
                 hass, _resync, dt_util.start_of_local_day(next_shutdown)
             )
+
+    @callback
+    def _on_entry_changed(change: ConfigEntryChange, changed: ConfigEntry) -> None:
+        # Also fires on every state transition; only a change that moves a
+        # reported line (a deleted subentry, which reloads nothing) needs work.
+        if changed.entry_id != entry.entry_id or change != ConfigEntryChange.UPDATED:
+            return
+        try:
+            current = _reported(reader(entry))
+        except Exception:  # noqa: BLE001 - _resync logs the same fault once
+            current = None
+        if current != synced:
+            _resync()
 
     @callback
     def _cancel() -> None:
@@ -289,6 +374,9 @@ def async_setup_retired_model_issue(
 
     _resync()
     entry.async_on_unload(_cancel)
+    entry.async_on_unload(
+        async_dispatcher_connect(hass, SIGNAL_CONFIG_ENTRY_CHANGED, _on_entry_changed)
+    )
 
 
 @callback

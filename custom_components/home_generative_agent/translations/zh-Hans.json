@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "模型、声音和高级选项",
-          "description": "选择模型和声音，以及可选的高级设置。",
+          "description": "选择模型和声音，以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-01-06 停用其全部语音模型（gpt-4o-mini-tts、tts-1、tts-1-hd），OpenAI 类型的提供方自该日起将无法发声。Local 类型的提供方不受影响。",
           "data": {
             "model_name": "模型",
             "voice": "声音类型",
@@ -632,11 +632,11 @@
     },
     "retired_openai_tts_model": {
       "title": "某个文字转语音提供方使用的 OpenAI 语音模型即将被 OpenAI 停用",
-      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。条目重新加载且不再有 OpenAI TTS 提供方使用这些模型后，此问题会自动清除。"
+      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有 OpenAI 类型的 TTS 提供方使用这些模型，此问题会立即清除。"
     },
     "retired_openai_tts_model_shut_down": {
       "title": "某个文字转语音提供方的 OpenAI 语音模型已停用：它无法发声",
-      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。条目重新加载且不再有 OpenAI TTS 提供方使用这些模型后，此问题会自动清除。"
+      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有 OpenAI 类型的 TTS 提供方使用这些模型，此问题会立即清除。"
     }
   }
 }

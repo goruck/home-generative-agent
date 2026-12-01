@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "Model, hlas a pokročilé možnosti",
-          "description": "Vyberte model a hlas a volitelná pokročilá nastavení.",
+          "description": "Vyberte model a hlas a volitelná pokročilá nastavení.\n\nPouze pro poskytovatele OpenAI: OpenAI 6. 1. 2027 vypíná všechny své řečové modely (gpt-4o-mini-tts, tts-1, tts-1-hd) a poskytovatel typu OpenAI od toho data přestane mluvit. Poskytovatelů typu Local se to netýká.",
           "data": {
             "model_name": "Model",
             "voice": "Hlas",
@@ -632,11 +632,11 @@
     },
     "retired_openai_tts_model": {
       "title": "Poskytovatel převodu textu na řeč používá řečový model OpenAI, který OpenAI vypíná",
-      "description": "Od uvedeného data OpenAI odmítá každý požadavek na tyto řečové modely a tito poskytovatelé převodu textu na řeč přestanou mluvit:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum vypnutí u OpenAI. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nAby řeč dál fungovala, otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidejte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberte v každém kanálu Assist, který používá uvedené poskytovatele. Tento problém zmizí, jakmile se položka znovu načte a žádný poskytovatel TTS od OpenAI už tyto modely nepoužívá."
+      "description": "Od uvedeného data OpenAI odmítá každý požadavek na tyto řečové modely a tito poskytovatelé převodu textu na řeč přestanou mluvit:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum vypnutí u OpenAI. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nAby řeč dál fungovala, otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidejte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberte v každém kanálu Assist, který používá uvedené poskytovatele. Poté každého uvedeného poskytovatele smažte (otevřete ho v Home Generative Agent a zvolte **Smazat**). Tento problém zmizí, jakmile žádný poskytovatel TTS typu OpenAI tyto modely nepoužívá."
     },
     "retired_openai_tts_model_shut_down": {
       "title": "Řečový model OpenAI poskytovatele převodu textu na řeč byl vypnut: poskytovatel nemluví",
-      "description": "OpenAI tyto řečové modely vypnulo a odmítá každý požadavek na ně, takže tito poskytovatelé převodu textu na řeč nemluví:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum, kdy ho OpenAI vypnulo. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nŘeč obnovíte tak, že otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidáte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberete v každém kanálu Assist, který používá uvedené poskytovatele. Tento problém zmizí, jakmile se položka znovu načte a žádný poskytovatel TTS od OpenAI už tyto modely nepoužívá."
+      "description": "OpenAI tyto řečové modely vypnulo a odmítá každý požadavek na ně, takže tito poskytovatelé převodu textu na řeč nemluví:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, model, který používá, a datum, kdy ho OpenAI vypnulo. Náhrada od OpenAI běží jen přes jeho Realtime API, které převod textu na řeč v Home Generative Agent zatím nepoužívá, takže jiný model OpenAI vybrat nelze.\n\nŘeč obnovíte tak, že otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, přidáte poskytovatele TTS typu **Local** (například server Speaches s Kokoro) a v **Nastavení → Hlasoví asistenti** ho vyberete v každém kanálu Assist, který používá uvedené poskytovatele. Poté každého uvedeného poskytovatele smažte (otevřete ho v Home Generative Agent a zvolte **Smazat**). Tento problém zmizí, jakmile žádný poskytovatel TTS typu OpenAI tyto modely nepoužívá."
     }
   }
 }
