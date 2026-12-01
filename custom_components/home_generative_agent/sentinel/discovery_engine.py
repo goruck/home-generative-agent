@@ -646,20 +646,11 @@ class SentinelDiscoveryEngine:
             return
 
         try:
-            # Claude and Gemini often fence the JSON or lead with a sentence
-            # (#1114).
+            # Claude and Gemini often fence the JSON (#1114); any text around
+            # the object raises.
             payload = loads_model_json_object(content)
         except ValueError:
-            self._log_limiter.warning(
-                "invalid_output",
-                "Discovery output was not valid JSON (%d chars); debug logging "
-                "shows the start of the reply.",
-                len(content),
-            )
-            LOGGER.debug(
-                "Discovery output that was not valid JSON: %s",
-                content[:_INVALID_OUTPUT_LOG_CHARS],
-            )
+            self._log_invalid_output(content, "was not a single JSON object")
             return
 
         payload.setdefault("schema_version", DISCOVERY_SCHEMA_VERSION)
@@ -669,10 +660,7 @@ class SentinelDiscoveryEngine:
         try:
             validated = cast("dict[str, Any]", DISCOVERY_OUTPUT_SCHEMA(payload))
         except vol.Invalid:
-            self._log_limiter.warning(
-                "invalid_output",
-                "Discovery output failed schema validation.",
-            )
+            self._log_invalid_output(content, "failed schema validation")
             return
         self._log_limiter.recovered(
             "invalid_output",
@@ -718,6 +706,21 @@ class SentinelDiscoveryEngine:
             len(candidates),
             len(filtered),
             len(filtered_candidates),
+        )
+
+    def _log_invalid_output(self, content: str, problem: str) -> None:
+        """Warn about an unusable discovery reply; debug logging shows its start."""
+        self._log_limiter.warning(
+            "invalid_output",
+            "Discovery output %s (%d chars); debug logging shows the start of "
+            "the reply.",
+            problem,
+            len(content),
+        )
+        LOGGER.debug(
+            "Discovery output that %s: %s",
+            problem,
+            content[:_INVALID_OUTPUT_LOG_CHARS],
         )
 
     async def _existing_semantic_context(  # noqa: PLR0912
