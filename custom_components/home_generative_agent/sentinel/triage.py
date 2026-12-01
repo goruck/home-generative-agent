@@ -57,7 +57,6 @@ triaged (``sentinel_calls_gated``).
 
 from __future__ import annotations
 
-import json
 import logging
 import math
 import time
@@ -76,6 +75,7 @@ from custom_components.home_generative_agent.core.utils import (
     SENTINEL_ADMISSION_TIMEOUT_S,
     SentinelLLMDeferredError,
     extract_final,
+    loads_model_json_object,
     run_sentinel_model_call,
     sentinel_calls_gated,
     wait_sentinel_call_gap,
@@ -622,36 +622,19 @@ def _parse_response(result: Any, elapsed_ms: int) -> TriageDecision:  # noqa: AR
     # extract_final drops reasoning, a bare </think> included (#1017).
     content = extract_final(getattr(result, "content", None) or "")
 
-    # Strip markdown fences if the model wrapped the JSON.
-    if content.startswith("```"):
-        content = content.split("```")[1].lstrip("json").strip()
-
     try:
-        parsed = json.loads(content)
-    except (json.JSONDecodeError, ValueError):
+        # The reply must be one JSON object, bare or in one fence (#1114).
+        # Text around it fails open: an example "suppress" in the prose must
+        # never be read as the verdict. Only an object is returned: `[]`,
+        # `null` or a bare `"notify"` raise ValueError here instead of
+        # reaching .get() below, whose AttributeError once escaped triage()'s
+        # fail-open block and killed the Sentinel run loop.
+        parsed = loads_model_json_object(content)
+    except ValueError:
         _PARSE_LOG_LIMITER.warning(
             "non_json",
-            "Triage LLM returned non-JSON response (%d chars); failing open.",
+            "Triage LLM reply was not a single JSON object (%d chars); failing open.",
             len(content),
-        )
-        return TriageDecision(
-            decision=TRIAGE_NOTIFY,
-            reason_code=TRIAGE_REASON_ERROR,
-            triage_confidence=None,
-            summary="Could not parse triage response.",
-        )
-
-    # `[]`, `null` and a bare `"notify"` are all valid JSON that json.loads
-    # accepts, so the decode above does not guarantee a mapping. Calling .get()
-    # on the result raised AttributeError, which is neither JSONDecodeError nor
-    # ValueError and so escaped both this handler and triage()'s fail-open
-    # block -- killing the Sentinel run loop for the rest of the process (see
-    # the module docstring's fail-open contract).
-    if not isinstance(parsed, dict):
-        _PARSE_LOG_LIMITER.warning(
-            "non_json",
-            "Triage LLM returned JSON %s rather than an object; failing open.",
-            type(parsed).__name__,
         )
         return TriageDecision(
             decision=TRIAGE_NOTIFY,

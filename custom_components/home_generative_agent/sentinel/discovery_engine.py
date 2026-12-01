@@ -25,6 +25,7 @@ from custom_components.home_generative_agent.core.utils import (
     cancel_and_wait,
     cancel_requested,
     extract_final,
+    loads_model_json_object,
     run_sentinel_model_call,
     wait_sentinel_call_gap,
 )
@@ -72,6 +73,8 @@ LOGGER = logging.getLogger(__name__)
 # Hard cap on discovery LLM calls: prevents the chat model from being
 # monopolised when the snapshot is large (observed 180s+ without a cap).
 _DISCOVERY_LLM_TIMEOUT_S: float = 60.0
+# How much of an unparseable discovery reply the debug log shows (#1114).
+_INVALID_OUTPUT_LOG_CHARS = 500
 # Max semantic keys sent in the discovery prompt. The post-hoc filter catches
 # any duplicates that slip through, so a generous cap is safe.
 _MAX_SEMANTIC_KEYS_IN_PROMPT: int = 60
@@ -643,12 +646,11 @@ class SentinelDiscoveryEngine:
             return
 
         try:
-            payload = json.loads(content)
-        except (json.JSONDecodeError, TypeError):
-            self._log_limiter.warning(
-                "invalid_output",
-                "Discovery output was not valid JSON.",
-            )
+            # Claude and Gemini often fence the JSON (#1114); any text around
+            # the object raises.
+            payload = loads_model_json_object(content)
+        except ValueError:
+            self._log_invalid_output(content, "was not a single JSON object")
             return
 
         payload.setdefault("schema_version", DISCOVERY_SCHEMA_VERSION)
@@ -658,10 +660,7 @@ class SentinelDiscoveryEngine:
         try:
             validated = cast("dict[str, Any]", DISCOVERY_OUTPUT_SCHEMA(payload))
         except vol.Invalid:
-            self._log_limiter.warning(
-                "invalid_output",
-                "Discovery output failed schema validation.",
-            )
+            self._log_invalid_output(content, "failed schema validation")
             return
         self._log_limiter.recovered(
             "invalid_output",
@@ -707,6 +706,21 @@ class SentinelDiscoveryEngine:
             len(candidates),
             len(filtered),
             len(filtered_candidates),
+        )
+
+    def _log_invalid_output(self, content: str, problem: str) -> None:
+        """Warn about an unusable discovery reply; debug logging shows its start."""
+        self._log_limiter.warning(
+            "invalid_output",
+            "Discovery output %s (%d chars); debug logging shows the start of "
+            "the reply.",
+            problem,
+            len(content),
+        )
+        LOGGER.debug(
+            "Discovery output that %s: %s",
+            problem,
+            content[:_INVALID_OUTPUT_LOG_CHARS],
         )
 
     async def _existing_semantic_context(  # noqa: PLR0912

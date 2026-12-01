@@ -25,6 +25,7 @@ from custom_components.home_generative_agent.sentinel.triage import (
     TRIAGE_REASON_BATTERY_FLOOR,
     TRIAGE_REASON_CAP,
     TRIAGE_REASON_DEFERRED,
+    TRIAGE_REASON_ERROR,
     TRIAGE_REASON_LLM_NOTIFY,
     TRIAGE_REASON_LLM_SUPPRESS,
     TRIAGE_REASONS_NOT_RUN,
@@ -661,7 +662,15 @@ async def test_empty_response_fails_open_to_notify() -> None:
 
 @pytest.mark.parametrize(
     "payload",
-    ["[]", "null", '"notify"', "42", "true"],
+    [
+        "[]",
+        "null",
+        '"notify"',
+        "42",
+        "true",
+        # An array of decisions is not one decision (#1114 review).
+        '[{"decision": "suppress", "reason_code": "routine_state"}]',
+    ],
 )
 @pytest.mark.asyncio
 async def test_valid_json_that_is_not_an_object_fails_open(payload: str) -> None:
@@ -732,6 +741,85 @@ async def test_markdown_wrapped_json_is_parsed_correctly() -> None:
 
     assert result.decision == TRIAGE_SUPPRESS
     assert result.reason_code == "routine_state"
+
+
+_SUPPRESS = (
+    '{"decision": "suppress", "reason_code": "routine_state", '
+    '"triage_confidence": 0.9, "summary": "Routine."}'
+)
+_NOTIFY = (
+    '{"decision": "notify", "reason_code": "unusual", "summary": "Unknown person."}'
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param(
+            f"If routine I would return {_SUPPRESS}, but someone unknown is "
+            f"present: {_NOTIFY}",
+            id="example-then-verdict",
+        ),
+        pytest.param(
+            f"Example: ```json {_SUPPRESS}``` Mine: ```json {_NOTIFY}```",
+            id="two-fences",
+        ),
+        pytest.param(
+            f"Example: ```json {_SUPPRESS}``` Mine: ```json {_NOTIFY[:-20]}",
+            id="example-fence-then-truncated-fence",
+        ),
+        pytest.param(_SUPPRESS + _NOTIFY, id="back-to-back"),
+        pytest.param(f'["]", {_SUPPRESS}, {_NOTIFY}]', id="quoted-bracket-array"),
+        pytest.param(
+            f"Step 1] then [{_SUPPRESS}, {_NOTIFY}]", id="stray-bracket-then-array"
+        ),
+        # A single object in prose: the verdict may be in the words around it
+        # (#1114 review, cycle 3).
+        pytest.param(
+            f"If this were routine I would return {_SUPPRESS}. However an "
+            "unknown person is present; my actual decision is notify.",
+            id="hypothetical-object-verdict-in-words",
+        ),
+        pytest.param(
+            f"Example: ```json {_SUPPRESS}``` Actual answer: ```json [{_NOTIFY}]```",
+            id="example-fence-then-array-fence",
+        ),
+        pytest.param(
+            f"```json\n// verdict\n{_NOTIFY}\n``` A suppress would look like "
+            f"```json\n{_SUPPRESS}\n```",
+            id="commented-fence-then-example-fence",
+        ),
+        pytest.param(
+            f"Answer: [\n// hypothetical alternative\n{_SUPPRESS}",
+            id="unclosed-array-with-comment",
+        ),
+        pytest.param(f'Result: "x": {_SUPPRESS}', id="object-as-a-value"),
+        pytest.param(f"Here is my decision: {_SUPPRESS}", id="sentence-then-object"),
+        pytest.param(
+            f"Here is my decision:\n```json\n{_SUPPRESS}\n```",
+            id="sentence-then-fence",
+        ),
+        pytest.param(f"{_SUPPRESS} I choose notify.", id="object-then-words"),
+    ],
+)
+async def test_ambiguous_reply_never_suppresses(content: str) -> None:
+    """
+    A reply with more than one candidate verdict fails open to notify.
+
+    The first object may be an example or a hypothetical; taking it would let
+    a "suppress" the model did not mean hide a real alert (#1114 review).
+    """
+
+    class AmbiguousLLM:
+        async def ainvoke(self, messages: list[Any]) -> Any:
+            return type("Result", (), {"content": content})()
+
+    svc = SentinelTriageService(AmbiguousLLM())
+    result = await svc.triage(_finding(), _snapshot())
+
+    assert result.decision == TRIAGE_NOTIFY
+    assert result.reason_code == TRIAGE_REASON_ERROR
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -2312,6 +2313,53 @@ def extract_final(
     if last_space is not None and last_space.start() > 0:
         segment = segment[: last_space.start()]
     return _TRAILING_PUNCT_OR_SPACE.sub("", segment)
+
+
+_CODE_FENCE = "```"
+# A fence's language tag, as in ```json.
+_FENCE_LANGUAGE = re.compile(r"[A-Za-z0-9_+-]*")
+
+
+def loads_model_json_object(text: str) -> dict[str, Any]:
+    """
+    Return the JSON object a model reply consists of, or raise ``ValueError``.
+
+    Told to answer in JSON only, Ollama in JSON mode returns the object bare,
+    while Claude and Gemini often wrap it in a Markdown fence (```json ... ```)
+    (#1114). Exactly two shapes are accepted: the whole reply is a JSON object,
+    or the whole reply is one fence around a JSON object.
+
+    Anything else raises, including an object with a sentence before or after
+    it. Hunting for the object inside prose was tried and dropped: whatever
+    the rule, an example or hypothetical object could be taken for the answer
+    ("I would return {"decision": "suppress"}, but my decision is notify"),
+    and in Sentinel triage that hides a real alert (#1114 review). The check
+    is linear, since this runs on Home Assistant's event loop.
+    """
+    body = text.strip()
+    if body.startswith(_CODE_FENCE):
+        inner = body[len(_CODE_FENCE) : -len(_CODE_FENCE)]
+        if (
+            len(body) < 2 * len(_CODE_FENCE)
+            or not body.endswith(_CODE_FENCE)
+            or _CODE_FENCE in inner
+        ):
+            msg = "the model reply is not one fenced JSON object"
+            raise ValueError(msg)
+        body = _FENCE_LANGUAGE.sub("", inner.lstrip(), count=1).strip()
+    try:
+        payload = json.loads(body)
+    # RecursionError: deep nesting. ValueError: bad JSON (a cut-off reply, or
+    # text around the object), or an integer past Python's digit limit
+    # (agent/helpers.loads_or_none, #1007).
+    except (ValueError, RecursionError) as err:
+        msg = "the model reply is not a JSON object"
+        raise ValueError(msg) from err
+    if not isinstance(payload, dict):
+        msg = "the model reply is JSON but not an object"
+        # ValueError, not TypeError: callers treat every unusable reply alike.
+        raise ValueError(msg)  # noqa: TRY004
+    return cast("dict[str, Any]", payload)
 
 
 def _close_pending_coroutines(tasks: list[Any]) -> None:
