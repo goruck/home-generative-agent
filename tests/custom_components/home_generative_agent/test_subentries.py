@@ -104,6 +104,7 @@ from custom_components.home_generative_agent.core.subentry_resolver import (
     build_model_deployments,
     legacy_model_provider_configs,
     resolve_fallback_chains,
+    resolve_model_provider_configs,
     resolve_runtime_options,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
@@ -4761,6 +4762,128 @@ def test_dangling_pin_keeps_the_users_model_name() -> None:
 
     options = resolve_runtime_options(entry)  # type: ignore[arg-type]
     assert options[CONF_OLLAMA_EMBEDDING_MODEL] == "my-custom-embed"
+
+
+def _dangling_conversation_entry() -> DummyEntry:
+    """Conversation pinned to a deleted provider; an OpenAI provider remains."""
+    openai = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["chat", "vlm", "summarization", "embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    conversation = DummySubentry(
+        "conv_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Conversation",
+        {
+            "feature_type": "conversation",
+            "model_provider_id": "deleted-ollama",
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: "qwen3.8:latest"},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {s.subentry_id: s for s in (openai, conversation)}
+    return entry
+
+
+def test_dangling_pin_warns_where_the_feature_moved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A feature whose provider was deleted must not move without a word (#1115).
+
+    Deleting the provider now reloads at once, and the resolver hands the
+    feature to the first provider that can serve it - possibly a cloud one
+    when a local server was deleted. The log says where it went.
+    """
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(_dangling_conversation_entry())  # type: ignore[arg-type]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    moved = [m for m in warnings if "no longer exists" in m]
+    assert len(moved) == 1
+    assert "'conversation'" in moved[0]
+    assert "using 'Primary OpenAI' (openai, cloud) instead" in moved[0]
+
+
+def test_dangling_pin_warning_without_a_replacement(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    With no remaining provider able to serve it, the warning says so.
+
+    The remaining provider serves embeddings only. Deleting the last provider
+    of all is a different case: the legacy Ollama default stands in (#1118).
+    """
+    entry = _dangling_conversation_entry()
+    embed_only = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    entry.subentries["prov_openai"] = embed_only
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    moved = [
+        r.getMessage() for r in caplog.records if "no longer exists" in r.getMessage()
+    ]
+    assert len(moved) == 1
+    assert "no configured provider can serve it" in moved[0]
+
+
+def test_dangling_sentinel_pin_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A Sentinel Model pinned to a deleted provider gets one warning, not two.
+
+    The opt-in notice already says it runs on the Conversation model.
+    """
+    entry = _dangling_conversation_entry()
+    sentinel = DummySubentry(
+        "sentinel_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Sentinel Model",
+        {"feature_type": "sentinel_model", "model_provider_id": "deleted-ollama"},
+    )
+    entry.subentries[sentinel.subentry_id] = sentinel
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    about_sentinel = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "sentinel" in r.getMessage().lower()
+    ]
+    assert len(about_sentinel) == 1, about_sentinel
+    assert "Conversation model" in about_sentinel[0]
+
+
+def test_dangling_pin_warning_only_on_the_reload_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The other resolvers run the same decision and must not repeat the line."""
+    entry = _dangling_conversation_entry()
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+
+    with caplog.at_level("WARNING"):
+        build_model_deployments(entry, providers, {})  # type: ignore[arg-type]
+        resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
 
 
 def test_dropped_pin_warning_names_the_provider_actually_used(
