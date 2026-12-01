@@ -881,6 +881,27 @@ async def test_model_providers_deleted_during_a_setup_attempt_reload_once(
 
 
 @pytest.mark.asyncio
+async def test_a_provider_replaced_during_a_setup_attempt_is_left_to_the_flow(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleted, then another added (its flow reloads) during an attempt: no reload."""
+
+    async def _replace_while_connecting() -> None:
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        old_id = _add_model_provider(hass, entry)
+        hass.config_entries.async_remove_subentry(entry, old_id)
+        _add_model_provider(hass, entry)
+
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, while_connecting=_replace_while_connecting
+    )
+    _signal_state_change(hass, entry)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_deleting_a_feature_is_not_watched(
     hass: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

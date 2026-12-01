@@ -1109,8 +1109,12 @@ def _warn_moved_features(
         )
     # Deleting a provider reloads at once (#1115), and the feature moves to
     # the first provider that can serve it, which may be a cloud one when a
-    # local server was deleted: say where it went.
+    # local server was deleted: say where it went. An opt-in category is not
+    # filled from other providers, and _warn_unserved_opt_in already says it
+    # runs on the Conversation model.
     for feature, cat in dangling:
+        if cat in OPT_IN_CATEGORIES:
+            continue
         replacement = category_provider.get(cat)
         LOGGER.warning(
             "Feature '%s' is assigned a model provider that no longer exists; "
@@ -1119,8 +1123,6 @@ def _warn_moved_features(
             f"using '{replacement.name}' ({replacement.provider_type}, "
             f"{replacement.deployment}) instead"
             if replacement
-            else "it runs on the Conversation model instead"
-            if cat in OPT_IN_CATEGORIES
             else "no configured provider can serve it",
         )
 
@@ -1142,8 +1144,10 @@ def _resolve_category_providers(
     never built, the other one built twice, and no fallback notification
     because the ids appeared to match.
 
-    *warn* logs a dropped pin. Only the caller that runs on every reload sets
-    it, so one reconfigure does not print the same line three times.
+    *warn* logs each feature that does not run on its assigned provider: a
+    dropped pin (the provider cannot serve the category) or a deleted one.
+    Only the caller that runs on every reload sets it, so one reconfigure does
+    not print the same line three times.
     """
     category_provider: dict[str, ModelProviderConfig] = {}
     demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]] = []

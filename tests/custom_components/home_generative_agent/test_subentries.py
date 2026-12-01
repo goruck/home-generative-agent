@@ -4812,6 +4812,66 @@ def test_dangling_pin_warns_where_the_feature_moved(
     assert "using 'Primary OpenAI' (openai, cloud) instead" in moved[0]
 
 
+def test_dangling_pin_warning_without_a_replacement(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    With no remaining provider able to serve it, the warning says so.
+
+    The remaining provider serves embeddings only. Deleting the last provider
+    of all is a different case: the legacy Ollama default stands in (#1118).
+    """
+    entry = _dangling_conversation_entry()
+    embed_only = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    entry.subentries["prov_openai"] = embed_only
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    moved = [
+        r.getMessage() for r in caplog.records if "no longer exists" in r.getMessage()
+    ]
+    assert len(moved) == 1
+    assert "no configured provider can serve it" in moved[0]
+
+
+def test_dangling_sentinel_pin_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A Sentinel Model pinned to a deleted provider gets one warning, not two.
+
+    The opt-in notice already says it runs on the Conversation model.
+    """
+    entry = _dangling_conversation_entry()
+    sentinel = DummySubentry(
+        "sentinel_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Sentinel Model",
+        {"feature_type": "sentinel_model", "model_provider_id": "deleted-ollama"},
+    )
+    entry.subentries[sentinel.subentry_id] = sentinel
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    about_sentinel = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "sentinel" in r.getMessage().lower()
+    ]
+    assert len(about_sentinel) == 1, about_sentinel
+    assert "Conversation model" in about_sentinel[0]
+
+
 def test_dangling_pin_warning_only_on_the_reload_path(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
