@@ -891,6 +891,39 @@ class _Metrics:
     )
 
 
+def _log_dropped_batch(label: str, exc: BaseException) -> None:
+    """
+    Log a camera batch that failed and was dropped.
+
+    A refusal (stalled provider or open breaker) was reported once already,
+    so it gets a debug line, as per frame (#890). Another HomeAssistantError
+    is an outage, such as every embedding provider being down: one warning
+    per batch, with the traceback only at debug. Anything else is a bug and
+    keeps its traceback.
+    """
+    if isinstance(exc, ProviderRefusedError):
+        LOGGER.debug("%s skipped; batch dropped: %s", label, exc)
+    elif isinstance(exc, HomeAssistantError):
+        LOGGER.warning("%s failed; batch dropped: %s", label, exc)
+        LOGGER.debug("%s failure detail", label, exc_info=exc)
+    else:
+        LOGGER.error("%s failed; batch dropped", label, exc_info=exc)
+
+
+def _log_flush_failure(name: str, task: asyncio.Task[Any]) -> None:
+    """
+    Log a one-off analysis that failed; the batch is dropped.
+
+    Nothing awaits these tasks, so without this an error reaches Home
+    Assistant as "Task exception was never retrieved" with a traceback.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _log_dropped_batch(name, exc)
+
+
 def _video_call_configurable(
     model: Any, deployment: str, *, num_predict: int
 ) -> dict[str, Any]:
@@ -1188,6 +1221,7 @@ class VideoAnalyzer:
         if isinstance(task, asyncio.Task):
             self._flush_tasks.add(task)
             task.add_done_callback(self._flush_tasks.discard)
+            task.add_done_callback(partial(_log_flush_failure, name))
 
     async def _get_batch(
         self,
@@ -1712,13 +1746,10 @@ class VideoAnalyzer:
                         )
 
                     await self._analyze_and_finalize(camera_id, ordered)
-                except Exception:
+                except Exception as exc:  # noqa: BLE001
                     # Batch is dropped but the worker must survive; a dead
                     # worker silently disables camera analysis (issue #473).
-                    LOGGER.exception(
-                        "[%s] Worker error; batch dropped, worker continues",
-                        camera_id,
-                    )
+                    _log_dropped_batch(f"[{camera_id}] Worker", exc)
                     await asyncio.sleep(_WORKER_ERROR_BACKOFF_SEC)
         except asyncio.CancelledError:
             LOGGER.debug("[%s] Worker cancelled", camera_id)
