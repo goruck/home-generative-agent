@@ -402,6 +402,7 @@ from .core.utils import (
     gate_server_for_url,
     gemini_healthy,
     gemini_sampling_configurable,
+    gemini_served_model,
     generate_embeddings,
     is_edge_deployment,
     make_gated_probe_runner,
@@ -3887,7 +3888,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         chat_model = (_head_model("chat", gemini_provider) or NullChat()).with_config(
             config={
                 "configurable": {
-                    "model": gemini_chat_model,
+                    "model": gemini_served_model(gemini_chat_model),
                     **gemini_sampling_configurable(
                         model=gemini_chat_model,
                         temperature=chat_temp,
@@ -3970,7 +3971,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         vision_model = (_head_model("vlm", gemini_provider) or NullChat()).with_config(
             config={
                 "configurable": {
-                    "model": gemini_vlm,
+                    "model": gemini_served_model(gemini_vlm),
                     **gemini_sampling_configurable(
                         model=gemini_vlm,
                         temperature=vlm_temp,
@@ -4065,7 +4066,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         ).with_config(
             config={
                 "configurable": {
-                    "model": gemini_sum_model,
+                    "model": gemini_served_model(gemini_sum_model),
                     **gemini_sampling_configurable(
                         model=gemini_sum_model,
                         temperature=sum_temp,
@@ -4171,7 +4172,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         ).with_config(
             config={
                 "configurable": {
-                    "model": gemini_sentinel_model,
+                    "model": gemini_served_model(gemini_sentinel_model),
                     **gemini_sampling_configurable(
                         model=gemini_sentinel_model,
                         temperature=sentinel_temp,
@@ -4265,7 +4266,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             if provider.provider_type in ("openai", "openai_compatible")
             else "model"
         )
-        config = {model_key: model_name, "temperature": temperature}
+        # Google answers a deprecated Gemini ID with its replacement; send that
+        # name so the client applies the served model's handling (#1109).
+        sent_name = (
+            gemini_served_model(model_name)
+            if provider.provider_type == "gemini" and model_name
+            else model_name
+        )
+        config = {model_key: sent_name, "temperature": temperature}
         # An OpenAI-compatible server applies the model's own top_p default.
         top_p = _category_top_p(category)
         if provider.provider_type == "openai_compatible":

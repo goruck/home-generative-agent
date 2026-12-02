@@ -556,6 +556,18 @@ CONF_GEMINI_API_KEY = "gemini_api_key"
 # which predates Gemini 3); an explicit user-set value is honored.
 GEMINI_3_RECOMMENDED_TEMPERATURE = 1.0
 
+# Deprecated Gemini IDs whose endpoint Google keeps open but answers with
+# another model (https://ai.google.dev/gemini-api/docs/deprecations, checked
+# 2026-12-01; the 2.5 routes start 2026-12-01). They are no longer offered, but
+# a feature saved with one still runs, so sampling follows the served model:
+# a routed 2.5 name is a Gemini 3 model and gets Gemini 3's temperature.
+GEMINI_AUTO_ROUTED_MODELS: dict[str, str] = {
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-2.5-flash": "gemini-3.5-flash-lite",
+    "gemini-3.7-flash": "gemini-3.8-flash",
+    "gemini-3.5-flash": "gemini-3.6-flash",
+}
+
 # --- Anthropic API key ---
 CONF_ANTHROPIC_API_KEY = "anthropic_api_key"
 
@@ -681,12 +693,10 @@ CHAT_MODEL_OPENAI_SUPPORTED = Literal[
     "gpt-6-luna",
 ]
 CHAT_MODEL_GEMINI_SUPPORTED = Literal[
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 ]
 CHAT_MODEL_ANTHROPIC_SUPPORTED = Literal[
@@ -749,12 +759,10 @@ VLM_TOP_P = 1.0
 VLM_OLLAMA_SUPPORTED = Literal["qwen2.5vl:7b", "qwen3-vl:8b", "gemma3:4b"]
 VLM_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 VLM_GEMINI_SUPPORTED = Literal[
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 ]
 VLM_ANTHROPIC_SUPPORTED = Literal[
@@ -876,12 +884,10 @@ SUMMARIZATION_MODEL_TOP_P = 1.0
 SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = Literal["qwen3:1.7b", "qwen3:8b"]
 SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 SUMMARIZATION_MODEL_GEMINI_SUPPORTED = Literal[
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
-    "gemini-2.5-pro",
-    "gemini-2.5-flash",
     "gemini-2.5-flash-lite",
 ]
 SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED = Literal[

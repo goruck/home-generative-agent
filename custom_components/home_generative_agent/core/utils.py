@@ -31,6 +31,7 @@ from ..const import (  # noqa: TID252
     CONF_OLLAMA_URL,
     EMBEDDING_MODEL_DIMS,
     GEMINI_3_RECOMMENDED_TEMPERATURE,
+    GEMINI_AUTO_ROUTED_MODELS,
     HTTP_STATUS_BAD_REQUEST,
     HTTP_STATUS_FORBIDDEN,
     HTTP_STATUS_METHOD_NOT_ALLOWED,
@@ -2205,9 +2206,46 @@ def thinking_configurable(
     return builder(reasoning, effort, budget, model)
 
 
+_warned_gemini_routes: set[str] = set()
+
+
+def gemini_served_model(model: Any) -> str:
+    """
+    Return the Gemini model Google serves for ``model``.
+
+    A deprecated ID in GEMINI_AUTO_ROUTED_MODELS is answered by its
+    replacement, and that name is sent instead so the client library applies
+    the served model's handling (Gemini 3 thought signatures). Any other name
+    is returned unchanged.
+    """
+    name = str(model or "")
+    bare = name.lower().removeprefix("models/")
+    return GEMINI_AUTO_ROUTED_MODELS.get(bare, name)
+
+
 def is_gemini_3_or_later(model: Any) -> bool:
-    """Return True for Gemini 3-family (and later) model names."""
-    return "gemini-3" in str(model or "").lower()
+    """Return True when the served model is Gemini 3-family (or later)."""
+    return "gemini-3" in gemini_served_model(model).lower()
+
+
+def _warn_gemini_route_once(model: Any) -> None:
+    """Log once per name that a saved Gemini ID is served by another model."""
+    name = str(model or "").lower().removeprefix("models/")
+    served = GEMINI_AUTO_ROUTED_MODELS.get(name)
+    if served is None or name in _warned_gemini_routes:
+        return
+    _warned_gemini_routes.add(name)
+    LOGGER.warning(
+        (
+            "Gemini model %s is deprecated; Google answers its requests with "
+            "%s, so that model is used. Choose %s (or another listed model) "
+            "in each feature that uses %s to make that explicit."
+        ),
+        model,
+        served,
+        served,
+        model,
+    )
 
 
 def gemini_sampling_configurable(
@@ -2231,8 +2269,10 @@ def gemini_sampling_configurable(
     to the API default). An explicitly customized temperature is honored,
     with a warning pointing at Google's guidance.
 
-    Pre-Gemini-3 models keep the configured values unchanged.
+    Pre-Gemini-3 models keep the configured values unchanged. A deprecated
+    ID that Google routes to a Gemini 3 model counts as that model.
     """
+    _warn_gemini_route_once(model)
     if (
         not is_gemini_3_or_later(model)
         or temperature is None

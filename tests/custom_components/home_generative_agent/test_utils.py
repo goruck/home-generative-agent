@@ -19,7 +19,10 @@ from custom_components.home_generative_agent.const import (
     CONF_OLLAMA_CHAT_URL,
     CONF_OLLAMA_URL,
     GEMINI_3_RECOMMENDED_TEMPERATURE,
+    GEMINI_AUTO_ROUTED_MODELS,
+    MODEL_CATEGORY_SPECS,
 )
+from custom_components.home_generative_agent.core import utils as utils_mod
 from custom_components.home_generative_agent.core.utils import (
     CannotConnectError,
     InvalidAuthError,
@@ -27,6 +30,7 @@ from custom_components.home_generative_agent.core.utils import (
     configured_ollama_urls,
     extract_final,
     gemini_sampling_configurable,
+    gemini_served_model,
     is_gemini_3_or_later,
     normalize_openai_compatible_base_url,
     normalized_ollama_url,
@@ -1151,7 +1155,7 @@ def test_is_gemini_3_or_later_matches_family() -> None:
     assert is_gemini_3_or_later("gemini-3.5-flash-lite")
     assert is_gemini_3_or_later("gemini-3.7-flash")
     assert is_gemini_3_or_later("models/gemini-3.1-flash-lite")
-    assert not is_gemini_3_or_later("gemini-2.5-flash")
+    assert not is_gemini_3_or_later("gemini-2.5-flash-lite")
     assert not is_gemini_3_or_later("gpt-5")
     assert not is_gemini_3_or_later(None)
     assert not is_gemini_3_or_later("")
@@ -1198,13 +1202,60 @@ def test_gemini_sampling_gemini3_explicit_recommended_temp_no_warning(
     """An explicit 1.0 is passed through without any warning."""
     with caplog.at_level("WARNING"):
         config = gemini_sampling_configurable(
-            model="gemini-3.7-flash",
+            model="gemini-3.8-flash",
             temperature=1.0,
             top_p=1.0,
             recommended_temperature=0.2,
         )
     assert config == {"temperature": 1.0, "top_p": 1.0}
     assert not caplog.records
+
+
+@pytest.mark.parametrize(
+    ("saved", "served"),
+    [
+        ("gemini-2.5-pro", "gemini-3.8-flash"),
+        ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
+        ("models/gemini-2.5-flash", "gemini-3.5-flash-lite"),
+        ("gemini-3.7-flash", "gemini-3.8-flash"),
+        ("gemini-3.5-flash", "gemini-3.6-flash"),
+    ],
+)
+def test_gemini_auto_routed_name_gets_gemini3_sampling_and_one_warning(
+    saved: str,
+    served: str,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A deprecated ID Google answers with a Gemini 3 model is sampled as one.
+
+    Since 2026-12-01 gemini-2.5-pro/flash requests are served by Gemini 3
+    models; the old name check kept them at 0.2, which Google warns against.
+    The route is logged once per name, not on every model build.
+    """
+    monkeypatch.setattr(utils_mod, "_warned_gemini_routes", set())
+    assert gemini_served_model(saved) == served
+    assert is_gemini_3_or_later(saved)
+    with caplog.at_level("WARNING"):
+        for _ in range(2):
+            assert gemini_sampling_configurable(
+                model=saved,
+                temperature=0.2,
+                top_p=1.0,
+                recommended_temperature=0.2,
+            ) == {"temperature": GEMINI_3_RECOMMENDED_TEMPERATURE, "top_p": None}
+    route_logs = [r for r in caplog.records if "deprecated" in r.getMessage()]
+    assert len(route_logs) == 1
+    assert served in route_logs[0].getMessage()
+
+
+def test_gemini_listed_models_are_not_auto_routed() -> None:
+    """No offered Gemini model is one Google answers with another model."""
+    for spec in MODEL_CATEGORY_SPECS.values():
+        for model in spec.get("providers", {}).get("gemini", []):
+            assert model not in GEMINI_AUTO_ROUTED_MODELS, model
+            assert gemini_served_model(model) == model
 
 
 def test_gemini_sampling_none_inputs_pass_through() -> None:
