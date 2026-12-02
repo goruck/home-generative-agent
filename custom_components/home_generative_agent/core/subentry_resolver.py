@@ -287,15 +287,18 @@ def _feature_chain(
     only then is anything that cannot serve *category* dropped, so an incapable
     pin promotes their next ranked choice rather than discarding the list.
 
+    A pin naming a deleted provider (#1118) is skipped like an incapable one,
+    so the user's ranked fallbacks still come before automatic selection.
+
     An empty result means nothing the user ranked can serve the category, and
     the caller falls back to automatic selection. Callers must not do that
     themselves - see _resolve_category_providers, which owns the whole
     decision so the three resolvers cannot disagree.
     """
-    pinned = providers_by_id.get(feature.model_provider_id or "")
-    if not pinned:
+    if not feature.model_provider_id:
         return []
-    candidates = [pinned]
+    pinned = providers_by_id.get(feature.model_provider_id)
+    candidates = [pinned] if pinned else []
     for fb_id in feature.fallback_provider_ids or []:
         fb = providers_by_id.get(fb_id)
         if (
@@ -1109,13 +1112,13 @@ def _warn_moved_features(
         )
     # Deleting a provider reloads at once (#1115), and the feature moves to
     # the first provider that can serve it, which may be a cloud one when a
-    # local server was deleted: say where it went. An opt-in category is not
-    # filled from other providers, and _warn_unserved_opt_in already says it
-    # runs on the Conversation model.
+    # local server was deleted: say where it went. An opt-in category with
+    # no ranked fallback left is not filled from other providers, and
+    # _warn_unserved_opt_in already says it runs on the Conversation model.
     for feature, cat in dangling:
-        if cat in OPT_IN_CATEGORIES:
-            continue
         replacement = category_provider.get(cat)
+        if cat in OPT_IN_CATEGORIES and replacement is None:
+            continue
         LOGGER.warning(
             "Feature '%s' is assigned a model provider that no longer exists; "
             "%s. Reconfigure the feature to choose its provider.",
@@ -1209,6 +1212,49 @@ def build_model_deployments(
     return {cat: p.deployment for cat, p in category_provider.items()}
 
 
+# Model-name families of the cloud types whose model names are their own.
+# Ollama and OpenAI-compatible servers may serve any name, so they have none.
+_CLOUD_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
+    "openai": ("gpt-", "chatgpt-", "ft:", "o1", "o3", "o4"),
+    "gemini": ("gemini-", "models/gemini-"),
+    "anthropic": ("claude-",),
+}
+
+
+def _offered_models(provider_type: str) -> set[str]:
+    """Return every model name offered for *provider_type*, in any category."""
+    offered: set[str] = set()
+    for spec in MODEL_CATEGORY_SPECS.values():
+        providers = spec.get("providers", {})
+        if isinstance(providers, Mapping):
+            offered.update(str(m) for m in providers.get(provider_type) or [])
+    return offered
+
+
+def _model_name_fits(name: object, provider_type: str) -> bool:
+    """
+    Return True when *name* can be a model of *provider_type*.
+
+    A cloud type takes a name from its own lists or its own model family. An
+    Ollama or OpenAI-compatible server takes any name except one a cloud type
+    offers (an OpenAI-compatible server also offers OpenAI's) or one from the
+    Gemini or Anthropic family. No name fits
+    nothing, so the recommended model stands in.
+    """
+    if not isinstance(name, str) or not name:
+        return False
+    lowered = name.lower()
+    if name in _offered_models(provider_type):
+        return True
+    own = _CLOUD_MODEL_PREFIXES.get(provider_type)
+    if own is not None:
+        return lowered.startswith(own)
+    foreign = any(name in _offered_models(other) for other in _CLOUD_MODEL_PREFIXES)
+    return not foreign and not lowered.startswith(
+        _CLOUD_MODEL_PREFIXES["gemini"] + _CLOUD_MODEL_PREFIXES["anthropic"]
+    )
+
+
 def _model_for_resolved_provider(
     feature: FeatureConfig,
     provider: ModelProviderConfig,
@@ -1226,10 +1272,16 @@ def _model_for_resolved_provider(
     Ollama tuning keys are provider-agnostic and stay.
     """
     pin = feature.model_provider_id
-    # A pin naming a provider that no longer exists is not evidence the model
-    # name belongs to someone else - nothing repairs a dangling pin, so
-    # dropping the name there would quietly replace a model the user chose.
-    if not pin or pin == provider.entry_id or pin not in providers_by_id:
+    if not pin or pin == provider.entry_id:
+        return feature.model
+    # A pin naming a provider that no longer exists does not say what type it
+    # was, so the name is judged by itself (#1118): kept when it can be this
+    # provider's model, so a user's custom name survives, and dropped when it
+    # plainly belongs to another type (a Gemini name sent to OpenAI fails
+    # every request).
+    if pin not in providers_by_id and _model_name_fits(
+        feature.model.get(CONF_FEATURE_MODEL_NAME), provider.provider_type
+    ):
         return feature.model
     return {
         key: value

@@ -56,6 +56,7 @@ from custom_components.home_generative_agent.const import (
     CONF_OLLAMA_SUMMARIZATION_URL,
     CONF_OLLAMA_URL,
     CONF_OLLAMA_VLM_URL,
+    CONF_OPENAI_CHAT_MODEL,
     CONF_OPENAI_COMPATIBLE_API_KEY,
     CONF_OPENAI_COMPATIBLE_BASE_URL,
     CONF_OPENAI_COMPATIBLE_EMBEDDING_API_KEY,
@@ -63,6 +64,7 @@ from custom_components.home_generative_agent.const import (
     CONF_OPENAI_COMPATIBLE_EMBEDDING_MODEL,
     CONF_OPENAI_COMPATIBLE_EMBEDDING_URL,
     CONF_OPENAI_EMBEDDING_MODEL,
+    CONF_OPENAI_SENTINEL_MODEL,
     CONF_PROMPT,
     CONF_SENTINEL_APPLIANCE_DURATION_MIN,
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
@@ -74,6 +76,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_INTERVAL_SECONDS,
     CONF_SENTINEL_LEVEL_INCREASE_PIN_HASH,
     CONF_SENTINEL_LEVEL_INCREASE_PIN_SALT,
+    CONF_SENTINEL_MODEL_PROVIDER,
     CONF_SENTINEL_QUIET_HOURS_END,
     CONF_SENTINEL_QUIET_HOURS_SEVERITIES,
     CONF_SENTINEL_QUIET_HOURS_START,
@@ -89,6 +92,7 @@ from custom_components.home_generative_agent.const import (
     FEATURE_DEFS,
     MODEL_CATEGORY_SPECS,
     RECOMMENDED_OLLAMA_URL,
+    RECOMMENDED_OPENAI_CHAT_MODEL,
     RECOMMENDED_OPENAI_COMPATIBLE_EMBEDDING_DIMS,
     RECOMMENDED_OPENAI_EMBEDDING_MODEL,
     RECOMMENDED_SENTINEL_QUIET_HOURS_SEVERITIES,
@@ -101,6 +105,7 @@ from custom_components.home_generative_agent.const import (
 )
 from custom_components.home_generative_agent.core.db_utils import db_client_keepalives
 from custom_components.home_generative_agent.core.subentry_resolver import (
+    _model_name_fits,
     build_model_deployments,
     legacy_model_provider_configs,
     resolve_fallback_chains,
@@ -4884,6 +4889,167 @@ def test_dangling_pin_warning_only_on_the_reload_path(
         resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
 
     assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
+
+
+def _provider(sid: str, name: str, ptype: str, key: str) -> DummySubentry:
+    """Return a cloud provider subentry serving chat and Sentinel."""
+    return DummySubentry(
+        sid,
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        name,
+        {
+            "provider_type": ptype,
+            "deployment": "cloud",
+            "capabilities": ["chat", "vlm", "summarization", "sentinel"],
+            "settings": {"api_key": key},
+        },
+    )
+
+
+def _fallback_entry(
+    feature_type: str, model_name: str, fallbacks: list[str]
+) -> DummyEntry:
+    """
+    Feature pinned to deleted provider A, with ranked fallbacks.
+
+    C comes before B in subentry order, so automatic selection would pick C.
+    """
+    feature = DummySubentry(
+        "feat",
+        SUBENTRY_TYPE_FEATURE,
+        feature_type,
+        {
+            "feature_type": feature_type,
+            "model_provider_id": "deleted-a",
+            "fallback_provider_ids": fallbacks,
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: model_name},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {
+        s.subentry_id: s
+        for s in (
+            _provider("prov_c", "Account C", "openai", "sk-c"),
+            _provider("prov_b", "Account B", "openai", "sk-b"),
+            feature,
+        )
+    }
+    return entry
+
+
+def test_dangling_pin_promotes_the_features_own_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A deleted pin hands the feature to its ranked fallback, not the first provider.
+
+    _feature_chain returned nothing once the pin was gone, so the fallbacks
+    the user ranked were ignored and automatic selection picked C (#1118).
+    Every resolver must agree on B, and the warning must name it.
+    """
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["prov_b"])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert chains["chat"][0].entry_id == "prov_b"
+    assert options[CONF_CHAT_MODEL_PROVIDER] == "openai"
+    assert options[CONF_OPENAI_CHAT_MODEL] == "gpt-6-luna"
+    moved = [
+        r.getMessage() for r in caplog.records if "no longer exists" in r.getMessage()
+    ]
+    assert len(moved) == 1
+    assert "using 'Account B'" in moved[0]
+
+
+def test_dangling_pin_skips_deleted_fallbacks_too() -> None:
+    """A fallback that was deleted as well is skipped; the next one is used."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["deleted-x", "prov_b"])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_b"
+
+
+def test_dangling_pin_without_fallbacks_still_selects_automatically() -> None:
+    """With no ranked fallback left, the first capable provider serves it."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", [])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_c"
+
+
+def test_dangling_sentinel_pin_runs_on_its_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A Sentinel Model whose provider was deleted uses its ranked fallback.
+
+    It is not filled automatically, so before #1118 it ran on the
+    Conversation model; with a fallback it now runs there, and says so.
+    """
+    entry = _fallback_entry("sentinel_model", "gpt-6-luna", ["prov_b"])
+
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    assert options[CONF_SENTINEL_MODEL_PROVIDER] == "openai"
+    assert options[CONF_OPENAI_SENTINEL_MODEL] == "gpt-6-luna"
+    about = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "sentinel" in r.getMessage().lower()
+    ]
+    assert len(about) == 1, about
+    assert "using 'Account B'" in about[0]
+
+
+def test_dangling_pin_drops_a_model_name_of_another_type() -> None:
+    """
+    A Gemini model name is not sent to the OpenAI provider the feature moved to.
+
+    The name was kept for any dangling pin, so every request asked OpenAI for
+    a Gemini model and failed (#1118). The recommended model stands in.
+    """
+    entry = _fallback_entry("conversation", "gemini-3.5-flash-lite", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == RECOMMENDED_OPENAI_CHAT_MODEL
+
+
+def test_dangling_pin_keeps_a_custom_name_of_the_same_family() -> None:
+    """An unlisted OpenAI name moving to another OpenAI account is kept."""
+    entry = _fallback_entry("conversation", "gpt-6.2-astra", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == "gpt-6.2-astra"
+
+
+@pytest.mark.parametrize(
+    ("name", "provider_type", "fits"),
+    [
+        ("gpt-6-luna", "openai", True),
+        ("ft:gpt-6-luna:org::abc", "openai", True),
+        ("gemini-3.5-flash-lite", "openai", False),
+        ("qwen3.8:latest", "openai", False),
+        ("gemini-3.6-flash", "gemini", True),
+        ("gpt-6-luna", "gemini", False),
+        ("claude-sonnet-4-6", "anthropic", True),
+        ("gemini-3.6-flash", "anthropic", False),
+        ("qwen3.8:latest", "ollama", True),
+        ("gpt-oss", "ollama", True),
+        ("gpt-6-luna", "ollama", False),
+        ("claude-sonnet-4-6", "ollama", False),
+        ("gpt-6-luna", "openai_compatible", True),
+        ("gpt-oss", "openai_compatible", True),
+        ("Qwen/Qwen3-32B", "openai_compatible", True),
+        ("gemini-3.6-flash", "openai_compatible", False),
+        ("", "ollama", False),
+        (None, "openai", False),
+    ],
+)
+def test_model_name_fits(name: object, provider_type: str, fits: bool) -> None:  # noqa: FBT001
+    """A dangling pin's model name is judged against the new provider's type."""
+    assert _model_name_fits(name, provider_type) is fits
 
 
 def test_dropped_pin_warning_names_the_provider_actually_used(
