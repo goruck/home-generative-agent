@@ -48,6 +48,7 @@ from custom_components.home_generative_agent.core.retired_model_guard import (
     async_setup_retired_model_issue,
     async_sync_retired_model_issue,
     issue_id,
+    parse_issue_id,
     retired_model_uses,
     retired_tts_uses,
     retirement_for,
@@ -74,20 +75,25 @@ GPT4O = dt.date(2027, 1, 14)
 TTS = dt.date(2027, 1, 6)
 
 
+def _name(key: str, day: dt.date, entry_id: str) -> str:
+    """Name an issue by key, date and entry: its id adds a digest of its lines."""
+    return f"{key}_{day:%Y%m%d}_{entry_id}"
+
+
 def _warning(day: dt.date, entry_id: str = ENTRY_ID) -> str:
-    return issue_id(ISSUE_RETIRED_OPENAI_MODEL, day, entry_id)
+    return _name(ISSUE_RETIRED_OPENAI_MODEL, day, entry_id)
 
 
 def _error(day: dt.date, entry_id: str = ENTRY_ID) -> str:
-    return issue_id(ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN, day, entry_id)
+    return _name(ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN, day, entry_id)
 
 
 def _tts_warning(day: dt.date = TTS, entry_id: str = ENTRY_ID) -> str:
-    return issue_id(ISSUE_RETIRED_OPENAI_TTS_MODEL, day, entry_id)
+    return _name(ISSUE_RETIRED_OPENAI_TTS_MODEL, day, entry_id)
 
 
 def _tts_error(day: dt.date = TTS, entry_id: str = ENTRY_ID) -> str:
-    return issue_id(ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN, day, entry_id)
+    return _name(ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN, day, entry_id)
 
 
 ALL_IDS = [
@@ -147,6 +153,10 @@ O4_AND_GPT5 = _features(
     _feature("conversation", "openai1", "o4-mini"),
     _feature("camera_image_analysis", "openai1", "gpt-5"),
 )
+GPT5_AND_MINI = _features(
+    _feature("conversation", "openai1", "gpt-5"),
+    _feature("camera_image_analysis", "openai1", "gpt-5-mini"),
+)
 
 
 def _at(day: dt.date) -> Any:
@@ -166,8 +176,25 @@ def entry(hass: HomeAssistant) -> MockConfigEntry:
     return registered
 
 
-def _issue(hass: HomeAssistant, an_id: str) -> ir.IssueEntry | None:
-    return ir.async_get(hass).async_get_issue(DOMAIN, an_id)
+def _ids(hass: HomeAssistant) -> dict[str, str]:
+    """Map each present issue's name (see _name) to its id."""
+    found: dict[str, str] = {}
+    for domain, an_id in ir.async_get(hass).issues:
+        parsed = parse_issue_id(an_id) if domain == DOMAIN else None
+        if parsed is not None:
+            name = "_".join(parsed)
+            assert name not in found, f"two ids for {name}"
+            found[name] = an_id
+    return found
+
+
+def _issue(hass: HomeAssistant, name: str) -> ir.IssueEntry | None:
+    an_id = _ids(hass).get(name)
+    return None if an_id is None else ir.async_get(hass).async_get_issue(DOMAIN, an_id)
+
+
+def _ignore(hass: HomeAssistant, name: str) -> None:
+    ir.async_ignore_issue(hass, DOMAIN, _ids(hass)[name], ignore=True)
 
 
 def _present(hass: HomeAssistant) -> set[str]:
@@ -405,7 +432,7 @@ async def test_an_ignored_warning_does_not_hide_the_shutdown_error(
     """HA keeps a dismissal through an update, so the error needs its own id."""
     with _at(dt.date(2026, 12, 1)):
         async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
-    ir.async_ignore_issue(hass, DOMAIN, _warning(GPT5), ignore=True)
+    _ignore(hass, _warning(GPT5))
 
     with _at(GPT5):
         async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
@@ -422,7 +449,7 @@ async def test_an_ignored_earlier_error_does_not_hide_a_later_shutdown(
     """Ignoring o4-mini's error must not swallow gpt-5's on 2026-12-11."""
     with _at(dt.date(2026, 12, 1)):
         async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
-    ir.async_ignore_issue(hass, DOMAIN, _error(O4), ignore=True)
+    _ignore(hass, _error(O4))
 
     with _at(GPT5):
         async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
@@ -431,6 +458,111 @@ async def test_an_ignored_earlier_error_does_not_hide_a_later_shutdown(
     assert later is not None
     assert later.dismissed_version is None
     assert "`o4-mini`" not in _placeholder(later)
+
+
+# Before the shutdown the issue is the warning; from that day it is the error.
+_PHASES = pytest.mark.parametrize(
+    ("first", "second", "name"),
+    [
+        (dt.date(2026, 12, 1), dt.date(2026, 12, 2), _warning(GPT5)),
+        (GPT5, GPT5 + dt.timedelta(days=1), _error(GPT5)),
+    ],
+    ids=["warning", "error"],
+)
+
+
+@pytest.mark.asyncio
+@_PHASES
+async def test_an_ignored_issue_shows_again_when_a_same_day_model_is_added(
+    hass: HomeAssistant, first: dt.date, second: dt.date, name: str
+) -> None:
+    """A feature moved onto another model retiring that day is not hidden (#1113)."""
+    with _at(first):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
+    _ignore(hass, name)
+    ignored_id = _ids(hass)[name]
+
+    with _at(second):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_AND_MINI, PROVIDERS)
+
+    issue = _issue(hass, name)
+    assert issue is not None
+    assert issue.issue_id != ignored_id
+    assert issue.dismissed_version is None
+    assert "`gpt-5`" in _placeholder(issue)
+    assert "`gpt-5-mini`" in _placeholder(issue)
+    assert _present(hass) == {name}
+
+
+@pytest.mark.asyncio
+@_PHASES
+async def test_the_same_lines_keep_the_same_id_and_their_dismissal(
+    hass: HomeAssistant, first: dt.date, second: dt.date, name: str
+) -> None:
+    """Feature order and re-syncs do not move the id."""
+    reordered = _features(*reversed(list(GPT5_AND_MINI.values())))
+    with _at(first):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_AND_MINI, PROVIDERS)
+    _ignore(hass, name)
+    before = _ids(hass)
+    with _at(second):
+        async_sync_retired_model_issue(hass, ENTRY_ID, reordered, PROVIDERS)
+
+    assert _ids(hass) == before
+    issue = _issue(hass, name)
+    assert issue is not None
+    assert issue.dismissed_version is not None
+
+
+def test_the_id_changes_with_its_lines() -> None:
+    gpt5 = retired_model_uses(GPT5_CONVERSATION, PROVIDERS)
+    nano = retired_model_uses(
+        _features(_feature("conversation", "openai1", "gpt-5-nano")), PROVIDERS
+    )
+    key = ISSUE_RETIRED_OPENAI_MODEL
+    assert issue_id(key, GPT5, ENTRY_ID, gpt5) != issue_id(key, GPT5, ENTRY_ID, nano)
+    assert parse_issue_id(issue_id(key, GPT5, ENTRY_ID, gpt5)) == (
+        key,
+        "20261211",
+        ENTRY_ID,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "stale_id",
+    [
+        # A build before #1113: no digest.
+        f"{ISSUE_RETIRED_OPENAI_MODEL}_20261211_{ENTRY_ID}",
+        # A date a later release drops from the table.
+        f"{ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN}_20250101_0123abcd_{ENTRY_ID}",
+    ],
+)
+async def test_ids_the_tables_no_longer_name_are_cleared(
+    hass: HomeAssistant, stale_id: str
+) -> None:
+    for an_id in (stale_id, f"{ISSUE_RETIRED_OPENAI_MODEL}_20261211_other-entry"):
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            an_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key=ISSUE_RETIRED_OPENAI_MODEL,
+        )
+    with _at(dt.date(2026, 12, 1)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
+
+    registry = ir.async_get(hass)
+    assert registry.async_get_issue(DOMAIN, stale_id) is None
+    # Another entry's issue is not this entry's to delete.
+    assert (
+        registry.async_get_issue(
+            DOMAIN, f"{ISSUE_RETIRED_OPENAI_MODEL}_20261211_other-entry"
+        )
+        is not None
+    )
+    assert _present(hass) == {_warning(GPT5)}
 
 
 @pytest.mark.asyncio
@@ -917,7 +1049,7 @@ async def test_setup_reports_and_a_reload_keeps_the_dismissal(
     entry, an_id = await _setup_with_gpt5(hass, monkeypatch)
     assert _issue(hass, an_id) is not None
     assert _issue(hass, _tts_warning(TTS, entry.entry_id)) is not None
-    ir.async_ignore_issue(hass, DOMAIN, an_id, ignore=True)
+    _ignore(hass, an_id)
 
     await _unload(hass, entry)
 

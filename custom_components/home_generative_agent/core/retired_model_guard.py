@@ -17,11 +17,18 @@ primary runs the primary's model, and behind another provider type it runs
 the current default, since the v6 migration trimmed every provider's settings
 to its URL and key.
 
-One issue per shutdown date and phase. Home Assistant keeps an issue's
-dismissal when it is updated and across restarts, so a single issue would let
-an Ignore on one model's notice hide the next: the early warning hiding the
-error on the shutdown day, or an old shutdown's error hiding a newer one. The
-warning ids and the error ids are distinct, and each carries its date. A timer
+One issue per shutdown date, phase and set of lines. Home Assistant keeps an
+issue's dismissal when it is updated and across restarts, so a single issue
+would let an Ignore on one model's notice hide the next: the early warning
+hiding the error on the shutdown day, an old shutdown's error hiding a newer
+one, or an ignored warning hiding a feature moved later onto another model
+retiring the same day (#1113). The warning ids and the error ids are distinct,
+and each carries its date and a short digest of the lines it lists. Any change
+to those lines makes a new issue, so one ignored and then partly fixed comes
+back with the lines still left; that is the price of never hiding an addition,
+as an issue's text does not survive a restart to compare against. Stale ids
+are found in the issue registry, not derived from the tables, so an id of an
+earlier digest, or of a date a later release drops, is still deleted. A timer
 re-checks at the next shutdown date, so a running instance moves a model from
 its warning to its error without a restart. A reload keeps the issues, with
 their dismissal; only a disable or a removal clears them.
@@ -40,6 +47,7 @@ OpenAI account or TTS provider must not keep its warning, or turn into a false
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import inspect
 import logging
 import re
@@ -249,17 +257,45 @@ def _uses_per_kind(inputs: SavedInputs) -> tuple[list[RetiredUse], list[RetiredU
     )
 
 
-def issue_id(key: str, shutdown: dt.date, entry_id: str) -> str:
-    """Return the id of one phase's issue for one shutdown date and entry."""
-    return f"{key}_{shutdown:%Y%m%d}_{entry_id}"
+_DIGEST_LEN = 8
+
+# The four keys, a date, a digest of the listed lines and the entry id.
+_ISSUE_ID = re.compile(
+    "^(?P<key>"
+    + "|".join(re.escape(key) for _table, *keys in _KINDS for key in keys)
+    + rf")_(?P<date>\d{{8}})(?:_[0-9a-f]{{{_DIGEST_LEN}}})?_(?P<entry>.+)$"
+)
 
 
-def _all_issue_ids(entry_id: str) -> Iterator[str]:
-    """Every id this entry can hold: two phases per kind and shutdown date."""
-    for table, warning_key, error_key in _KINDS:
-        for shutdown in {r.shutdown for r in table.values()}:
-            for key in (warning_key, error_key):
-                yield issue_id(key, shutdown, entry_id)
+def issue_id(
+    key: str, shutdown: dt.date, entry_id: str, uses: Iterable[RetiredUse]
+) -> str:
+    """Return the id of one phase's issue for one date, set of lines and entry."""
+    lines = "\n".join(sorted(_line(use) for use in uses))
+    digest = hashlib.sha256(lines.encode()).hexdigest()[:_DIGEST_LEN]
+    return f"{key}_{shutdown:%Y%m%d}_{digest}_{entry_id}"
+
+
+def parse_issue_id(an_id: str) -> tuple[str, str, str] | None:
+    """
+    Return (key, date, entry id) of one of these issues' ids, or None.
+
+    The digest is optional: builds before #1113 made ids without it.
+    """
+    match = _ISSUE_ID.match(an_id)
+    if match is None:
+        return None
+    return match["key"], match["date"], match["entry"]
+
+
+def _entry_issue_ids(hass: HomeAssistant, entry_id: str) -> Iterator[str]:
+    """Every id of these issues the registry holds for this entry."""
+    for domain, an_id in list(ir.async_get(hass).issues):
+        if domain != DOMAIN:
+            continue
+        parsed = parse_issue_id(an_id)
+        if parsed is not None and parsed[2] == entry_id:
+            yield an_id
 
 
 def _line(use: RetiredUse) -> str:
@@ -294,7 +330,7 @@ def async_sync_retired_model_issue(
     for (warning_key, error_key, shutdown), uses in by_date.items():
         shut_down = shutdown <= today
         key = error_key if shut_down else warning_key
-        this_id = issue_id(key, shutdown, entry_id)
+        this_id = issue_id(key, shutdown, entry_id, uses)
         wanted.add(this_id)
         ir.async_create_issue(
             hass,
@@ -306,7 +342,7 @@ def async_sync_retired_model_issue(
             translation_placeholders={"features": "\n".join(_line(u) for u in uses)},
             **link,
         )
-    for stale_id in _all_issue_ids(entry_id):
+    for stale_id in list(_entry_issue_ids(hass, entry_id)):
         if stale_id not in wanted:
             ir.async_delete_issue(hass, DOMAIN, stale_id)
     return min((d for *_keys, d in by_date if d > today), default=None)
@@ -382,5 +418,5 @@ def async_setup_retired_model_issue(
 @callback
 def async_clear_retired_model_issue(hass: HomeAssistant, entry_id: str) -> None:
     """Drop every issue on disable and removal; a reload keeps their dismissal."""
-    for stale_id in _all_issue_ids(entry_id):
+    for stale_id in list(_entry_issue_ids(hass, entry_id)):
         ir.async_delete_issue(hass, DOMAIN, stale_id)
