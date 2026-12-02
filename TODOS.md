@@ -2167,6 +2167,18 @@ label pair ("Server URL" vs "Base URL").
 **Depends on:** PR #1102 merged
 
 
+### A deleted embedding provider can hand the store to a different embedding model
+
+**What:** When the Embedding feature's provider is deleted, the resolver (`_feature_chain` in `core/subentry_resolver.py`, #1118) promotes the feature's first ranked fallback, or with none, the first provider with the embedding capability. `split_embedding_chain` (#751) leaves a non-Ollama embedding fallback out of the chain because its vectors would mix with the store's, but the same provider becomes the head (and the store's only embedder) once the pin is gone. A different dimension raises the existing `embedding_dims_mismatch` Repairs issue; a same-size model mixes vectors silently and memory search degrades. Automatic selection had the same exposure before #1118.
+
+**Why:** Claude adversarial pass on the #1118 review (2026-12-02). Lindo chose to record it rather than widen a late 3.46.0 fix.
+
+**How to apply:** For the embedding category on a dangling pin, promote only a provider whose model matches the store's recorded model (or only an Ollama fallback), and otherwise raise a Repairs issue asking the user to choose; apply the same check to automatic selection. Test with a deleted Ollama pin, an OpenAI fallback and a same-size store.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ### Direct embedding callers with a short limit never fail over
 
 **What:** Two callers call the embedding chain directly, not through the store, and bound it with a limit no longer than a provider's in `FallbackEmbeddings` (30 s plus 0.25 s per text, #969): the camera caption scan (`_RECENT_CAPTION_SCAN_TIMEOUT_SEC`, 10 s, `core/video_analyzer.py`, its `embeddings.aembed_documents`) and the embedding-size probe (`_PROBE_TIMEOUT_S`, 15 s, `core/embedding_store.py`). With a frozen primary and a healthy fallback, the caller cancels the call before the primary's limit fires. A cancel is not a failure, so nothing is recorded, no hold starts and the fallback is never tried there; the caption scan's dedup then fails open. This was already true before #969; it is not a regression. Calls through the store (memory and tool search, the tool-index top-up, caption writes) are not affected: LangGraph's batched store runs them in its own task, so a caller's limit only stops it waiting and the chain carries on.
