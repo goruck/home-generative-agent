@@ -2214,16 +2214,18 @@ def gemini_served_model(model: Any) -> str:
     Return the Gemini model Google serves for ``model``.
 
     A deprecated ID in GEMINI_AUTO_ROUTED_MODELS is answered by its
-    replacement; any other name is returned as given (lowercased).
+    replacement, and that name is sent instead so the client library applies
+    the served model's handling (Gemini 3 thought signatures). Any other name
+    is returned unchanged.
     """
-    name = str(model or "").lower()
-    bare = name.removeprefix("models/")
+    name = str(model or "")
+    bare = name.lower().removeprefix("models/")
     return GEMINI_AUTO_ROUTED_MODELS.get(bare, name)
 
 
 def is_gemini_3_or_later(model: Any) -> bool:
     """Return True when the served model is Gemini 3-family (or later)."""
-    return "gemini-3" in gemini_served_model(model)
+    return "gemini-3" in gemini_served_model(model).lower()
 
 
 def _warn_gemini_route_once(model: Any) -> None:
@@ -2235,13 +2237,14 @@ def _warn_gemini_route_once(model: Any) -> None:
     _warned_gemini_routes.add(name)
     LOGGER.warning(
         (
-            "Gemini model %s is deprecated; Google now answers its requests "
-            "with %s. Choose %s (or another listed model) in the feature's "
-            "settings to make that explicit."
+            "Gemini model %s is deprecated; Google answers its requests with "
+            "%s, so that model is used. Choose %s (or another listed model) "
+            "in each feature that uses %s to make that explicit."
         ),
         model,
         served,
         served,
+        model,
     )
 
 
