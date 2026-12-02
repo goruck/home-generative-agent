@@ -1277,8 +1277,9 @@ TOOL_SUBSET_PROMPT = """
 
 Tool availability: the tools listed for a request are a small subset picked
 for that request. Tools for other tasks exist but may not be listed this turn.
-When get_entity_history is listed, use it for every question about past states
-or activity; when the user names no period, call it without the times. When a
+When get_entity_history is listed, use it for every question about past device
+states or how often something changed; for what cameras saw, use the camera
+tools. When the user names no period, call it without the times. When a
 request needs home data or a device action that none of the listed tools
 provides, reply that you could not find a suitable tool for this request and
 suggest the user rephrase it. Never say you have no access to device history.

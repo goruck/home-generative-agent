@@ -2703,7 +2703,8 @@ def test_render_system_prompt_says_the_tools_are_a_subset(
     # A fitting tool with a missing detail is called, not reported missing
     # (#1120).
     assert "call the tool anyway" in stable
-    assert "when the user names no period, call it without the times" in stable
+    assert "When the user names no period, call it without the times" in stable
+    assert "for what cameras saw, use the camera\ntools" in stable
     assert stable.index("small subset picked") < stable.index("Always call tools again")
 
     stable, _ = _render_entity({})._async_render_system_prompt(
