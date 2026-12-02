@@ -2268,9 +2268,11 @@ async def get_entity_history(  # noqa: D417
         local_start_time: Start of the period in "%Y-%m-%dT%H:%M:%S" local time.
             Use the home's local wall-clock time and no UTC offset. Leave out
             both times when the user names no period: the last 24 hours is
-            used, and the result says so.
+            used, and the result says so. Leave out only this one for a
+            period ending at a time: the 24 hours before it is used.
         local_end_time: End of the period in "%Y-%m-%dT%H:%M:%S" local time.
-            Use the home's local wall-clock time and no UTC offset.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            only this one for "since" a time: the period runs up to now.
 
     Returns:
         Entity histories in local time format, for example:
@@ -2290,7 +2292,7 @@ async def get_entity_history(  # noqa: D417
         changed state more times than can be listed, "values" lists only the
         latest changes and "state_at_start" gives the state the period began
         in.
-        When no period was given, "period_used" says which one was used;
+        When a time was left out, "period_used" says which period was used;
         state it in the answer.
         On error, returns {"error": "<description>"} so the model can report the
         problem to the user (e.g. ambiguous entity name) and request clarification.
@@ -2327,15 +2329,14 @@ async def get_entity_history(  # noqa: D417
     now = dt_util.utcnow()
     one_day = timedelta(days=1)
     try:
+        # Only an end: the day before it. Only a start: up to now.
+        end_time = _as_utc(
+            dattim=local_end_time, default=now, error_message="end_time not valid"
+        )
         start_time = _as_utc(
             dattim=local_start_time,
-            default=now - one_day,
+            default=end_time - one_day,
             error_message="start_time not valid",
-        )
-        end_time = _as_utc(
-            dattim=local_end_time,
-            default=start_time + one_day,
-            error_message="end_time not valid",
         )
     except HomeAssistantError as err:
         # Told to the model so it can correct the call; an empty result read
@@ -2372,8 +2373,10 @@ async def get_entity_history(  # noqa: D417
             hass=hass, start_time=start_time, end_time=end_time, entity_ids=entity_ids
         )
 
+    period = (start_time, min(end_time, now))
+    note = _default_period_note(local_start_time, local_end_time, period)
     if not data:
-        return {}
+        return note
 
     for lst in data.values():
         for d in lst:
@@ -2385,10 +2388,9 @@ async def get_entity_history(  # noqa: D417
                 except (ValueError, TypeError):
                     pass
 
-    period = (start_time, min(end_time, now))
     return {
         **{k: _filter_data(k, v, hass, period) for k, v in data.items()},
-        **_default_period_note(local_start_time, local_end_time, period),
+        **note,
     }
 
 
@@ -2411,14 +2413,16 @@ def _default_period_note(
     opened?") is answered for the last 24 hours, and the answer says so
     (#1120): both times used to be required, and qwen3.8 skipped the tool.
     """
-    if local_start_time is not None or local_end_time is not None:
+    if local_start_time is not None and local_end_time is not None:
         return {}
     start, end = (dt_util.as_local(t).strftime("%Y-%m-%d %H:%M") for t in period)
-    return {
-        "period_used": (
-            f"No period was given, so this covers the last 24 hours: {start} to {end}."
-        )
-    }
+    if local_start_time is None and local_end_time is None:
+        said = "No period was given, so this covers the last 24 hours"
+    elif local_start_time is None:
+        said = "No start time was given, so this covers the 24 hours before the end"
+    else:
+        said = "No end time was given, so this covers up to now"
+    return {"period_used": f"{said}: {start} to {end}."}
 
 
 ###

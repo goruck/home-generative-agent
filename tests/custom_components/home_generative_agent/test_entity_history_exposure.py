@@ -205,6 +205,65 @@ async def test_history_without_a_period_covers_the_last_24_hours(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("given", ["start", "end"])
+async def test_history_with_one_time_fills_the_other_sensibly(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """
+    Only a start runs to now; only an end covers the day before it.
+
+    The end used to default to start + 1 day and the start to now - 1 day, so
+    "since Monday" stopped on Tuesday and "before 8am two days ago" had its
+    start after its end, both with no note.
+    """
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+    before = dt_util.utcnow()
+    at = (dt_util.now() - timedelta(days=3)).replace(microsecond=0)
+    key = "local_start_time" if given == "start" else "local_end_time"
+
+    result = await get_entity_history.ainvoke(
+        {
+            "friendly_names": ["Porch Light"],
+            "domains": ["light"],
+            key: at.strftime("%Y-%m-%dT%H:%M:%S"),
+        },
+        config=cast("Any", config),
+    )
+
+    assert fetch.await_args is not None
+    start = fetch.await_args.kwargs["start_time"]
+    end = fetch.await_args.kwargs["end_time"]
+    if given == "start":
+        assert start == at
+        assert abs(end - before) < timedelta(minutes=1)
+        assert "up to now" in result["period_used"]
+    else:
+        assert end == at
+        assert start == at - timedelta(days=1)
+        assert "24 hours before the end" in result["period_used"]
+
+
+@pytest.mark.asyncio
+async def test_history_with_no_data_still_names_the_default_period(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No changes in the default day must not read as "never"."""
+    fetch = AsyncMock(return_value={})
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+
+    result = await get_entity_history.ainvoke(
+        {"friendly_names": ["Porch Light"], "domains": ["light"]},
+        config=cast("Any", config),
+    )
+
+    assert list(result) == ["period_used"]
+    assert "last 24 hours" in result["period_used"]
+
+
+@pytest.mark.asyncio
 async def test_history_with_a_period_adds_no_period_note(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
