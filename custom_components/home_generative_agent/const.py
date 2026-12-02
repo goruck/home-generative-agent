@@ -1268,16 +1268,24 @@ Always call tools again with your mistakes corrected. Do not repeat mistakes.
 # 10 days") with "try rephrasing", and "tell the user what it reported"
 # stopped both models retrying a correctable
 # error under the rule below. The last sentence only exempts tool results, so
-# the retry rule still governs them.
+# the retry rule still governs them. The sentence about a missing detail
+# (#1120): with get_entity_history bound and ranked first, qwen3.8 answered
+# "How many times has the front door been opened?" (no period) with this
+# rule's "no suitable tool" in 6 of 6 runs, because the tool asked for a
+# period the user had not given.
 TOOL_SUBSET_PROMPT = """
 
 Tool availability: the tools listed for a request are a small subset picked
-for that request. Tools for other tasks, including device history, exist but
-may not be listed this turn. When a request needs home data or a device action
-that none of the listed tools provides, reply that you could not find a
-suitable tool for this request and suggest the user rephrase it. Never say you
-have no access to device history. This rule is only for a missing tool. It does
-not apply when a tool you called returned an error or no data.
+for that request. Tools for other tasks exist but may not be listed this turn.
+When get_entity_history is listed, use it for every question about past states
+or activity; when the user names no period, call it without the times. When a
+request needs home data or a device action that none of the listed tools
+provides, reply that you could not find a suitable tool for this request and
+suggest the user rephrase it. Never say you have no access to device history.
+This rule is only for a missing tool. When a listed tool fits but the request
+leaves out a detail, call the tool anyway: leave the detail out if the tool
+allows it, or use a sensible default. The rule does not apply when a tool you
+called returned an error or no data.
 """
 
 # A recognized voice is quoted in the prompt and can come from any integration,

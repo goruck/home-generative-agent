@@ -2138,7 +2138,7 @@ async def _fetch_data_from_long_term_stats(
     return parsed_result
 
 
-def _as_utc(dattim: str, default: datetime, error_message: str) -> datetime:
+def _as_utc(dattim: str | None, default: datetime, error_message: str) -> datetime:
     """
     Convert a local wall-clock datetime string into a UTC datetime.datetime.
 
@@ -2246,8 +2246,8 @@ async def _get_existing_entity_id(
 async def get_entity_history(  # noqa: D417
     friendly_names: list[str],
     domains: list[str],
-    local_start_time: str,
-    local_end_time: str,
+    local_start_time: str | None = None,
+    local_end_time: str | None = None,
     *,
     # Hide these arguments from the model.
     config: Annotated[RunnableConfig, InjectedToolArg()],
@@ -2266,7 +2266,9 @@ async def get_entity_history(  # noqa: D417
             for example, ["binary_sensor", "light"]. These must be in the same order as
             friendly_names.
         local_start_time: Start of the period in "%Y-%m-%dT%H:%M:%S" local time.
-            Use the home's local wall-clock time and no UTC offset.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            both times when the user names no period: the last 24 hours is
+            used, and the result says so.
         local_end_time: End of the period in "%Y-%m-%dT%H:%M:%S" local time.
             Use the home's local wall-clock time and no UTC offset.
 
@@ -2288,6 +2290,8 @@ async def get_entity_history(  # noqa: D417
         changed state more times than can be listed, "values" lists only the
         latest changes and "state_at_start" gives the state the period began
         in.
+        When no period was given, "period_used" says which one was used;
+        state it in the answer.
         On error, returns {"error": "<description>"} so the model can report the
         problem to the user (e.g. ambiguous entity name) and request clarification.
 
@@ -2317,6 +2321,9 @@ async def get_entity_history(  # noqa: D417
         LOGGER.debug("get_entity_history: %s", e)
         return {"error": str(e)}
 
+    # gpt-oss fills a time it was told to leave out with "" (#1120).
+    local_start_time = _given_time(local_start_time)
+    local_end_time = _given_time(local_end_time)
     now = dt_util.utcnow()
     one_day = timedelta(days=1)
     try:
@@ -2330,9 +2337,16 @@ async def get_entity_history(  # noqa: D417
             default=start_time + one_day,
             error_message="end_time not valid",
         )
-    except HomeAssistantError:
-        LOGGER.exception("Error parsing start or end time.")
-        return {}
+    except HomeAssistantError as err:
+        # Told to the model so it can correct the call; an empty result read
+        # as "no recorded changes".
+        LOGGER.debug("get_entity_history: %s", err)
+        return {
+            "error": (
+                f"{err}: give times as %Y-%m-%dT%H:%M:%S local time, or leave "
+                "both out for the last 24 hours"
+            )
+        }
 
     threshold = dt_util.now() - timedelta(days=HISTORY_TOOL_PURGE_KEEP_DAYS)
 
@@ -2372,7 +2386,39 @@ async def get_entity_history(  # noqa: D417
                     pass
 
     period = (start_time, min(end_time, now))
-    return {k: _filter_data(k, v, hass, period) for k, v in data.items()}
+    return {
+        **{k: _filter_data(k, v, hass, period) for k, v in data.items()},
+        **_default_period_note(local_start_time, local_end_time, period),
+    }
+
+
+def _given_time(value: str | None) -> str | None:
+    """Return None for a time the model left blank or wrote as null."""
+    if value is None or value.strip().lower() in {"", "null", "none"}:
+        return None
+    return value
+
+
+def _default_period_note(
+    local_start_time: str | None,
+    local_end_time: str | None,
+    period: tuple[datetime, datetime],
+) -> dict[str, str]:
+    """
+    Return the note for a history call that named no period.
+
+    A question with no period ("how many times has the front door been
+    opened?") is answered for the last 24 hours, and the answer says so
+    (#1120): both times used to be required, and qwen3.8 skipped the tool.
+    """
+    if local_start_time is not None or local_end_time is not None:
+        return {}
+    start, end = (dt_util.as_local(t).strftime("%Y-%m-%d %H:%M") for t in period)
+    return {
+        "period_used": (
+            f"No period was given, so this covers the last 24 hours: {start} to {end}."
+        )
+    }
 
 
 ###

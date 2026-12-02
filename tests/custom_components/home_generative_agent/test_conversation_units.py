@@ -2694,12 +2694,16 @@ def test_render_system_prompt_says_the_tools_are_a_subset(
         MagicMock(), None, llm_api, has_tools=True
     )
     assert TOOL_SUBSET_PROMPT.strip() in stable
-    assert "Never say you\nhave no access to device history." in stable
+    assert "Never say you have no access to device history." in stable
     # Scoped to a missing tool: tool errors stay under the retry rule.
     assert (
-        "It does\nnot apply when a tool you called returned an error or no data."
+        "The rule does not apply when a tool you\ncalled returned an error or no data."
         in stable
     )
+    # A fitting tool with a missing detail is called, not reported missing
+    # (#1120).
+    assert "call the tool anyway" in stable
+    assert "when the user names no period, call it without the times" in stable
     assert stable.index("small subset picked") < stable.index("Always call tools again")
 
     stable, _ = _render_entity({})._async_render_system_prompt(
