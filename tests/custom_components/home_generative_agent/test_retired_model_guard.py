@@ -153,6 +153,10 @@ O4_AND_GPT5 = _features(
     _feature("conversation", "openai1", "o4-mini"),
     _feature("camera_image_analysis", "openai1", "gpt-5"),
 )
+GPT5_AND_MINI = _features(
+    _feature("conversation", "openai1", "gpt-5"),
+    _feature("camera_image_analysis", "openai1", "gpt-5-mini"),
+)
 
 
 def _at(day: dt.date) -> Any:
@@ -456,48 +460,58 @@ async def test_an_ignored_earlier_error_does_not_hide_a_later_shutdown(
     assert "`o4-mini`" not in _placeholder(later)
 
 
+# Before the shutdown the issue is the warning; from that day it is the error.
+_PHASES = pytest.mark.parametrize(
+    ("first", "second", "name"),
+    [
+        (dt.date(2026, 12, 1), dt.date(2026, 12, 2), _warning(GPT5)),
+        (GPT5, GPT5 + dt.timedelta(days=1), _error(GPT5)),
+    ],
+    ids=["warning", "error"],
+)
+
+
 @pytest.mark.asyncio
-async def test_an_ignored_warning_shows_again_when_a_same_day_model_is_added(
-    hass: HomeAssistant,
+@_PHASES
+async def test_an_ignored_issue_shows_again_when_a_same_day_model_is_added(
+    hass: HomeAssistant, first: dt.date, second: dt.date, name: str
 ) -> None:
     """A feature moved onto another model retiring that day is not hidden (#1113)."""
-    with _at(dt.date(2026, 12, 1)):
+    with _at(first):
         async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS)
-    _ignore(hass, _warning(GPT5))
-    ignored_id = _ids(hass)[_warning(GPT5)]
+    _ignore(hass, name)
+    ignored_id = _ids(hass)[name]
 
-    both = _features(
-        _feature("conversation", "openai1", "gpt-5"),
-        _feature("camera_image_analysis", "openai1", "gpt-5-mini"),
-    )
-    with _at(dt.date(2026, 12, 2)):
-        async_sync_retired_model_issue(hass, ENTRY_ID, both, PROVIDERS)
+    with _at(second):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_AND_MINI, PROVIDERS)
 
-    warning = _issue(hass, _warning(GPT5))
-    assert warning is not None
-    assert warning.issue_id != ignored_id
-    assert warning.dismissed_version is None
-    assert "`gpt-5`" in _placeholder(warning)
-    assert "`gpt-5-mini`" in _placeholder(warning)
-    assert _present(hass) == {_warning(GPT5)}
+    issue = _issue(hass, name)
+    assert issue is not None
+    assert issue.issue_id != ignored_id
+    assert issue.dismissed_version is None
+    assert "`gpt-5`" in _placeholder(issue)
+    assert "`gpt-5-mini`" in _placeholder(issue)
+    assert _present(hass) == {name}
 
 
 @pytest.mark.asyncio
+@_PHASES
 async def test_the_same_lines_keep_the_same_id_and_their_dismissal(
-    hass: HomeAssistant,
+    hass: HomeAssistant, first: dt.date, second: dt.date, name: str
 ) -> None:
     """Feature order and re-syncs do not move the id."""
-    reordered = _features(*reversed(list(O4_AND_GPT5.values())))
-    with _at(dt.date(2026, 12, 1)):
-        async_sync_retired_model_issue(hass, ENTRY_ID, O4_AND_GPT5, PROVIDERS)
-        _ignore(hass, _warning(GPT5))
-        before = _ids(hass)
+    reordered = _features(*reversed(list(GPT5_AND_MINI.values())))
+    with _at(first):
+        async_sync_retired_model_issue(hass, ENTRY_ID, GPT5_AND_MINI, PROVIDERS)
+    _ignore(hass, name)
+    before = _ids(hass)
+    with _at(second):
         async_sync_retired_model_issue(hass, ENTRY_ID, reordered, PROVIDERS)
 
     assert _ids(hass) == before
-    warning = _issue(hass, _warning(GPT5))
-    assert warning is not None
-    assert warning.dismissed_version is not None
+    issue = _issue(hass, name)
+    assert issue is not None
+    assert issue.dismissed_version is not None
 
 
 def test_the_id_changes_with_its_lines() -> None:
