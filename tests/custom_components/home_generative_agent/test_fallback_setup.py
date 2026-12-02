@@ -23,6 +23,7 @@ from custom_components.home_generative_agent.const import (
     CONF_FACE_RECOGNITION,
     CONF_FEATURE_MODEL_TEMPERATURE,
     CONF_GEMINI_API_KEY,
+    CONF_GEMINI_CHAT_MODEL,
     CONF_NOTIFY_SERVICE,
     CONF_OLLAMA_CHAT_CONTEXT_SIZE,
     CONF_OLLAMA_CHAT_KEEPALIVE,
@@ -1294,8 +1295,18 @@ async def test_model_fallback_notification_strips_role_prefixes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("saved_chat_model", "sent_chat_model"),
+    [
+        (None, RECOMMENDED_GEMINI_CHAT_MODEL),
+        ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
+    ],
+)
 async def test_setup_gemini3_chat_binds_recommended_temperature(
-    hass: Any, monkeypatch: pytest.MonkeyPatch
+    hass: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    saved_chat_model: str | None,
+    sent_chat_model: str,
 ) -> None:
     """
     A Gemini 3 chat primary on the default temperature binds 1.0, top_p unset.
@@ -1304,6 +1315,10 @@ async def test_setup_gemini3_chat_binds_recommended_temperature(
     temperature explicitly, so without the setup-time rebind every default
     install would send 0.2 - which Google advises against for Gemini 3. The
     fallback leg exercises _configured_cloud_model for a second Gemini entry.
+
+    A deprecated ID Google answers with a Gemini 3 model (#1109) is sent as
+    that model, primary and fallback alike, so the client library applies
+    Gemini 3 handling too.
     """
     entry = MockConfigEntry(domain=DOMAIN, data={})
     entry.add_to_hass(hass)
@@ -1331,6 +1346,8 @@ async def test_setup_gemini3_chat_binds_recommended_temperature(
     data.options[CONF_GEMINI_API_KEY] = "gm-test"
     # CONF_GEMINI_CHAT_MODEL left unset -> RECOMMENDED_GEMINI_CHAT_MODEL,
     # the Gemini 3 default every fresh install gets.
+    if saved_chat_model is not None:
+        data.options[CONF_GEMINI_CHAT_MODEL] = saved_chat_model
     data.fallback_chains["chat"] = [gemini_primary, gemini_fallback]
     _patch_setup_dependencies(hass, monkeypatch, data)
 
@@ -1357,13 +1374,15 @@ async def test_setup_gemini3_chat_binds_recommended_temperature(
 
     primary = cast("FakeConfiguredModel", chat_model.chain[0][0])
     primary_config = primary.config["configurable"]
-    assert primary_config["model"] == RECOMMENDED_GEMINI_CHAT_MODEL
+    assert primary_config["model"] == sent_chat_model
     assert primary_config["temperature"] == GEMINI_3_RECOMMENDED_TEMPERATURE
     assert primary_config["top_p"] is None
 
     fallback = cast("FakeConfiguredModel", chat_model.chain[1][0])
     fallback_config = fallback.config["configurable"]
-    assert fallback_config["model"] == "gemini-3.5-flash"
+    # Saved as the deprecated gemini-3.5-flash, which Google answers with
+    # gemini-3.6-flash.
+    assert fallback_config["model"] == "gemini-3.6-flash"
     assert fallback_config["temperature"] == GEMINI_3_RECOMMENDED_TEMPERATURE
     assert fallback_config["top_p"] is None
 
