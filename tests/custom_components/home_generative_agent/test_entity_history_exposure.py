@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ from homeassistant.components.homeassistant.exposed_entities import (
     async_expose_entity,
 )
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 
 from custom_components.home_generative_agent.agent import tools as tools_module
 from custom_components.home_generative_agent.agent.tools import (
@@ -161,3 +163,186 @@ async def test_resolve_entity_ids_fuzzy_match_skips_hidden_entities(
     assert result["light.porch_light"] == "light.porch"
     # An exact id is returned unchanged, as an unknown id is.
     assert result["lock.front"] == "lock.front"
+
+
+def _porch_history(**_kwargs: Any) -> dict[str, list[dict[str, Any]]]:
+    """Return one change for the exposed porch light."""
+    return {
+        "light.porch": [
+            {"state": "on", "last_changed": dt_util.utcnow().isoformat()},
+        ]
+    }
+
+
+@pytest.mark.asyncio
+async def test_history_without_a_period_covers_the_last_24_hours(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A question with no period is answered for the last day, and says so (#1120).
+
+    Both times were required, so on "How many times has the front door been
+    opened?" qwen3.8 skipped the bound tool and replied "no suitable tool".
+    """
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+    before = dt_util.utcnow()
+
+    result = await get_entity_history.ainvoke(
+        {"friendly_names": ["Porch Light"], "domains": ["light"]},
+        config=cast("Any", config),
+    )
+
+    fetch.assert_awaited_once()
+    assert fetch.await_args is not None
+    start = fetch.await_args.kwargs["start_time"]
+    end = fetch.await_args.kwargs["end_time"]
+    assert abs((before - timedelta(days=1)) - start) < timedelta(minutes=1)
+    assert abs(end - before) < timedelta(minutes=1)
+    assert "light.porch" in result
+    assert "last 24 hours" in result["period_used"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", ["start", "end"])
+async def test_history_with_one_time_fills_the_other_sensibly(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """
+    Only a start runs to now; only an end covers the day before it.
+
+    The end used to default to start + 1 day and the start to now - 1 day, so
+    "since Monday" stopped on Tuesday and "before 8am two days ago" had its
+    start after its end, both with no note.
+    """
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+    before = dt_util.utcnow()
+    at = (dt_util.now() - timedelta(days=3)).replace(microsecond=0)
+    key = "local_start_time" if given == "start" else "local_end_time"
+
+    result = await get_entity_history.ainvoke(
+        {
+            "friendly_names": ["Porch Light"],
+            "domains": ["light"],
+            key: at.strftime("%Y-%m-%dT%H:%M:%S"),
+        },
+        config=cast("Any", config),
+    )
+
+    assert fetch.await_args is not None
+    start = fetch.await_args.kwargs["start_time"]
+    end = fetch.await_args.kwargs["end_time"]
+    if given == "start":
+        assert start == at
+        assert abs(end - before) < timedelta(minutes=1)
+        assert "up to now" in result["period_used"]
+    else:
+        assert end == at
+        assert start == at - timedelta(days=1)
+        assert "24 hours before the end" in result["period_used"]
+
+
+@pytest.mark.asyncio
+async def test_history_with_no_data_still_names_the_default_period(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No changes in the default day must not read as "never"."""
+    fetch = AsyncMock(return_value={})
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+
+    result = await get_entity_history.ainvoke(
+        {"friendly_names": ["Porch Light"], "domains": ["light"]},
+        config=cast("Any", config),
+    )
+
+    assert list(result) == ["period_used"]
+    assert "last 24 hours" in result["period_used"]
+
+
+@pytest.mark.asyncio
+async def test_history_with_a_period_adds_no_period_note(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The note is only for a defaulted period."""
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+    now = dt_util.now()
+
+    result = await get_entity_history.ainvoke(
+        {
+            "friendly_names": ["Porch Light"],
+            "domains": ["light"],
+            "local_start_time": (now - timedelta(hours=3)).strftime(
+                "%Y-%m-%dT%H:%M:%S"
+            ),
+            "local_end_time": now.strftime("%Y-%m-%dT%H:%M:%S"),
+        },
+        config=cast("Any", config),
+    )
+
+    assert "light.porch" in result
+    assert "period_used" not in result
+
+
+def test_history_period_is_optional_in_the_tool_schema() -> None:
+    """The model may leave the period out; only the names are required."""
+    schema = cast("Any", get_entity_history.tool_call_schema).model_json_schema()
+    assert set(schema["required"]) == {"friendly_names", "domains"}
+    assert "local_start_time" in schema["properties"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blank", ["", "  ", "null", "None"])
+async def test_history_blank_times_count_as_left_out(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """
+    gpt-oss fills times it should leave out with "" (#1120, live on the box).
+
+    They failed to parse and the tool returned {}, which the model read as
+    "no recorded state changes".
+    """
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+
+    result = await get_entity_history.ainvoke(
+        {
+            "friendly_names": ["Porch Light"],
+            "domains": ["light"],
+            "local_start_time": blank,
+            "local_end_time": blank,
+        },
+        config=cast("Any", config),
+    )
+
+    assert "light.porch" in result
+    assert "last 24 hours" in result["period_used"]
+
+
+@pytest.mark.asyncio
+async def test_history_unreadable_time_is_an_error_the_model_can_fix(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unparseable time is reported to the model, not returned as no data."""
+    fetch = AsyncMock(side_effect=_porch_history)
+    monkeypatch.setattr(tools_module, "_fetch_data_from_history", fetch)
+    config: dict[str, Any] = {"configurable": {"hass": hass}}
+
+    result = await get_entity_history.ainvoke(
+        {
+            "friendly_names": ["Porch Light"],
+            "domains": ["light"],
+            "local_start_time": "yesterday-ish",
+        },
+        config=cast("Any", config),
+    )
+
+    assert result["error"].startswith("start_time not valid")
+    assert "leave both out" in result["error"]
+    fetch.assert_not_awaited()
