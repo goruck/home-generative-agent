@@ -1976,7 +1976,9 @@ QUOTE_MARKS = str.maketrans(
 # Before 2026.11, HA paired each call's result with the target in the order
 # the calls finished (`zip(states, asyncio.as_completed(...))`), so a failed
 # list could name the device that acted. Its count was right (#948 review).
-INTENT_RESULTS_NAME_THEIR_TARGETS = (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
+# int() so pyright compares versions, not HA's Final literals (2026.12).
+_HA_VERSION = (int(MAJOR_VERSION), int(MINOR_VERSION))
+INTENT_RESULTS_NAME_THEIR_TARGETS = _HA_VERSION >= (2026, 11)
 
 
 class IntentResults(NamedTuple):
