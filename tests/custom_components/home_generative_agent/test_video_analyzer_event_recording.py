@@ -49,6 +49,9 @@ from custom_components.home_generative_agent.core.event_recording import (
     recording_url_from_state,
     thin_frames,
 )
+from custom_components.home_generative_agent.core.fallback import (
+    ProviderCircuitOpenError,
+)
 from custom_components.home_generative_agent.core.video_analyzer import (
     VideoAnalyzer,
     _is_analyzer_snapshot_name,
@@ -1585,9 +1588,10 @@ async def test_a_finished_window_analysis_is_forgotten(
             logging.WARNING,
             False,
         ),
+        (ProviderCircuitOpenError("breaker open"), logging.DEBUG, False),
         (RuntimeError("bug"), logging.ERROR, True),
     ],
-    ids=["provider_outage", "unexpected"],
+    ids=["provider_outage", "provider_refused", "unexpected"],
 )
 async def test_a_failed_window_analysis_is_logged_not_left_unretrieved(  # noqa: PLR0913
     va: VideoAnalyzer,
@@ -1608,7 +1612,7 @@ async def test_a_failed_window_analysis_is_logged_not_left_unretrieved(  # noqa:
         await _land_recording_frames(va, tmp_path)
         (flush,) = va._flush_tasks  # type: ignore[attr-defined]
 
-        with caplog.at_level(logging.WARNING):
+        with caplog.at_level(logging.DEBUG, logger=va_mod.LOGGER.name):
             await asyncio.wait([flush])
             await asyncio.sleep(0)
         del flush

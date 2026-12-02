@@ -1189,6 +1189,45 @@ async def test_worker_survives_unexpected_exception(
 
 
 @pytest.mark.asyncio
+async def test_worker_logs_a_provider_outage_without_a_traceback(
+    va: VideoAnalyzer,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An outage drops the worker's batch with one warning, not a traceback."""
+    camera_id = "camera.test"
+    queue: asyncio.Queue[_SnapshotItem] = asyncio.Queue()
+    va._snapshot_queues[camera_id] = queue  # type: ignore[attr-defined]
+    monkeypatch.setattr(va_mod, "_WORKER_ERROR_BACKOFF_SEC", 0)
+    failed = asyncio.Event()
+
+    async def outage(_camera_id: str, _ordered: object) -> None:
+        failed.set()
+        msg = "All embedding providers failed"
+        raise HomeAssistantError(msg)
+
+    with (
+        patch.object(va, "_analyze_and_finalize", new=AsyncMock(side_effect=outage)),
+        caplog.at_level(logging.WARNING, logger=va_mod.LOGGER.name),
+    ):
+        task = asyncio.create_task(va._snapshot_worker(camera_id))  # type: ignore[attr-defined]
+        await queue.put(
+            _SnapshotItem(path=Path("snapshot_20250101_120000.jpg"), enqueued=1.0)
+        )
+        await asyncio.wait_for(failed.wait(), timeout=5)
+        await asyncio.sleep(0)
+        assert not task.done()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    (record,) = [r for r in caplog.records if "batch dropped" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    assert camera_id in record.getMessage()
+    assert record.exc_info is None
+
+
+@pytest.mark.asyncio
 async def test_worker_exit_removes_queue_entry(va: VideoAnalyzer) -> None:
     """Worker exit clears its queue entry so the next snapshot respawns a worker."""
     camera_id = "camera.test"
