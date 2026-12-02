@@ -964,9 +964,8 @@ def test_home_assistant_names_its_targets_from_2026_11() -> None:
     """The gate follows the release that paired results with their targets."""
     from homeassistant.const import MAJOR_VERSION, MINOR_VERSION  # noqa: PLC0415
 
-    assert helpers_module.INTENT_RESULTS_NAME_THEIR_TARGETS is (
-        (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11)
-    )
+    running = (int(MAJOR_VERSION), int(MINOR_VERSION))
+    assert helpers_module.INTENT_RESULTS_NAME_THEIR_TARGETS is (running >= (2026, 11))
 
 
 def test_a_failed_device_named_like_one_that_acted_is_named_by_id() -> None:

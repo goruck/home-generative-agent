@@ -456,7 +456,7 @@ async def test_openai_format_negotiation(
 ) -> None:
     """The reported extension and requested container follow HA's preference."""
     entity, _ = _make_entity()
-    options = {ATTR_PREFERRED_FORMAT: preferred} if preferred else {}
+    options: dict[str, Any] = {ATTR_PREFERRED_FORMAT: preferred} if preferred else {}
     (got_extension, _), seen = await _speak(entity, options=options)
     assert got_extension == extension
     assert seen[0]["response_format"] == requested
