@@ -5024,11 +5024,51 @@ def test_dangling_pin_keeps_a_custom_name_of_the_same_family() -> None:
     assert options[CONF_OPENAI_CHAT_MODEL] == "gpt-6.2-astra"
 
 
+def test_dangling_pin_skips_a_fallback_without_the_capability() -> None:
+    """A ranked fallback that cannot serve the category is passed over."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["prov_e", "prov_b"])
+    entry.subentries["prov_e"] = DummySubentry(
+        "prov_e",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Embed only",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["embedding"],
+            "settings": {"api_key": "sk-e"},
+        },
+    )
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_b"
+
+
+def test_dangling_sentinel_pin_without_fallback_is_not_moved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With no fallback, Sentinel runs on the Conversation model, not provider C."""
+    entry = _fallback_entry("sentinel_model", "gpt-6-luna", [])
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert CONF_SENTINEL_MODEL_PROVIDER not in options
+    assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
+
+
+def test_dangling_ollama_default_is_not_sent_to_openai() -> None:
+    """Ollama's default gpt-oss looks like an OpenAI name but must not move there."""
+    entry = _fallback_entry("conversation", "gpt-oss", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == RECOMMENDED_OPENAI_CHAT_MODEL
+
+
 @pytest.mark.parametrize(
     ("name", "provider_type", "fits"),
     [
         ("gpt-6-luna", "openai", True),
-        ("ft:gpt-6-luna:org::abc", "openai", True),
+        ("ft:gpt-6-luna:org::abc", "openai", False),
+        ("gpt-oss", "openai", False),
+        ("gpt-oss:20b", "openai", False),
+        ("GPT-6-LUNA", "openai", True),
         ("gemini-3.5-flash-lite", "openai", False),
         ("qwen3.8:latest", "openai", False),
         ("gemini-3.6-flash", "gemini", True),
@@ -5039,10 +5079,15 @@ def test_dangling_pin_keeps_a_custom_name_of_the_same_family() -> None:
         ("gpt-oss", "ollama", True),
         ("gpt-6-luna", "ollama", False),
         ("claude-sonnet-4-6", "ollama", False),
+        ("gpt-4o", "ollama", False),
+        ("claude-local:latest", "ollama", True),
+        ("qwen3.8", "ollama", True),
         ("gpt-6-luna", "openai_compatible", True),
-        ("gpt-oss", "openai_compatible", True),
+        ("gpt-oss", "openai_compatible", False),
+        ("qwen3.8:latest", "openai_compatible", False),
+        ("claude-sonnet-4-6", "openai_compatible", True),
         ("Qwen/Qwen3-32B", "openai_compatible", True),
-        ("gemini-3.6-flash", "openai_compatible", False),
+        ("gemini-3.6-flash", "openai_compatible", True),
         ("", "ollama", False),
         (None, "openai", False),
     ],

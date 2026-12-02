@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
@@ -1212,47 +1213,66 @@ def build_model_deployments(
     return {cat: p.deployment for cat, p in category_provider.items()}
 
 
-# Model-name families of the cloud types whose model names are their own.
+# Model-name families of the cloud types, whose model names are their own.
 # Ollama and OpenAI-compatible servers may serve any name, so they have none.
 _CLOUD_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
-    "openai": ("gpt-", "chatgpt-", "ft:", "o1", "o3", "o4"),
+    "openai": ("gpt-", "chatgpt-", "o1", "o3", "o4"),
     "gemini": ("gemini-", "models/gemini-"),
     "anthropic": ("claude-",),
 }
 
 
-def _offered_models(provider_type: str) -> set[str]:
-    """Return every model name offered for *provider_type*, in any category."""
+@cache
+def _offered_models(provider_type: str) -> frozenset[str]:
+    """Return every model name offered for *provider_type*, lowercased."""
     offered: set[str] = set()
     for spec in MODEL_CATEGORY_SPECS.values():
         providers = spec.get("providers", {})
         if isinstance(providers, Mapping):
-            offered.update(str(m) for m in providers.get(provider_type) or [])
-    return offered
+            offered.update(str(m).lower() for m in providers.get(provider_type) or [])
+    return frozenset(offered)
+
+
+def _is_ollama_style(name: str) -> bool:
+    """
+    Return True for a name that reads as an Ollama model.
+
+    Ollama's model picker saves names with their tag ("qwen3.8:latest"), and
+    the Ollama lists offer the rest ("gpt-oss"). A colon also marks an OpenAI
+    fine-tune ("ft:..."), which is caught here on purpose: a fine-tune belongs
+    to one account, and a dangling pin cannot say which (#1022).
+    """
+    return ":" in name or name in _offered_models("ollama")
 
 
 def _model_name_fits(name: object, provider_type: str) -> bool:
     """
-    Return True when *name* can be a model of *provider_type*.
+    Return True when *name* can be a model of *provider_type* (#1118).
 
-    A cloud type takes a name from its own lists or its own model family. An
-    Ollama or OpenAI-compatible server takes any name except one a cloud type
-    offers (an OpenAI-compatible server also offers OpenAI's) or one from the
-    Gemini or Anthropic family. No name fits
-    nothing, so the recommended model stands in.
+    Used only for a pin whose provider was deleted, whose type is unknown:
+    - a name offered for the type always fits;
+    - a cloud type takes a name of its own family, never an Ollama-style one;
+    - Ollama takes a tagged name, or any name no cloud type offers or names;
+    - an OpenAI-compatible server (or another open type) takes any name but
+      an Ollama-style one, so two proxies serving one custom name keep it.
+    A missing or empty name fits nothing, and the recommended model is used.
     """
-    if not isinstance(name, str) or not name:
+    if not isinstance(name, str) or not name.strip():
         return False
-    lowered = name.lower()
-    if name in _offered_models(provider_type):
+    lowered = name.strip().lower()
+    if lowered in _offered_models(provider_type):
         return True
     own = _CLOUD_MODEL_PREFIXES.get(provider_type)
     if own is not None:
-        return lowered.startswith(own)
-    foreign = any(name in _offered_models(other) for other in _CLOUD_MODEL_PREFIXES)
-    return not foreign and not lowered.startswith(
-        _CLOUD_MODEL_PREFIXES["gemini"] + _CLOUD_MODEL_PREFIXES["anthropic"]
-    )
+        return lowered.startswith(own) and not _is_ollama_style(lowered)
+    if provider_type == "ollama":
+        if ":" in lowered:
+            return True
+        cloud_prefixes = tuple(p for ps in _CLOUD_MODEL_PREFIXES.values() for p in ps)
+        return not lowered.startswith(cloud_prefixes) and not any(
+            lowered in _offered_models(other) for other in _CLOUD_MODEL_PREFIXES
+        )
+    return not _is_ollama_style(lowered)
 
 
 def _model_for_resolved_provider(
@@ -1269,7 +1289,9 @@ def _model_for_resolved_provider(
     does not exist (a Gemini embedding name handed to OpenAI, which then 404s
     on every call while setup still reports healthy). Dropping it lets the
     recommended model for this provider type stand in. Temperature and the
-    Ollama tuning keys are provider-agnostic and stay.
+    Ollama tuning keys are provider-agnostic and stay. When the pinned
+    provider was deleted, the name is kept only if _model_name_fits says it
+    can be a model of the provider the feature moved to.
     """
     pin = feature.model_provider_id
     if not pin or pin == provider.entry_id:
