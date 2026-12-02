@@ -891,6 +891,27 @@ class _Metrics:
     )
 
 
+def _log_flush_failure(name: str, task: asyncio.Task[Any]) -> None:
+    """
+    Log a one-off analysis that failed; the batch is dropped.
+
+    Nothing awaits these tasks, so without this an error reaches Home
+    Assistant as "Task exception was never retrieved" with a traceback. A
+    provider outage (every embedding provider down, say) raises
+    HomeAssistantError and gets one warning per batch; anything else is a bug
+    and keeps its traceback, as the live worker logs it.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is None:
+        return
+    if isinstance(exc, HomeAssistantError):
+        LOGGER.warning("%s failed; batch dropped: %s", name, exc)
+        return
+    LOGGER.error("%s failed; batch dropped", name, exc_info=exc)
+
+
 def _video_call_configurable(
     model: Any, deployment: str, *, num_predict: int
 ) -> dict[str, Any]:
@@ -1188,6 +1209,7 @@ class VideoAnalyzer:
         if isinstance(task, asyncio.Task):
             self._flush_tasks.add(task)
             task.add_done_callback(self._flush_tasks.discard)
+            task.add_done_callback(partial(_log_flush_failure, name))
 
     async def _get_batch(
         self,
