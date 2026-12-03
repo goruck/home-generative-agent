@@ -12,10 +12,10 @@ the saved model may be a deliberate choice, and the data cannot tell.
 What is checked is what runs: a feature's provider and model come from the
 same resolution the model calls use (``resolved_feature_models``), so a pin to
 a deleted provider that falls through to another OpenAI account is caught.
-Fallbacks need no check of their own: an OpenAI fallback behind an OpenAI
-primary runs the primary's model, and behind another provider type it runs
-the current default, since the v6 migration trimmed every provider's settings
-to its URL and key.
+An OpenAI fallback needs no check of its own: behind an OpenAI primary it
+runs the primary's model, and behind another provider type it runs the
+current default, since the v6 migration trimmed every provider's settings to
+its URL and key. A compatible fallback is another matter (below).
 
 One issue per shutdown date, phase and set of lines. Home Assistant keeps an
 issue's dismissal when it is updated and across restarts, so a single issue
@@ -43,15 +43,20 @@ a change to the entry that moves any reported line syncs at once: a deleted
 OpenAI account or TTS provider must not keep its warning, or turn into a false
 "failing" error on the shutdown day.
 
-OpenAI is reached in more ways than its own provider type (#1113). An
-OpenAI-compatible provider, or a TTS provider of type Local, whose URL is
-OpenAI's own API is OpenAI, and is checked like it. A fine-tune ("ft:gpt-5-nano:
-org::id") shuts down with its base model, as OpenAI's deprecations page says.
-A compatible provider at any other address may be a proxy that forwards to
-OpenAI (LiteLLM, OpenRouter), or a server that serves its own model under an
-OpenAI name, or Azure with its own dates: a retired OpenAI name there (with or
-without an "openai/" prefix) gets a warning of its own that says so, and never
-the error, which would claim requests fail that may not.
+OpenAI is reached in more ways than its own provider type (#1113). A
+fine-tune ("ft:gpt-5-nano:org::id") shuts down with its base model, as OpenAI's
+deprecations page says. An OpenAI-compatible provider, or a TTS provider of
+type Local, whose URL is OpenAI's own API is OpenAI too. A compatible model
+provider there gets issues of its own: it calls Chat Completions only, so the
+GPT-6 replacements need a provider of type OpenAI, and its fallbacks are
+checked as well, since a compatible fallback runs its own default (gpt-4o, a
+retiring model), never the primary's. A compatible provider at any other
+address may be a proxy that forwards to OpenAI (LiteLLM, OpenRouter), a server
+that serves its own model under an OpenAI name, or Azure with its own dates: a
+retired OpenAI name there (with or without an "openai/" prefix) gets a hedged
+warning that says so and never the error, which would claim requests fail that
+may not. The compatible default itself is left out of that warning: setup
+saves it into every feature, and local servers ignore the name.
 """
 
 from __future__ import annotations
@@ -80,11 +85,13 @@ from ..const import (  # noqa: TID252
     CONF_TTS_MODEL_NAME,
     DOMAIN,
     FEATURE_NAMES,
+    MODEL_CATEGORY_SPECS,
     RECOMMENDED_OPENAI_TTS_MODEL,
     SUBENTRY_TYPE_TTS_PROVIDER,
 )
 from .openai_endpoint import load_model_settings
 from .subentry_resolver import (
+    fallback_chains_for,
     resolve_feature_configs,
     resolve_model_provider_configs,
     resolved_feature_models,
@@ -110,6 +117,11 @@ ISSUE_RETIRED_OPENAI_MODEL = "retired_openai_model"
 ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN = "retired_openai_model_shut_down"
 ISSUE_RETIRED_OPENAI_TTS_MODEL = "retired_openai_tts_model"
 ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN = "retired_openai_tts_model_shut_down"
+# A compatible provider at OpenAI's API: the fix is a provider of type OpenAI.
+ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL = "retired_openai_compatible_model"
+ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL_SHUT_DOWN = (
+    "retired_openai_compatible_model_shut_down"
+)
 # A compatible server that may forward to OpenAI: a warning, with no error key.
 ISSUE_RETIRED_OPENAI_MODEL_PROXY = "retired_openai_model_proxy"
 
@@ -158,6 +170,11 @@ _KINDS: tuple[tuple[Mapping[str, Retirement], str, str | None], ...] = (
         ISSUE_RETIRED_OPENAI_TTS_MODEL,
         ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
     ),
+    (
+        RETIRED_OPENAI_MODELS,
+        ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL,
+        ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL_SHUT_DOWN,
+    ),
     (RETIRED_OPENAI_MODELS, ISSUE_RETIRED_OPENAI_MODEL_PROXY, None),
 )
 
@@ -186,9 +203,10 @@ def is_openai_api_url(url: object) -> bool:
         host = urlsplit(ensure_http_url(url.strip())).hostname
     except ValueError:
         return False
-    return host is not None and (
-        host == "api.openai.com" or host.endswith(".api.openai.com")
-    )
+    if host is None:
+        return False
+    host = host.rstrip(".")  # "api.openai.com." is the same host
+    return host == "api.openai.com" or host.endswith(".api.openai.com")
 
 
 class RetiredUse(NamedTuple):
@@ -211,57 +229,134 @@ def retirement_for(
     return table.get(name) or table.get(_SNAPSHOT_SUFFIX.sub("", name))
 
 
-def _provider_url(provider: ModelProviderConfig) -> object:
-    settings = provider.data.get("settings")
+def _settings_url(data: Mapping[str, Any]) -> object:
+    """Return the base URL a provider's or TTS provider's settings store."""
+    settings = data.get("settings")
     return settings.get("base_url") if isinstance(settings, Mapping) else None
 
 
-def _runs_on_openai(provider: ModelProviderConfig) -> bool | None:
-    """Return True for OpenAI, None for a compatible server that may be OpenAI."""
+# Where a provider sends its requests, as far as the guard can tell.
+_OPENAI = "openai"
+_COMPATIBLE_AT_OPENAI = "compatible_at_openai"
+_PROXY = "proxy"
+
+
+def _route(provider: ModelProviderConfig) -> str | None:
+    """Return how the provider reaches OpenAI, or None if it does not."""
     if provider.provider_type == "openai":
-        return True
+        return _OPENAI
     if provider.provider_type != "openai_compatible":
-        return False
-    return True if is_openai_api_url(_provider_url(provider)) else None
+        return None
+    if is_openai_api_url(_settings_url(provider.data)):
+        return _COMPATIBLE_AT_OPENAI
+    return _PROXY
+
+
+def _recommended(category: str, provider_type: str) -> object:
+    """Return the model setup runs for a category when no name is saved."""
+    spec = MODEL_CATEGORY_SPECS.get(category, {})
+    return spec.get("recommended_models", {}).get(provider_type)
+
+
+class _Run(NamedTuple):
+    """One feature's model on one provider, as setup runs it."""
+
+    route: str
+    category: str
+    label: str
+    provider: ModelProviderConfig
+    model: str
+
+
+def _runs(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> list[_Run]:
+    """
+    Every model a feature runs on a provider that may reach OpenAI.
+
+    A missing name is the recommended model setup sends in its place. A
+    compatible fallback runs its own stored model or that default, never the
+    primary's (setup's _with_primary_settings), so it is listed too. An OpenAI
+    fallback runs the primary's model, listed with the primary, or the current
+    default, and needs no line.
+    """
+    runs: list[_Run] = []
+    labels: dict[str, list[str]] = defaultdict(list)
+    for feature, cat, provider, model in resolved_feature_models(features, providers):
+        label = FEATURE_NAMES.get(feature.feature_type) or feature.name
+        labels[cat].append(label)
+        route = _route(provider)
+        name = model if isinstance(model, str) and model.strip() else None
+        name = name or _recommended(cat, provider.provider_type)
+        if route is not None and isinstance(name, str):
+            runs.append(_Run(route, cat, label, provider, name))
+    for cat, chain in fallback_chains_for(features, providers).items():
+        for provider in chain[1:]:
+            route = _route(provider)
+            if route not in (_COMPATIBLE_AT_OPENAI, _PROXY):
+                continue
+            stored = _stored_model(provider, cat)
+            name = stored or _recommended(cat, provider.provider_type)
+            if isinstance(name, str):
+                runs.extend(
+                    _Run(route, cat, label, provider, name) for label in labels[cat]
+                )
+    return runs
+
+
+def _stored_model(provider: ModelProviderConfig, category: str) -> object:
+    """Return a model a provider's settings store for a category, if any."""
+    settings = provider.data.get("settings")
+    if not isinstance(settings, Mapping):
+        return None
+    stored = settings.get(f"{category}_model")
+    return stored if isinstance(stored, str) and stored.strip() else None
 
 
 def retired_model_uses(
     features: Mapping[str, FeatureConfig],
     providers: Mapping[str, ModelProviderConfig],
 ) -> list[RetiredUse]:
-    """Return each feature that runs a retired OpenAI model on OpenAI's API."""
-    return _feature_uses(features, providers, proxied=False)
+    """Return each feature that runs a retired model on a provider of type OpenAI."""
+    return _uses(_runs(features, providers), _OPENAI)
+
+
+def retired_compatible_uses(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> list[RetiredUse]:
+    """Return each retired model run by a compatible provider at OpenAI's API."""
+    return _uses(_runs(features, providers), _COMPATIBLE_AT_OPENAI)
 
 
 def retired_proxy_uses(
     features: Mapping[str, FeatureConfig],
     providers: Mapping[str, ModelProviderConfig],
 ) -> list[RetiredUse]:
-    """Return each feature on another compatible server with a retired OpenAI name."""
-    return _feature_uses(features, providers, proxied=True)
+    """Return each retired OpenAI name run by a compatible server elsewhere."""
+    return _uses(_runs(features, providers), _PROXY)
 
 
-def _feature_uses(
-    features: Mapping[str, FeatureConfig],
-    providers: Mapping[str, ModelProviderConfig],
-    *,
-    proxied: bool,
-) -> list[RetiredUse]:
+def _uses(runs: Iterable[_Run], route: str) -> list[RetiredUse]:
     uses: list[RetiredUse] = []
-    for feature, _cat, provider, model in resolved_feature_models(features, providers):
-        on_openai = _runs_on_openai(provider)
-        if on_openai is False or (on_openai is None) != proxied:
+    for run in runs:
+        if run.route != route:
             continue
-        name = model
-        if proxied and isinstance(name, str):
-            name = name.strip()
+        name = run.model.strip()
+        if route == _PROXY:
+            if name == _recommended(run.category, run.provider.provider_type):
+                continue  # the compatible default: saved everywhere, often a stub
             if name.lower().startswith(_PROXY_PREFIX):
                 name = name[len(_PROXY_PREFIX) :]
         retirement = retirement_for(name)
-        if retirement is not None:
-            label = FEATURE_NAMES.get(feature.feature_type) or feature.name
-            uses.append(RetiredUse(label, str(model), retirement))
-    return uses
+        if retirement is None:
+            continue
+        label = run.label
+        if route != _OPENAI:
+            label = f"{label} ({run.provider.name})"
+        uses.append(RetiredUse(label, run.model, retirement))
+    return list(dict.fromkeys(uses))
 
 
 def saved_tts_models(entry: ConfigEntry) -> list[tuple[str, str]]:
@@ -277,10 +372,8 @@ def saved_tts_models(entry: ConfigEntry) -> list[tuple[str, str]]:
             continue
         # Same defaults the TTS entity applies (tts.py): no type means OpenAI.
         provider_type = subentry.data.get("provider_type") or "openai"
-        settings = subentry.data.get("settings")
-        url = settings.get("base_url") if isinstance(settings, Mapping) else None
         if provider_type != "openai" and not (
-            provider_type == "local" and is_openai_api_url(url)
+            provider_type == "local" and is_openai_api_url(_settings_url(subentry.data))
         ):
             continue
         model = load_model_settings(subentry.data).get(CONF_TTS_MODEL_NAME)
@@ -336,20 +429,20 @@ def _reported(inputs: SavedInputs) -> Counter[tuple[str, RetiredUse]]:
     return reported
 
 
-def _uses_per_kind(
-    inputs: SavedInputs,
-) -> tuple[list[RetiredUse], list[RetiredUse], list[RetiredUse]]:
+def _uses_per_kind(inputs: SavedInputs) -> list[list[RetiredUse]]:
     """Each kind's uses, in _KINDS order."""
-    return (
-        retired_model_uses(inputs.features, inputs.providers),
+    runs = _runs(inputs.features, inputs.providers)
+    return [
+        _uses(runs, _OPENAI),
         retired_tts_uses(inputs.tts_models),
-        retired_proxy_uses(inputs.features, inputs.providers),
-    )
+        _uses(runs, _COMPATIBLE_AT_OPENAI),
+        _uses(runs, _PROXY),
+    ]
 
 
 _DIGEST_LEN = 8
 
-# The four keys, a date, a digest of the listed lines and the entry id.
+# The keys, a date, a digest of the listed lines and the entry id.
 _ISSUE_ID = re.compile(
     "^(?P<key>"
     + "|".join(
@@ -437,7 +530,11 @@ def async_sync_retired_model_issue(
     for stale_id in list(_entry_issue_ids(hass, entry_id)):
         if stale_id not in wanted:
             ir.async_delete_issue(hass, DOMAIN, stale_id)
-    return min((d for *_keys, d in by_date if d > today), default=None)
+    # Only a date that moves a warning to its error needs the timer.
+    return min(
+        (d for _w, error_key, d in by_date if error_key is not None and d > today),
+        default=None,
+    )
 
 
 @callback

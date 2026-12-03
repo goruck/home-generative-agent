@@ -1428,6 +1428,19 @@ def resolve_fallback_chains(
     leaving out another account or server of the head's type (#970).
     """
     features = resolve_feature_configs(entry, providers, options)
+    return fallback_chains_for(features, providers)
+
+
+def fallback_chains_for(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> dict[str, list[ModelProviderConfig]]:
+    """
+    Return the chains resolve_fallback_chains builds, from resolved configs.
+
+    For a caller that already holds features and providers, such as the
+    retired-model check (#1113), which must see the fallbacks setup builds.
+    """
     providers_by_id = dict(providers)
     category_provider = _resolve_category_providers(features, providers_by_id)
 
