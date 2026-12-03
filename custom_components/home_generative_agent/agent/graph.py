@@ -87,7 +87,9 @@ from ..core.fallback import (  # noqa: TID252
     DROPPABLE_SAMPLING_PARAMS,
     EmbeddingsUnavailableError,
     FallbackChatModel,
+    ProviderRefusedError,
     ainvoke_dropping_unsupported_params,
+    echoes_request_headers,
     unsupported_sampling_param_in_chain,
 )
 from ..core.memories import memory_namespace  # noqa: TID252
@@ -251,6 +253,10 @@ class State(MessagesState):
     # and pays for one embedding, not one per call. Reset per turn by the
     # conversation entity; keyed so a stale entry can never be reused.
     turn_memories: NotRequired[dict[str, str]]
+    # Turns in a row whose summary request failed in transport, its trimmed
+    # messages kept for the next turn to try again (#1131). Not given in a
+    # turn's input, so the checkpoint's count carries over.
+    summary_failed_turns: NotRequired[int]
 
 
 def _determine_model_name(provider: str, opts: dict[str, Any]) -> str:
@@ -4485,8 +4491,13 @@ async def _compact_summary(config: RunnableConfig, summary: str) -> str:
             config,
             SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
         )
-    except HomeAssistantError as err:
-        LOGGER.warning("Shortening the conversation summary failed: %s", err)
+    except Exception as err:
+        # Runs after the turn was answered: no failure here may fail it.
+        LOGGER.warning(
+            "Shortening the conversation summary failed: %s",
+            _summary_error_text(err),
+            exc_info=err if _is_a_bug(err) else None,
+        )
         shorter = ""
     if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
         summary = shorter
@@ -4500,6 +4511,80 @@ async def _compact_summary(config: RunnableConfig, summary: str) -> str:
     return _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS)
 
 
+# A failed summary request is tried again on the next turn, its trimmed
+# messages kept in state meanwhile (#1131), while both limits hold: they
+# bound the history and the request that finally goes through. Past them the
+# messages go without notes.
+_SUMMARY_RETRY_MAX_TURNS = 10
+_SUMMARY_RETRY_MAX_MESSAGES = 40
+
+
+def _summary_error_text(err: BaseException) -> str:
+    """Return the error's text, or its type alone if it may quote an API key."""
+    if echoes_request_headers(err):
+        return type(err).__name__
+    return str(err).rstrip(".") or type(err).__name__
+
+
+def _is_a_bug(err: BaseException) -> bool:
+    """
+    Return True for an error that is not the model's: a bug in this code.
+
+    _invoke_model raises every model failure as a HomeAssistantError. A
+    header-echoing error is never a bug and must not reach a traceback.
+    """
+    return not isinstance(err, HomeAssistantError) and not echoes_request_headers(err)
+
+
+def _after_failed_summary(
+    err: Exception,
+    summary: str,
+    msgs_to_remove: list[AnyMessage],
+    failed_turns: int,
+) -> dict[str, Any]:
+    """Return the state update after the request for notes raised *err*."""
+    removals = [RemoveMessage(id=m.id) for m in msgs_to_remove if m.id is not None]
+    dropped = {"summary": summary, "messages": removals, "summary_failed_turns": 0}
+    if _is_a_bug(err):
+        # Trying again would fail the same way.
+        LOGGER.error(
+            "Summarizing the conversation failed; the %d trimmed messages are "
+            "dropped without notes.",
+            len(msgs_to_remove),
+            exc_info=err,
+        )
+        return dropped
+    reason = _summary_error_text(err)
+    if (
+        failed_turns < _SUMMARY_RETRY_MAX_TURNS
+        and len(msgs_to_remove) <= _SUMMARY_RETRY_MAX_MESSAGES
+    ):
+        # Which failures pass cannot be told from the error: a fallback chain
+        # whose members all failed raises one without its cause. The messages
+        # stay, and the next turn trims them again and asks once more. A
+        # chain that refused at once (its providers stalled or held out by
+        # their breakers) uses no turn: quick turns in an outage would spend
+        # them all in a minute, and the message limit still holds.
+        refused = isinstance(err, ProviderRefusedError)
+        LOGGER.warning(
+            "Summarizing the conversation failed: %s; the %d trimmed messages "
+            "are kept to summarize on the next turn.",
+            reason,
+            len(msgs_to_remove),
+        )
+        return {
+            "summary": summary,
+            "summary_failed_turns": failed_turns + (0 if refused else 1),
+        }
+    LOGGER.warning(
+        "Summarizing the conversation failed: %s; the %d trimmed messages are "
+        "dropped without notes.",
+        reason,
+        len(msgs_to_remove),
+    )
+    return dropped
+
+
 async def _summarize_and_remove_messages(
     state: State, config: RunnableConfig
 ) -> dict[str, Any]:
@@ -4511,19 +4596,28 @@ async def _summarize_and_remove_messages(
     summary = state.get("summary", "")
     msgs_to_remove = state.get("messages_to_remove", [])
     if not msgs_to_remove:
-        return {"summary": summary}
+        # Nothing waits from a failed request either: its messages would be
+        # trimmed again.
+        return {"summary": summary, "summary_failed_turns": 0}
 
     transcript = _summary_transcript(msgs_to_remove)
     removals = [RemoveMessage(id=m.id) for m in msgs_to_remove if m.id is not None]
     if not transcript:
         # Nothing to add (messages with no text): no reason to ask a model.
-        return {"summary": summary, "messages": removals}
+        return {"summary": summary, "messages": removals, "summary_failed_turns": 0}
 
     # The model writes notes for these messages only. They are added after
     # the summary so far, which no reply can then leave out (#1048).
-    notes = await _ask_summarization_model(
-        config, SUMMARIZATION_PROMPT.format(transcript=transcript)
-    )
+    try:
+        notes = await _ask_summarization_model(
+            config, SUMMARIZATION_PROMPT.format(transcript=transcript)
+        )
+    except Exception as err:  # noqa: BLE001
+        # This runs after the turn was answered: no failure here may fail it
+        # (#1131). A cancel is not an Exception and still ends the turn.
+        return _after_failed_summary(
+            err, summary, msgs_to_remove, state.get("summary_failed_turns", 0)
+        )
     if not notes:
         # The messages still go, or the history would grow with every turn.
         LOGGER.warning(
@@ -4531,12 +4625,13 @@ async def _summarize_and_remove_messages(
             "summary without the %d messages it was asked to add.",
             len(msgs_to_remove),
         )
-        return {"summary": summary, "messages": removals}
+        return {"summary": summary, "messages": removals, "summary_failed_turns": 0}
 
     combined = f"{summary.rstrip()}\n{notes}" if summary.strip() else notes
     return {
         "summary": await _compact_summary(config, combined),
         "messages": removals,
+        "summary_failed_turns": 0,
     }
 
 
