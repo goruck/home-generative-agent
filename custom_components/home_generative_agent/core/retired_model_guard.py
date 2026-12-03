@@ -84,6 +84,7 @@ from homeassistant.util import dt as dt_util
 from ..const import (  # noqa: TID252
     CONF_TTS_MODEL_NAME,
     DOMAIN,
+    FEATURE_CATEGORY_MAP,
     FEATURE_NAMES,
     MODEL_CATEGORY_SPECS,
     RECOMMENDED_OPENAI_TTS_MODEL,
@@ -95,6 +96,7 @@ from .subentry_resolver import (
     resolve_feature_configs,
     resolve_model_provider_configs,
     resolved_feature_models,
+    split_embedding_chain,
 )
 from .utils import ensure_http_url
 
@@ -266,6 +268,11 @@ class _Run(NamedTuple):
     label: str
     provider: ModelProviderConfig
     model: str
+    fallback: bool
+
+
+# The feature each category serves, to name a category with no feature subentry.
+_CATEGORY_FEATURE = {cat: feature for feature, cat in FEATURE_CATEGORY_MAP.items()}
 
 
 def _runs(
@@ -279,9 +286,18 @@ def _runs(
     compatible fallback runs its own stored model or that default, never the
     primary's (setup's _with_primary_settings), so it is listed too. An OpenAI
     fallback runs the primary's model, listed with the primary, or the current
-    default, and needs no line.
+    default, and needs no line. A category whose optional feature is off still
+    runs on the provider setup picks for it (Conversation Summary's model is
+    called anyway), so it is named after its feature. Embedding fallbacks are
+    split as setup splits them: the others never run. Each provider counts
+    once per feature and role, even when two share a name.
     """
-    runs: list[_Run] = []
+    runs: dict[tuple[object, ...], _Run] = {}
+
+    def _add(run: _Run) -> None:
+        key = (run.route, run.category, run.label, run.provider.entry_id, run.fallback)
+        runs.setdefault(key, run)
+
     labels: dict[str, list[str]] = defaultdict(list)
     for feature, cat, provider, model in resolved_feature_models(features, providers):
         label = FEATURE_NAMES.get(feature.feature_type) or feature.name
@@ -290,19 +306,28 @@ def _runs(
         name = model if isinstance(model, str) and model.strip() else None
         name = name or _recommended(cat, provider.provider_type)
         if route is not None and isinstance(name, str):
-            runs.append(_Run(route, cat, label, provider, name))
+            _add(_Run(route, cat, label, provider, name, fallback=False))
     for cat, chain in fallback_chains_for(features, providers).items():
-        for provider in chain[1:]:
+        members = split_embedding_chain(chain)[0] if cat == "embedding" else chain
+        featureless = cat not in labels
+        if featureless:
+            feature_type = _CATEGORY_FEATURE.get(cat, cat)
+            labels[cat].append(FEATURE_NAMES.get(feature_type) or feature_type)
+        for index, provider in enumerate(members):
+            if index == 0 and not featureless:
+                continue  # the head is the feature's own provider, listed above
             route = _route(provider)
-            if route not in (_COMPATIBLE_AT_OPENAI, _PROXY):
+            if index > 0 and route not in (_COMPATIBLE_AT_OPENAI, _PROXY):
                 continue
-            stored = _stored_model(provider, cat)
-            name = stored or _recommended(cat, provider.provider_type)
+            if route is None:
+                continue
+            name = _stored_model(provider, cat) or _recommended(
+                cat, provider.provider_type
+            )
             if isinstance(name, str):
-                runs.extend(
-                    _Run(route, cat, label, provider, name) for label in labels[cat]
-                )
-    return runs
+                for label in labels[cat]:
+                    _add(_Run(route, cat, label, provider, name, fallback=index > 0))
+    return list(runs.values())
 
 
 def _stored_model(provider: ModelProviderConfig, category: str) -> object:
@@ -345,7 +370,8 @@ def _uses(runs: Iterable[_Run], route: str) -> list[RetiredUse]:
             continue
         name = run.model.strip()
         if route == _PROXY:
-            if name == _recommended(run.category, run.provider.provider_type):
+            default = _recommended(run.category, run.provider.provider_type)
+            if isinstance(default, str) and name.lower() == default.lower():
                 continue  # the compatible default: saved everywhere, often a stub
             if name.lower().startswith(_PROXY_PREFIX):
                 name = name[len(_PROXY_PREFIX) :]
@@ -353,10 +379,12 @@ def _uses(runs: Iterable[_Run], route: str) -> list[RetiredUse]:
         if retirement is None:
             continue
         label = run.label
-        if route != _OPENAI:
+        if run.fallback:
+            label = f"{label} ↪ {run.provider.name}"
+        elif route != _OPENAI:
             label = f"{label} ({run.provider.name})"
         uses.append(RetiredUse(label, run.model, retirement))
-    return list(dict.fromkeys(uses))
+    return uses
 
 
 def saved_tts_models(entry: ConfigEntry) -> list[tuple[str, str]]:

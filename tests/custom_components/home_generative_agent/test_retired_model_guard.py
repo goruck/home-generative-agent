@@ -123,13 +123,16 @@ def _reader(
 
 
 def _provider(
-    entry_id: str, provider_type: str, base_url: str | None = None
+    entry_id: str,
+    provider_type: str,
+    base_url: str | None = None,
+    capabilities: frozenset[str] = frozenset({"chat", "vlm", "summarization"}),
 ) -> ModelProviderConfig:
     return ModelProviderConfig(
         entry_id=entry_id,
         name=entry_id,
         provider_type=cast("Any", provider_type),
-        capabilities={"chat", "vlm", "summarization"},
+        capabilities=set(capabilities),
         data={"settings": {"base_url": base_url} if base_url else {}},
     )
 
@@ -1140,8 +1143,10 @@ def test_a_fine_tune_of_a_current_model_is_not_retired(model: str) -> None:
     assert retirement_for(model) is None
 
 
+CHAT_ONLY = frozenset({"chat"})
+# Chat only, so the categories a test leaves without a feature do not run on it.
 COMPAT_AT_OPENAI = _provider(
-    "compat-openai", "openai_compatible", "https://api.openai.com/v1"
+    "compat-openai", "openai_compatible", "https://api.openai.com/v1", CHAT_ONLY
 )
 
 
@@ -1183,7 +1188,7 @@ def test_a_compatible_fallback_at_openai_runs_its_default() -> None:
     feature.fallback_provider_ids = ["compat-openai"]
     uses = retired_compatible_uses(_features(feature), providers)
     assert [(u.feature, u.model) for u in uses] == [
-        ("Conversation (compat-openai)", "gpt-4o")
+        ("Conversation ↪ compat-openai", "gpt-4o")
     ]
 
 
@@ -1331,3 +1336,113 @@ def test_a_local_tts_provider_at_openai_is_openai() -> None:
         ),
     )
     assert saved_tts_models(entry) == [("Local at OpenAI", "tts-1-hd")]
+
+
+def _with_settings(
+    provider: ModelProviderConfig, **settings: object
+) -> ModelProviderConfig:
+    return ModelProviderConfig(
+        entry_id=provider.entry_id,
+        name=provider.name,
+        provider_type=provider.provider_type,
+        capabilities=set(provider.capabilities),
+        data={"settings": {**provider.data["settings"], **settings}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("openai/gpt-5", [("Conversation ↪ router", "openai/gpt-5")]),
+        ("gpt-6-luna", []),
+        ("   ", []),  # blank: the compatible default, left out of the hedged list
+        (42, []),
+    ],
+)
+def test_a_proxy_fallback_runs_its_stored_model(
+    stored: object, expected: list[tuple[str, str]]
+) -> None:
+    """Setup's _fallback_model_name: the stored {category}_model, else the default."""
+    router = _with_settings(
+        _provider("router", "openai_compatible", "http://litellm.lan:4000/v1"),
+        chat_model=stored,
+    )
+    feature = _feature("conversation", "ollama1", "qwen3.8")
+    feature.fallback_provider_ids = ["router"]
+    providers = {"ollama1": _provider("ollama1", "ollama"), "router": router}
+    uses = retired_proxy_uses(_features(feature), providers)
+    assert [(u.feature, u.model) for u in uses] == expected
+
+
+def test_two_fallbacks_with_one_name_are_two_lines() -> None:
+    """A second affected provider must change the list, so an Ignore cannot hide it."""
+    one = _provider(
+        "compat-a", "openai_compatible", "https://api.openai.com/v1", CHAT_ONLY
+    )
+    two = _provider(
+        "compat-b", "openai_compatible", "https://api.openai.com/v1", CHAT_ONLY
+    )
+    one = ModelProviderConfig(**{**one.__dict__, "name": "OpenAI Compatible"})
+    two = ModelProviderConfig(**{**two.__dict__, "name": "OpenAI Compatible"})
+    feature = _feature("conversation", "ollama1", "qwen3.8")
+    feature.fallback_provider_ids = ["compat-a"]
+    providers = {"ollama1": _provider("ollama1", "ollama"), "compat-a": one}
+    lines_one = retired_compatible_uses(_features(feature), providers)
+    feature.fallback_provider_ids = ["compat-a", "compat-b"]
+    lines_two = retired_compatible_uses(
+        _features(feature), {**providers, "compat-b": two}
+    )
+    assert len(lines_one) == 1
+    assert len(lines_two) == 2
+    assert issue_id(
+        ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL, GPT4O, ENTRY_ID, lines_one
+    ) != (issue_id(ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL, GPT4O, ENTRY_ID, lines_two))
+
+
+def test_two_features_share_one_fallback_line_each() -> None:
+    """Each feature of a category gets its own line for a shared fallback, once."""
+    feature = _feature("conversation", "ollama1", "qwen3.8")
+    feature.fallback_provider_ids = ["compat-openai"]
+    providers = {
+        "ollama1": _provider("ollama1", "ollama"),
+        "compat-openai": COMPAT_AT_OPENAI,
+    }
+    first = retired_compatible_uses(_features(feature), providers)
+    assert first == retired_compatible_uses(_features(feature), providers)
+    assert [u.feature for u in first] == ["Conversation ↪ compat-openai"]
+
+
+@pytest.mark.parametrize(
+    ("order", "expected"),
+    [
+        (
+            ("compat-openai", "openai1"),
+            [("Conversation Summary (compat-openai)", "gpt-4o")],
+        ),
+        (
+            ("openai1", "compat-openai"),
+            [("Conversation Summary ↪ compat-openai", "gpt-4o")],
+        ),
+    ],
+)
+def test_an_optional_feature_turned_off_still_runs_a_model(
+    order: tuple[str, str], expected: list[tuple[str, str]]
+) -> None:
+    """Summarization runs without its feature subentry, on the provider setup picks."""
+    compat = _provider(
+        "compat-openai", "openai_compatible", "https://api.openai.com/v1"
+    )
+    all_providers = {"openai1": _provider("openai1", "openai"), "compat-openai": compat}
+    providers = {key: all_providers[key] for key in order}
+    features = _features(
+        _feature("conversation", "openai1", "gpt-6-luna"),
+        _feature("camera_image_analysis", "openai1", "gpt-6-luna"),
+    )
+    uses = retired_compatible_uses(features, providers)
+    assert [(u.feature, u.model) for u in uses] == expected
+
+
+def test_the_compatible_default_is_left_out_in_any_case() -> None:
+    router = _provider("router", "openai_compatible", "http://litellm.lan:4000/v1")
+    features = _features(_feature("conversation", "router", "GPT-4o"))
+    assert retired_proxy_uses(features, {"router": router}) == []
