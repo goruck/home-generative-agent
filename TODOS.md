@@ -2397,6 +2397,18 @@ label pair ("Server URL" vs "Base URL").
 **Priority:** P3
 **Depends on:** None
 
+### Retired-model check: a turned-off feature's head reads provider settings, not option keys
+
+**What:** For a category whose optional feature is off (Conversation Summary, Camera Image Analysis), `_runs` in `core/retired_model_guard.py` takes the head's model from the provider's stored `{category}_model` or the recommended model. Setup runs that head on `options.get(CONF_<TYPE>_<CATEGORY>_MODEL, RECOMMENDED_*)` instead (`__init__.py` ~4029-4053). They agree today, because the v6 migration trimmed subentry provider settings and popped the legacy OpenAI, Gemini and Ollama model keys from the options. They can disagree for a legacy key left in `entry.data`, and for the compatible and Sentinel model keys, which the migration never popped. Also deferred from the same review: provider and model names go into the Repairs markdown unescaped. Only an admin can set them, and the issue is cosmetic.
+
+**Why:** gstack review of #1113 item 3, cycle 3 (red team, confidence 4; Claude adversarial #1 and #4, Low). Not reachable from current flows, which write neither key.
+
+**How to apply:** Have the resolver expose the head model for a category, the same expression `resolve_runtime_options` and setup use (the options key from `_model_key_for(category, provider_type)`, else the recommended model), and call it from `_runs` for a featureless head. Keep `_stored_model` for fallbacks, where it matches `_fallback_model_name`. For the markdown, escape `*`, backticks, brackets and newlines in `_line`. Test: an entry whose options hold `openai_compatible_summarization_model: gpt-5` with Conversation Summary off and a compatible provider at OpenAI; the guard lists `gpt-5`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### A Sentinel write already under way when its stop gives up still lands
 
 **What:** The #988 `StopLatch` (`core/stop_latch.py`) is checked before a write or action starts. A left-behind run's save, database commit or service call that was already in flight when the stop stopped waiting still finishes: a suppression, inventory or discovery `Store.async_save` can then overwrite the reloaded entry's file, or recreate an inventory removing Sentinel has just deleted; a baseline transaction already committing commits; an auto-execute call already running actuates, and its audit row and cooldown are then refused; a notification button handler already running when the notifier stops has its closing saves refused (the latch warning then names a write it did not start). Pushes from a left-behind run are deliberately not latched (a refused push loses an alert whose cooldown was saved earlier).

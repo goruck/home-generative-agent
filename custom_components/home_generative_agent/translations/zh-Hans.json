@@ -630,13 +630,25 @@
       "title": "某个功能使用的 OpenAI 模型已停用：其请求正在失败",
       "description": "OpenAI 已停用这些模型，并拒绝对它们的所有请求，因此以下功能无法工作：\n\n{features}\n\n每一行依次列出功能、使用的模型、应改选的模型以及 OpenAI 停用它的日期。\n\n要修复此问题，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
     },
+    "retired_openai_compatible_model": {
+      "title": "某个使用 OpenAI 兼容提供方的功能正在使用 OpenAI 即将停用的模型",
+      "description": "以下功能（或它们的后备提供方）通过类型为 **OpenAI Compatible** 的提供方直接调用 OpenAI 自己的 API，所用模型将在所示日期起停止服务：\n\n{features}\n\n每一行依次列出功能及其提供方（在括号中；若该提供方是功能的后备提供方，则在 ↪ 之后）、当前使用的模型、应改选的模型以及 OpenAI 的停用日期。OpenAI Compatible 类型的提供方始终使用 Chat Completions，而 GPT-6 模型要进行带推理的工具调用需要 OpenAI 的 Responses API，只有 **OpenAI** 类型的提供方才会使用它。因此仅在同一提供方上改选新模型是不够的。\n\n修复方法：打开 **设置 → 设备与服务 → Home Generative Agent**，如果还没有，请用你的 API 密钥添加一个类型为 **OpenAI** 的模型提供方。然后逐个打开所列功能（例如 **Conversation**），用该提供方替换括号中的提供方，并选择箭头后面的模型。对于带 ↪ 的行，请设置该功能的后备提供方，使 ↪ 之后的提供方不在其中，或删除该提供方。已关闭的功能仍会在设置为其选择的提供方上运行其模型，而未选择提供方的功能会回退到任何具备能力的提供方：请重新添加该功能，或为其选择提供方和后备提供方，或删除所列提供方。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
+    },
+    "retired_openai_compatible_model_shut_down": {
+      "title": "某个使用 OpenAI 兼容提供方的功能所用的 OpenAI 模型已停用：其请求正在失败",
+      "description": "OpenAI 已停用这些模型，并会拒绝对它们的所有请求，因此以下功能（或它们的后备提供方）无法工作。它们通过类型为 **OpenAI Compatible** 的提供方直接调用 OpenAI 自己的 API：\n\n{features}\n\n每一行依次列出功能及其提供方（在括号中；若该提供方是功能的后备提供方，则在 ↪ 之后）、当前使用的模型、应改选的模型以及 OpenAI 停用它的日期。OpenAI Compatible 类型的提供方始终使用 Chat Completions，而 GPT-6 模型要进行带推理的工具调用需要 OpenAI 的 Responses API，只有 **OpenAI** 类型的提供方才会使用它。因此仅在同一提供方上改选新模型是不够的。\n\n修复方法：打开 **设置 → 设备与服务 → Home Generative Agent**，如果还没有，请用你的 API 密钥添加一个类型为 **OpenAI** 的模型提供方。然后逐个打开所列功能（例如 **Conversation**），用该提供方替换括号中的提供方，并选择箭头后面的模型。对于带 ↪ 的行，请设置该功能的后备提供方，使 ↪ 之后的提供方不在其中，或删除该提供方。已关闭的功能仍会在设置为其选择的提供方上运行其模型，而未选择提供方的功能会回退到任何具备能力的提供方：请重新添加该功能，或为其选择提供方和后备提供方，或删除所列提供方。条目重新加载且不再有功能使用这些模型后，此问题会自动清除。"
+    },
+    "retired_openai_model_proxy": {
+      "title": "某个功能可能使用了 OpenAI 即将停用的模型",
+      "description": "以下功能运行在 OpenAI 兼容服务器上，所用模型名称属于 OpenAI 将在所示日期停用（或已停用）的模型：\n\n{features}\n\n如果该服务器会把请求转发给 OpenAI（例如 LiteLLM 或 OpenRouter），那么从该日期起，它对这些模型的请求都会失败。Home Generative Agent 无法从这里判断。如果服务器用这个名称提供的是它自己的模型，则不受影响；Azure OpenAI 也有自己的停用日期。\n\n每一行依次列出功能、当前使用的模型、应改选的 OpenAI 模型以及 OpenAI 的停用日期。如果服务器会转发给 OpenAI，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型（使用你的服务器为它起的名称）。OpenAI Compatible 类型的提供方始终使用 Chat Completions，而 GPT-6 模型进行带推理的工具调用需要 OpenAI 的 Responses API，因此 **Conversation** 可能需要使用 **OpenAI** 类型的提供方。如果服务器不会转发给 OpenAI，请选择 **忽略**。当兼容服务器上不再有功能使用这些模型名称时，此问题会自动清除。"
+    },
     "retired_openai_tts_model": {
       "title": "某个文字转语音提供方使用的 OpenAI 语音模型即将被 OpenAI 停用",
-      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有 OpenAI 类型的 TTS 提供方使用这些模型，此问题会立即清除。"
+      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有调用 OpenAI 的 TTS 提供方使用这些模型，此问题会立即清除。"
     },
     "retired_openai_tts_model_shut_down": {
       "title": "某个文字转语音提供方的 OpenAI 语音模型已停用：它无法发声",
-      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有 OpenAI 类型的 TTS 提供方使用这些模型，此问题会立即清除。"
+      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有调用 OpenAI 的 TTS 提供方使用这些模型，此问题会立即清除。"
     }
   }
 }
