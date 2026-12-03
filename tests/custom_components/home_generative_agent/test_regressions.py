@@ -1224,7 +1224,7 @@ async def test_call_model_tool_loop_keys_memories_on_last_user_message(
 
     state: dict[str, object] = {
         "messages": [
-            HumanMessage(content="turn it off"),
+            HumanMessage(content="turn it off", id=None),
             AIMessage(
                 content="",
                 tool_calls=[
@@ -1340,7 +1340,7 @@ async def test_call_model_reuses_memoized_memories_within_a_turn(
         monkeypatch,
         hass,
         [
-            HumanMessage(content="turn it off"),
+            HumanMessage(content="turn it off", id=None),
             AIMessage(content="", tool_calls=[{"name": "T", "args": {}, "id": "c1"}]),
             ToolMessage(content="done", tool_call_id="c1"),
         ],
@@ -1360,7 +1360,7 @@ async def test_call_model_ignores_memo_from_another_user_message(
     state, config, store, _captured = _call_model_harness(
         monkeypatch,
         hass,
-        [HumanMessage(content="what time is it")],
+        [HumanMessage(content="what time is it", id=None)],
         turn_memories={"key": "turn it off", "text": "<memories>\n[k]: v\n</memories>"},
         search_result=[_Mem("new", "fresh")],
     )
