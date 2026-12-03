@@ -42,6 +42,16 @@ providers and TTS providers are read again from the entry on every sync, and
 a change to the entry that moves any reported line syncs at once: a deleted
 OpenAI account or TTS provider must not keep its warning, or turn into a false
 "failing" error on the shutdown day.
+
+OpenAI is reached in more ways than its own provider type (#1113). An
+OpenAI-compatible provider, or a TTS provider of type Local, whose URL is
+OpenAI's own API is OpenAI, and is checked like it. A fine-tune ("ft:gpt-5-nano:
+org::id") shuts down with its base model, as OpenAI's deprecations page says.
+A compatible provider at any other address may be a proxy that forwards to
+OpenAI (LiteLLM, OpenRouter), or a server that serves its own model under an
+OpenAI name, or Azure with its own dates: a retired OpenAI name there (with or
+without an "openai/" prefix) gets a warning of its own that says so, and never
+the error, which would claim requests fail that may not.
 """
 
 from __future__ import annotations
@@ -52,7 +62,9 @@ import inspect
 import logging
 import re
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
+from urllib.parse import urlsplit
 
 from homeassistant.config_entries import (
     SIGNAL_CONFIG_ENTRY_CHANGED,
@@ -77,9 +89,10 @@ from .subentry_resolver import (
     resolve_model_provider_configs,
     resolved_feature_models,
 )
+from .utils import ensure_http_url
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator, Mapping
+    from collections.abc import Callable, Iterable, Iterator
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -97,6 +110,8 @@ ISSUE_RETIRED_OPENAI_MODEL = "retired_openai_model"
 ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN = "retired_openai_model_shut_down"
 ISSUE_RETIRED_OPENAI_TTS_MODEL = "retired_openai_tts_model"
 ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN = "retired_openai_tts_model_shut_down"
+# A compatible server that may forward to OpenAI: a warning, with no error key.
+ISSUE_RETIRED_OPENAI_MODEL_PROXY = "retired_openai_model_proxy"
 
 
 class Retirement(NamedTuple):
@@ -130,8 +145,9 @@ RETIRED_OPENAI_TTS_MODELS: dict[str, Retirement] = {
 }
 
 # Per kind of issue: the models it covers and its (warning, error) keys, in the
-# order _uses_per_kind returns each kind's uses.
-_KINDS: tuple[tuple[Mapping[str, Retirement], str, str], ...] = (
+# order _uses_per_kind returns each kind's uses. A kind with no error key keeps
+# its warning after the shutdown date.
+_KINDS: tuple[tuple[Mapping[str, Retirement], str, str | None], ...] = (
     (
         RETIRED_OPENAI_MODELS,
         ISSUE_RETIRED_OPENAI_MODEL,
@@ -142,6 +158,7 @@ _KINDS: tuple[tuple[Mapping[str, Retirement], str, str], ...] = (
         ISSUE_RETIRED_OPENAI_TTS_MODEL,
         ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
     ),
+    (RETIRED_OPENAI_MODELS, ISSUE_RETIRED_OPENAI_MODEL_PROXY, None),
 )
 
 # Home Assistant 2026.11 links an issue to its config entry and hides it while
@@ -153,6 +170,25 @@ _ISSUE_TAKES_ENTRY = (
 
 # A dated snapshot ("gpt-5-2025-08-07") retires with its alias.
 _SNAPSHOT_SUFFIX = re.compile(r"-\d{4}-\d{2}-\d{2}$")
+
+# A fine-tune names its base model second: "ft:gpt-4o-mini-2024-07-18:org::id".
+_FINE_TUNE_PREFIX = "ft:"
+
+# How a proxy such as OpenRouter or LiteLLM may prefix OpenAI's model names.
+_PROXY_PREFIX = "openai/"
+
+
+def is_openai_api_url(url: object) -> bool:
+    """Return True for a URL on OpenAI's own API (api.openai.com, eu.api...)."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        host = urlsplit(ensure_http_url(url.strip())).hostname
+    except ValueError:
+        return False
+    return host is not None and (
+        host == "api.openai.com" or host.endswith(".api.openai.com")
+    )
 
 
 class RetiredUse(NamedTuple):
@@ -170,19 +206,58 @@ def retirement_for(
     if not isinstance(model, str):
         return None
     name = model.strip().lower()
+    if name.startswith(_FINE_TUNE_PREFIX):
+        name = name.split(":", 2)[1]
     return table.get(name) or table.get(_SNAPSHOT_SUFFIX.sub("", name))
+
+
+def _provider_url(provider: ModelProviderConfig) -> object:
+    settings = provider.data.get("settings")
+    return settings.get("base_url") if isinstance(settings, Mapping) else None
+
+
+def _runs_on_openai(provider: ModelProviderConfig) -> bool | None:
+    """Return True for OpenAI, None for a compatible server that may be OpenAI."""
+    if provider.provider_type == "openai":
+        return True
+    if provider.provider_type != "openai_compatible":
+        return False
+    return True if is_openai_api_url(_provider_url(provider)) else None
 
 
 def retired_model_uses(
     features: Mapping[str, FeatureConfig],
     providers: Mapping[str, ModelProviderConfig],
 ) -> list[RetiredUse]:
-    """Return each feature that runs a retired OpenAI model."""
+    """Return each feature that runs a retired OpenAI model on OpenAI's API."""
+    return _feature_uses(features, providers, proxied=False)
+
+
+def retired_proxy_uses(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> list[RetiredUse]:
+    """Return each feature on another compatible server with a retired OpenAI name."""
+    return _feature_uses(features, providers, proxied=True)
+
+
+def _feature_uses(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+    *,
+    proxied: bool,
+) -> list[RetiredUse]:
     uses: list[RetiredUse] = []
     for feature, _cat, provider, model in resolved_feature_models(features, providers):
-        if provider.provider_type != "openai":
+        on_openai = _runs_on_openai(provider)
+        if on_openai is False or (on_openai is None) != proxied:
             continue
-        retirement = retirement_for(model)
+        name = model
+        if proxied and isinstance(name, str):
+            name = name.strip()
+            if name.lower().startswith(_PROXY_PREFIX):
+                name = name[len(_PROXY_PREFIX) :]
+        retirement = retirement_for(name)
         if retirement is not None:
             label = FEATURE_NAMES.get(feature.feature_type) or feature.name
             uses.append(RetiredUse(label, str(model), retirement))
@@ -190,16 +265,28 @@ def retired_model_uses(
 
 
 def saved_tts_models(entry: ConfigEntry) -> list[tuple[str, str]]:
-    """Return (title, model) for each TTS provider that calls OpenAI itself."""
+    """
+    Return (title, model) for each TTS provider that calls OpenAI itself.
+
+    A Local provider pointed at OpenAI's API is OpenAI too. One elsewhere is
+    not: local servers alias "tts-1" to their own voices (openedai-speech).
+    """
     found: list[tuple[str, str]] = []
     for subentry in entry.subentries.values():
         if subentry.subentry_type != SUBENTRY_TYPE_TTS_PROVIDER:
             continue
         # Same defaults the TTS entity applies (tts.py): no type means OpenAI.
-        if (subentry.data.get("provider_type") or "openai") != "openai":
+        provider_type = subentry.data.get("provider_type") or "openai"
+        settings = subentry.data.get("settings")
+        url = settings.get("base_url") if isinstance(settings, Mapping) else None
+        if provider_type != "openai" and not (
+            provider_type == "local" and is_openai_api_url(url)
+        ):
             continue
         model = load_model_settings(subentry.data).get(CONF_TTS_MODEL_NAME)
         if not isinstance(model, str) or not model:
+            if provider_type != "openai":
+                continue  # the Local default is not an OpenAI model
             model = RECOMMENDED_OPENAI_TTS_MODEL
         found.append((subentry.title or "TTS", model))
     return found
@@ -249,11 +336,14 @@ def _reported(inputs: SavedInputs) -> Counter[tuple[str, RetiredUse]]:
     return reported
 
 
-def _uses_per_kind(inputs: SavedInputs) -> tuple[list[RetiredUse], list[RetiredUse]]:
+def _uses_per_kind(
+    inputs: SavedInputs,
+) -> tuple[list[RetiredUse], list[RetiredUse], list[RetiredUse]]:
     """Each kind's uses, in _KINDS order."""
     return (
         retired_model_uses(inputs.features, inputs.providers),
         retired_tts_uses(inputs.tts_models),
+        retired_proxy_uses(inputs.features, inputs.providers),
     )
 
 
@@ -262,7 +352,9 @@ _DIGEST_LEN = 8
 # The four keys, a date, a digest of the listed lines and the entry id.
 _ISSUE_ID = re.compile(
     "^(?P<key>"
-    + "|".join(re.escape(key) for _table, *keys in _KINDS for key in keys)
+    + "|".join(
+        re.escape(key) for _table, *keys in _KINDS for key in keys if key is not None
+    )
     + rf")_(?P<date>\d{{8}})(?:_[0-9a-f]{{{_DIGEST_LEN}}})?_(?P<entry>.+)$"
 )
 
@@ -318,7 +410,7 @@ def async_sync_retired_model_issue(
 ) -> dt.date | None:
     """Raise or clear each date's issue; return the next shutdown date still ahead."""
     uses_per_kind = _uses_per_kind(SavedInputs(features, providers, list(tts_models)))
-    by_date: dict[tuple[str, str, dt.date], list[RetiredUse]] = defaultdict(list)
+    by_date: dict[tuple[str, str | None, dt.date], list[RetiredUse]] = defaultdict(list)
     for (_table, warning_key, error_key), uses in zip(
         _KINDS, uses_per_kind, strict=True
     ):
@@ -328,8 +420,8 @@ def async_sync_retired_model_issue(
     link: dict[str, Any] = {"config_entry_id": entry_id} if _ISSUE_TAKES_ENTRY else {}
     wanted: set[str] = set()
     for (warning_key, error_key, shutdown), uses in by_date.items():
-        shut_down = shutdown <= today
-        key = error_key if shut_down else warning_key
+        shut_down = error_key is not None and shutdown <= today
+        key = error_key if shut_down and error_key is not None else warning_key
         this_id = issue_id(key, shutdown, entry_id, uses)
         wanted.add(this_id)
         ir.async_create_issue(

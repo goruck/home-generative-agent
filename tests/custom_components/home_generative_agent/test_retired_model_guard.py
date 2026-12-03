@@ -38,6 +38,7 @@ from custom_components.home_generative_agent.core import (
 )
 from custom_components.home_generative_agent.core.retired_model_guard import (
     ISSUE_RETIRED_OPENAI_MODEL,
+    ISSUE_RETIRED_OPENAI_MODEL_PROXY,
     ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
     ISSUE_RETIRED_OPENAI_TTS_MODEL,
     ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
@@ -47,9 +48,11 @@ from custom_components.home_generative_agent.core.retired_model_guard import (
     async_clear_retired_model_issue,
     async_setup_retired_model_issue,
     async_sync_retired_model_issue,
+    is_openai_api_url,
     issue_id,
     parse_issue_id,
     retired_model_uses,
+    retired_proxy_uses,
     retired_tts_uses,
     retirement_for,
     saved_tts_models,
@@ -116,13 +119,15 @@ def _reader(
     return lambda e: SavedInputs(features, PROVIDERS, saved_tts_models(e))
 
 
-def _provider(entry_id: str, provider_type: str) -> ModelProviderConfig:
+def _provider(
+    entry_id: str, provider_type: str, base_url: str | None = None
+) -> ModelProviderConfig:
     return ModelProviderConfig(
         entry_id=entry_id,
         name=entry_id,
         provider_type=cast("Any", provider_type),
         capabilities={"chat", "vlm", "summarization"},
-        data={"settings": {}},
+        data={"settings": {"base_url": base_url} if base_url else {}},
     )
 
 
@@ -974,6 +979,7 @@ async def test_unload_cancels_the_shutdown_timer(
         ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
         ISSUE_RETIRED_OPENAI_TTS_MODEL,
         ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
+        ISSUE_RETIRED_OPENAI_MODEL_PROXY,
     ],
 )
 def test_each_issue_has_a_title_and_description(name: str, key: str) -> None:
@@ -1082,3 +1088,175 @@ async def test_removing_the_entry_drops_the_issue(
     await cast("Any", hga_component).async_remove_entry(hass, entry)
 
     assert _issue(hass, an_id) is None
+
+
+# --- #1113 item 3: OpenAI reached through a compatible provider or a fine-tune
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://api.openai.com/v1", True),
+        ("https://api.openai.com", True),
+        ("api.openai.com/v1", True),
+        (" https://API.OpenAI.com/v1/ ", True),
+        ("https://eu.api.openai.com/v1", True),
+        ("https://api.openai.com:443/v1", True),
+        ("https://openrouter.ai/api/v1", False),
+        ("http://litellm.lan:4000/v1", False),
+        ("https://api.openai.com.evil.example/v1", False),
+        ("https://notapi.openai.com/v1", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_openai_api_urls_are_told_apart(url: object, *, expected: bool) -> None:
+    assert is_openai_api_url(url) is expected
+
+
+@pytest.mark.parametrize(
+    ("model", "replacement"),
+    [
+        ("ft:gpt-5-nano:acme::abc123", "gpt-6-luna"),
+        ("ft:gpt-4o-mini-2024-07-18:acme:kitchen:abc123", "gpt-6-luna"),
+        ("FT:GPT-5:acme::x", "gpt-6.1-sol"),
+    ],
+)
+def test_a_fine_tune_retires_with_its_base_model(model: str, replacement: str) -> None:
+    """OpenAI: fine-tunes follow the same shutdown schedule as their base."""
+    retirement = retirement_for(model)
+    assert retirement is not None
+    assert retirement.replacement == replacement
+
+
+@pytest.mark.parametrize("model", ["ft:gpt-6-luna:acme::x", "ft:", "ft:::"])
+def test_a_fine_tune_of_a_current_model_is_not_retired(model: str) -> None:
+    assert retirement_for(model) is None
+
+
+def test_a_compatible_provider_at_openai_is_openai() -> None:
+    providers = {
+        "compat-openai": _provider(
+            "compat-openai", "openai_compatible", "https://api.openai.com/v1"
+        ),
+        "openai1": _provider("openai1", "openai"),
+    }
+    features = _features(
+        _feature("conversation", "compat-openai", "gpt-5"),
+        _feature("camera_image_analysis", "openai1", "ft:gpt-5-nano:acme::x"),
+    )
+    assert [(u.feature, u.model) for u in retired_model_uses(features, providers)] == [
+        ("Conversation", "gpt-5"),
+        ("Camera Image Analysis", "ft:gpt-5-nano:acme::x"),
+    ]
+    assert retired_proxy_uses(features, providers) == []
+
+
+def test_another_compatible_server_gets_only_the_hedged_list() -> None:
+    providers = {
+        **PROVIDERS,
+        "router": _provider("router", "openai_compatible", "https://openrouter.ai/v1"),
+    }
+    features = _features(
+        _feature("conversation", "router", "openai/gpt-5"),
+        _feature("conversation_summary", "compat1", "gpt-5-nano"),
+        _feature("camera_image_analysis", "ollama1", "gpt-5-mini"),
+    )
+    assert [(u.feature, u.model) for u in retired_proxy_uses(features, providers)] == [
+        ("Conversation", "openai/gpt-5"),
+        ("Conversation Summary", "gpt-5-nano"),
+    ]
+    assert retired_model_uses(features, providers) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("day", [dt.date(2026, 12, 1), GPT5, dt.date(2027, 2, 1)])
+async def test_the_hedged_warning_never_turns_into_the_error(
+    hass: HomeAssistant, day: dt.date
+) -> None:
+    """Nothing says the proxy's requests fail, so no day claims they do."""
+    features = _features(_feature("conversation_summary", "compat1", "gpt-5-nano"))
+    with _at(day):
+        next_date = async_sync_retired_model_issue(hass, ENTRY_ID, features, PROVIDERS)
+
+    assert next_date == (GPT5 if day < GPT5 else None)
+    assert set(_ids(hass)) == {_name(ISSUE_RETIRED_OPENAI_MODEL_PROXY, GPT5, ENTRY_ID)}
+    issue = _issue(hass, _name(ISSUE_RETIRED_OPENAI_MODEL_PROXY, GPT5, ENTRY_ID))
+    assert issue is not None
+    assert issue.severity == ir.IssueSeverity.WARNING
+    assert issue.translation_key == ISSUE_RETIRED_OPENAI_MODEL_PROXY
+    assert _placeholder(issue) == (
+        "- **Conversation Summary**: `gpt-5-nano` → `gpt-6-luna` (2026-12-11)"
+    )
+
+
+@pytest.mark.asyncio
+async def test_hedged_and_certain_lists_are_separate_issues(
+    hass: HomeAssistant,
+) -> None:
+    """Ignoring the hedged notice must not hide a certain one, or the reverse."""
+    features = _features(
+        _feature("conversation", "openai1", "gpt-5"),
+        _feature("conversation_summary", "compat1", "gpt-5-nano"),
+    )
+    with _at(GPT5):
+        async_sync_retired_model_issue(hass, ENTRY_ID, features, PROVIDERS)
+
+    assert set(_ids(hass)) == {
+        _error(GPT5),
+        _name(ISSUE_RETIRED_OPENAI_MODEL_PROXY, GPT5, ENTRY_ID),
+    }
+    with _at(GPT5):
+        async_clear_retired_model_issue(hass, ENTRY_ID)
+    assert _ids(hass) == {}
+
+
+def test_proxy_ids_parse() -> None:
+    use = retired_proxy_uses(
+        _features(_feature("conversation", "compat1", "gpt-5")), PROVIDERS
+    )
+    an_id = issue_id(ISSUE_RETIRED_OPENAI_MODEL_PROXY, GPT5, ENTRY_ID, use)
+    assert parse_issue_id(an_id) == (
+        ISSUE_RETIRED_OPENAI_MODEL_PROXY,
+        "20261211",
+        ENTRY_ID,
+    )
+
+
+def test_a_local_tts_provider_at_openai_is_openai() -> None:
+    """Local elsewhere may alias tts-1 to its own voice; at OpenAI it is OpenAI."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        subentries_data=cast(
+            "Any",
+            [
+                _tts_subentry(
+                    "t1",
+                    "Local at OpenAI",
+                    {
+                        "provider_type": "local",
+                        "settings": {"base_url": "https://api.openai.com/v1"},
+                        "model": {"model_name": "tts-1-hd"},
+                    },
+                ),
+                _tts_subentry(
+                    "t2",
+                    "Local at OpenAI, no model",
+                    {
+                        "provider_type": "local",
+                        "settings": {"base_url": "https://api.openai.com/v1"},
+                    },
+                ),
+                _tts_subentry(
+                    "t3",
+                    "openedai-speech",
+                    {
+                        "provider_type": "local",
+                        "settings": {"base_url": "http://speech.lan:8000/v1"},
+                        "model": {"model_name": "tts-1"},
+                    },
+                ),
+            ],
+        ),
+    )
+    assert saved_tts_models(entry) == [("Local at OpenAI", "tts-1-hd")]
