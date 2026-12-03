@@ -50,6 +50,8 @@ _UNRESOLVED_IDS_SHOWN = 10
 # a new id at every 1% it lost, and whenever another listed sensor changed its
 # reading or dropped off the network, so the pending prompt never held.
 _LOW_BATTERY_UNHASHED_EVIDENCE = frozenset({"sensor_states", "sensor_levels"})
+# Shown in place of a skipped phone's stale level in a low-battery alert.
+_CHARGING_STATE = "charging"
 # States a low-battery rule waits out: the sensor may read again (#1064).
 _LOW_BATTERY_TRANSIENT_STATES = frozenset({"unavailable", "unknown"})
 # How long a listed battery sensor may stay unavailable or unknown before the
@@ -847,9 +849,12 @@ def _eval_low_battery_sensors(
             unreadable.unreadable.setdefault((rule_id, kind), set()).add(sensor_id)
     unreadable.readable[rule_id] = set(readings)
 
-    triggering_ids = [
-        sensor_id for sensor_id, value in readings.items() if value <= threshold
-    ]
+    by_id = dict(zip(resolved_ids, entities, strict=True))
+    low_ids = [sensor_id for sensor_id, value in readings.items() if value <= threshold]
+    charging = {
+        sensor_id for sensor_id in low_ids if _charging_device(by_id[sensor_id])
+    }
+    triggering_ids = [sensor_id for sensor_id in low_ids if sensor_id not in charging]
     if not triggering_ids:
         return []
 
@@ -857,8 +862,12 @@ def _eval_low_battery_sensors(
         "rule_id": rule.get("rule_id"),
         "template_id": rule.get("template_id"),
         "sensor_entity_ids": resolved_ids,
-        "sensor_states": states,
-        "sensor_levels": readings,
+        # A charging phone's stale level stays out of what the explanation
+        # reads, so another sensor's alert does not call the phone low.
+        "sensor_states": {
+            k: _CHARGING_STATE if k in charging else v for k, v in states.items()
+        },
+        "sensor_levels": {k: v for k, v in readings.items() if k not in charging},
         "threshold": threshold,
     }
     return [
@@ -866,6 +875,23 @@ def _eval_low_battery_sensors(
             rule, triggering_ids, evidence, unhashed=_LOW_BATTERY_UNHASHED_EVIDENCE
         )
     ]
+
+
+def _charging_device(entity: SnapshotEntity) -> bool:
+    """
+    Return True for a battery sensor on a device that reports it is charging.
+
+    A phone's app sends a new level only now and then, so the last one can sit
+    well below the charge the phone has gained since it was plugged in: a
+    35% reading 20 minutes into charging alerted at 67%. A phone whose app
+    says it is charging or full is not low (the low-battery rules skip it).
+    """
+    if not entity.get("device_charging"):
+        return False
+    LOGGER.debug(
+        "Skipping %s: its device reports it is charging.", entity.get("entity_id")
+    )
+    return True
 
 
 def _battery_reading(state: Any) -> float | None:

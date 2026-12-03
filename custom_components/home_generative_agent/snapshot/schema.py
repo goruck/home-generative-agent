@@ -41,6 +41,11 @@ class SnapshotEntity(TypedDict):
     # it away from home (a car, a bike). Set only when true. Lock rules read it
     # so a car's door lock is not taken for a door of the house (#1088).
     device_away_from_home: NotRequired[bool]
+    # True when the entity's device is a phone whose mobile app battery state
+    # has said charging or full for under 12 hours. Set only when true. Battery
+    # rules skip it: a phone's last reported level can lag well behind the
+    # charge it gains on the charger.
+    device_charging: NotRequired[bool]
 
 
 class CameraActivity(TypedDict):
@@ -294,6 +299,7 @@ SNAPSHOT_SCHEMA = vol.Schema(
                 vol.Optional("last_changed_is_lower_bound"): bool,
                 vol.Optional("last_reported"): str,
                 vol.Optional("device_away_from_home"): bool,
+                vol.Optional("device_charging"): bool,
             }
         ],
         vol.Required("camera_activity"): [
