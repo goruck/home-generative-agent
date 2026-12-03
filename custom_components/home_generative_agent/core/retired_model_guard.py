@@ -249,7 +249,10 @@ def _route(provider: ModelProviderConfig) -> str | None:
         return _OPENAI
     if provider.provider_type != "openai_compatible":
         return None
-    if is_openai_api_url(_settings_url(provider.data)):
+    url = _settings_url(provider.data)
+    if not isinstance(url, str) or not url.strip():
+        return None  # setup builds no client without a URL, so nothing runs
+    if is_openai_api_url(url):
         return _COMPATIBLE_AT_OPENAI
     return _PROXY
 

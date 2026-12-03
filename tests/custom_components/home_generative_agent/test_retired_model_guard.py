@@ -139,7 +139,7 @@ def _provider(
 
 PROVIDERS = {
     "openai1": _provider("openai1", "openai"),
-    "compat1": _provider("compat1", "openai_compatible"),
+    "compat1": _provider("compat1", "openai_compatible", "http://llama.lan:8080/v1"),
     "ollama1": _provider("ollama1", "ollama"),
 }
 
@@ -1399,17 +1399,61 @@ def test_two_fallbacks_with_one_name_are_two_lines() -> None:
     ) != (issue_id(ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL, GPT4O, ENTRY_ID, lines_two))
 
 
-def test_two_features_share_one_fallback_line_each() -> None:
-    """Each feature of a category gets its own line for a shared fallback, once."""
-    feature = _feature("conversation", "ollama1", "qwen3.8")
-    feature.fallback_provider_ids = ["compat-openai"]
+def test_a_shared_fallback_is_one_line_per_feature_name() -> None:
+    """Two features of one category share a name, and their fallback one line."""
+    first = _feature("conversation", "ollama1", "qwen3.8")
+    second = _feature("conversation", "ollama2", "qwen3.8")
+    first.fallback_provider_ids = ["compat-openai", "compat-openai"]
+    second.fallback_provider_ids = ["compat-openai"]
     providers = {
         "ollama1": _provider("ollama1", "ollama"),
+        "ollama2": _provider("ollama2", "ollama"),
         "compat-openai": COMPAT_AT_OPENAI,
     }
-    first = retired_compatible_uses(_features(feature), providers)
-    assert first == retired_compatible_uses(_features(feature), providers)
-    assert [u.feature for u in first] == ["Conversation ↪ compat-openai"]
+    uses = retired_compatible_uses(_features(first, second), providers)
+    assert [u.feature for u in uses] == ["Conversation ↪ compat-openai"]
+
+
+def test_a_compatible_provider_without_a_url_runs_nothing() -> None:
+    """Setup builds no client without a base URL, so nothing is reported."""
+    bare = _provider("bare", "openai_compatible")
+    features = _features(_feature("conversation", "bare", "gpt-5"))
+    assert retired_proxy_uses(features, {"bare": bare}) == []
+    assert retired_compatible_uses(features, {"bare": bare}) == []
+
+
+def test_embedding_fallbacks_are_split_as_setup_splits_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the embedding chain's kept members run; the others are left out."""
+    monkeypatch.setitem(
+        RETIRED_OPENAI_MODELS,
+        "text-embedding-3-small",
+        RETIRED_OPENAI_MODELS["gpt-4o"],
+    )
+    embedding = frozenset({"embedding"})
+    head = _provider(
+        "compat-head", "openai_compatible", "https://api.openai.com/v1", embedding
+    )
+    ollama = _provider("ollama1", "ollama", capabilities=embedding)
+    behind = _provider(
+        "compat-fb", "openai_compatible", "https://api.openai.com/v1", embedding
+    )
+    on_compat = _feature("embedding", "compat-head", None)
+    on_compat.fallback_provider_ids = ["compat-fb"]
+    uses = retired_compatible_uses(
+        _features(on_compat), {"compat-head": head, "compat-fb": behind}
+    )
+    # A compatible fallback is left out of an embedding chain (#751).
+    assert [u.feature for u in uses] == ["Embeddings (compat-head)"]
+    on_ollama = _feature("embedding", "ollama1", None)
+    on_ollama.fallback_provider_ids = ["compat-fb"]
+    assert (
+        retired_compatible_uses(
+            _features(on_ollama), {"ollama1": ollama, "compat-fb": behind}
+        )
+        == []
+    )
 
 
 @pytest.mark.parametrize(
