@@ -49,6 +49,9 @@ class PhoneBatteryLowAtNightRule:
         for entity in snapshot["entities"]:
             if not _is_phone_battery_sensor(entity):
                 continue
+            # The app's last level lags behind the charge gained on the charger.
+            if entity.get("device_charging"):
+                continue
             try:
                 level = float(entity["state"])
             except (ValueError, TypeError):

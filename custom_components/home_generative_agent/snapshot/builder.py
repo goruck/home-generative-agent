@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
@@ -225,6 +225,70 @@ def _devices_away_from_home(
     return away - home
 
 
+# Mobile app's battery state sensor (iOS "Charging" / "Not Charging" / "Full",
+# Android "charging" / "discharging" / "full" / "not_charging"), matched on the
+# registry unique id ("<webhook id>_battery_state") so a renamed or translated
+# entity still counts. Only the phone app's own sensor is read: a
+# battery_charging binary sensor elsewhere (an EV, a solar camera, a UPS) says
+# nothing about another battery on the same device, such as a car's 12 V one.
+_MOBILE_APP_PLATFORM = "mobile_app"
+_BATTERY_STATE_UNIQUE_ID = "battery_state"
+_CHARGING_STATES = frozenset({"charging", "full"})
+# A phone that has said it is charging for longer than this is checked again:
+# the app may have stopped reporting (force-quit, phone died on a bad cable).
+_CHARGING_SKIP_MAX = timedelta(hours=12)
+
+
+def _is_battery_state_sensor(hass: HomeAssistant, entry: er.RegistryEntry) -> bool:
+    """
+    Return True for a phone's own mobile app battery state sensor.
+
+    Mobile app stores a sensor's unique id as "<webhook id>_<app sensor id>",
+    and an app may register other sensors on the phone (a watch's battery
+    state), so only "<webhook id>_battery_state" counts.
+    """
+    if entry.platform != _MOBILE_APP_PLATFORM or entry.domain != "sensor":
+        return False
+    if entry.config_entry_id is None:
+        return False
+    config_entry = hass.config_entries.async_get_entry(entry.config_entry_id)
+    webhook_id = config_entry.data.get("webhook_id") if config_entry else None
+    return (
+        isinstance(webhook_id, str)
+        and entry.unique_id == f"{webhook_id}_{_BATTERY_STATE_UNIQUE_ID}"
+    )
+
+
+def _devices_charging(
+    states: Iterable[State],
+    entity_device: dict[str, str],
+    battery_state_sensors: set[str],
+    now: datetime,
+) -> set[str]:
+    """
+    Return the ids of phones whose app says they are charging or full.
+
+    A phone's app sends a new level only now and then, so its last level can
+    be well below the charge it is gaining on the charger; the battery rules
+    skip a phone that says it is plugged in. The skip ends once the state has
+    said so for _CHARGING_SKIP_MAX, so a state the app stopped updating does
+    not hide a low battery for good. The clock restarts when Home Assistant
+    restarts.
+    """
+    charging: set[str] = set()
+    for state in states:
+        if state.entity_id not in battery_state_sensors:
+            continue
+        device_id = entity_device.get(state.entity_id)
+        if device_id is None or state.state.casefold() not in _CHARGING_STATES:
+            continue
+        # A state stamped in the future (the clock moved back) is not trusted
+        # to skip: it would stretch the cap by the size of the step.
+        if timedelta(0) <= now - state.last_changed < _CHARGING_SKIP_MAX:
+            charging.add(device_id)
+    return charging
+
+
 @dataclass
 class RegistryLookups:
     """Per-entity registry facts resolved once per snapshot build."""
@@ -236,6 +300,8 @@ class RegistryLookups:
     # device as a security device when one of its entities is a lock,
     # alarm panel, or camera).
     device_domains: dict[str, set[str]] = field(default_factory=dict)
+    # Mobile app battery state sensors (charging / not charging / full).
+    battery_state_sensors: set[str] = field(default_factory=set)
 
 
 def _build_registry_lookups(hass: HomeAssistant) -> RegistryLookups:
@@ -262,6 +328,8 @@ def _build_registry_lookups(hass: HomeAssistant) -> RegistryLookups:
         if entry.device_id is not None:
             lookups.entity_device[entity_id] = entry.device_id
             lookups.device_domains.setdefault(entry.device_id, set()).add(entry.domain)
+        if _is_battery_state_sensor(hass, entry):
+            lookups.battery_state_sensors.add(entity_id)
     return lookups
 
 
@@ -300,6 +368,12 @@ async def async_build_full_state_snapshot(
     for entity in entities:
         if lookups.entity_device.get(entity["entity_id"]) in away_devices:
             entity["device_away_from_home"] = True
+    charging_devices = _devices_charging(
+        states, lookups.entity_device, lookups.battery_state_sensors, now
+    )
+    for entity in entities:
+        if lookups.entity_device.get(entity["entity_id"]) in charging_devices:
+            entity["device_charging"] = True
 
     camera_activity = []
     for state in states:
