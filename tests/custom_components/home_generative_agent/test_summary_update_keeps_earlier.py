@@ -27,6 +27,10 @@ from custom_components.home_generative_agent.const import (
     PAST_SUMMARY_NOTE,
     SUMMARY_COMPACT_ABOVE_CHARS,
 )
+from custom_components.home_generative_agent.core.fallback import (
+    ModelChainTimeoutError,
+    ProviderStalledError,
+)
 
 FIRST_SUMMARY = "The user asked about the lights. All lights are off."
 
@@ -121,6 +125,174 @@ async def test_a_reply_with_no_text_keeps_the_earlier_summary(
     assert "returned no text" in caplog.text
 
 
+# A failed request for notes (#1131): the node runs after the turn was
+# answered, so it never fails the turn. A model failure keeps the trimmed
+# messages for the next turn to try again, within a turn and a message limit;
+# a bug drops them at once, with its traceback.
+
+
+class LocalProtocolError(Exception):
+    """Named like h11's error, which quotes a malformed header value."""
+
+
+def _wrapped(cause: Exception) -> HomeAssistantError:
+    """Return the error _invoke_model raises for a provider's *cause*."""
+    err = HomeAssistantError(f"Model invocation failed: {cause}")
+    err.__cause__ = cause
+    return err
+
+
+def _turns(count: int) -> list[Any]:
+    return [m for n in range(count) for m in _turn(n, "Q?", "A.")]
+
+
+async def _run_failing(
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    failed_turns: int = 0,
+    removed: list[Any] | None = None,
+) -> dict[str, Any]:
+    async def _failing_invoke_model(*_a: Any, **_k: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(agent_graph, "_invoke_model", _failing_invoke_model)
+    state: Any = {
+        "messages": [],
+        "summary": FIRST_SUMMARY,
+        "messages_to_remove": removed
+        or _turn(2, "Is the alarm armed?", "The alarm is disarmed."),
+        "summary_failed_turns": failed_turns,
+    }
+    config: Any = {"configurable": {"summarization_model": object()}}
+    return await agent_graph._summarize_and_remove_messages(state, config)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        HomeAssistantError("Model invocation timed out after 180s."),
+        # What a fallback chain raises when every member failed: no cause.
+        HomeAssistantError("All LLM providers failed. Last error: Connection error."),
+        _wrapped(ValueError("Error code: 429 - rate limit")),
+        ModelChainTimeoutError("Every provider timed out"),
+    ],
+    ids=["timeout", "chain failed", "provider error", "chain timeout"],
+)
+async def test_a_model_failure_keeps_the_messages_for_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: Exception
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        result = await _run_failing(monkeypatch, error, failed_turns=3)
+
+    assert result["summary"] == FIRST_SUMMARY
+    # The messages stay, so the next turn trims them again and asks once more.
+    assert "messages" not in result
+    assert result["summary_failed_turns"] == 4
+    assert "kept to summarize on the next turn" in caplog.text
+    assert str(error).rstrip(".") in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_refused_call_keeps_the_messages_without_using_a_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A chain that refuses at once would spend every turn in a minute."""
+    result = await _run_failing(
+        monkeypatch, ProviderStalledError("Every provider is stalled"), failed_turns=3
+    )
+
+    assert "messages" not in result
+    assert result["summary_failed_turns"] == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failed_turns", "removed", "kept"),
+    [
+        (agent_graph._SUMMARY_RETRY_MAX_TURNS - 1, None, True),
+        (agent_graph._SUMMARY_RETRY_MAX_TURNS, None, False),
+        (0, _turns(agent_graph._SUMMARY_RETRY_MAX_MESSAGES // 2), True),
+        (0, _turns(agent_graph._SUMMARY_RETRY_MAX_MESSAGES // 2 + 1), False),
+    ],
+    ids=["last turn", "turns used up", "messages at limit", "too many messages"],
+)
+async def test_the_messages_are_dropped_past_either_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    failed_turns: int,
+    removed: list[Any] | None,
+    kept: bool,  # noqa: FBT001
+) -> None:
+    """A summarizer that stays down cannot grow the history or the request."""
+    error = HomeAssistantError("Model invocation timed out after 180s.")
+    with caplog.at_level(logging.WARNING):
+        result = await _run_failing(monkeypatch, error, failed_turns, removed)
+
+    assert result["summary"] == FIRST_SUMMARY
+    assert ("messages" not in result) is kept
+    if not kept:
+        assert result["summary_failed_turns"] == 0
+        assert len(result["messages"]) == len(removed or _turn(2, "", ""))
+        assert "dropped without notes" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_an_error_quoting_a_key_is_logged_by_type_only(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = _wrapped(LocalProtocolError("Illegal header value b'Bearer sk-secret'"))
+    with caplog.at_level(logging.WARNING):
+        result = await _run_failing(monkeypatch, error)
+
+    assert result["summary"] == FIRST_SUMMARY
+    assert "Summarizing the conversation failed: HomeAssistantError" in caplog.text
+    assert "sk-secret" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_bug_logs_its_traceback_and_does_not_fail_the_turn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING):
+        result = await _run_failing(monkeypatch, KeyError("summarization_model"))
+
+    assert [m.id for m in result["messages"]] == ["h2", "a2"]
+    (record,) = [r for r in caplog.records if "Summarizing" in r.getMessage()]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+
+
+@pytest.mark.asyncio
+async def test_a_summary_that_succeeds_resets_the_failed_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _answer(*_a: Any, **_k: Any) -> AIMessage:
+        return AIMessage(content="The alarm is disarmed.")
+
+    monkeypatch.setattr(agent_graph, "_invoke_model", _answer)
+    state: Any = {
+        "messages": [],
+        "summary": FIRST_SUMMARY,
+        "messages_to_remove": _turn(2, "Is the alarm armed?", "The alarm is disarmed."),
+        "summary_failed_turns": 4,
+    }
+    config: Any = {"configurable": {"summarization_model": object()}}
+    result = await agent_graph._summarize_and_remove_messages(state, config)
+
+    assert result["summary"] == f"{FIRST_SUMMARY}\nThe alarm is disarmed."
+    assert result["summary_failed_turns"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_nothing_trimmed_resets_the_failed_turns() -> None:
+    state: Any = {"messages": [], "summary": FIRST_SUMMARY, "summary_failed_turns": 4}
+    config: Any = {"configurable": {"summarization_model": object()}}
+    result = await agent_graph._summarize_and_remove_messages(state, config)
+
+    assert result == {"summary": FIRST_SUMMARY, "summary_failed_turns": 0}
+
+
 SHORTER = "The user prefers Fahrenheit. Alarm disarmed. " + "Porch light off. " * 30
 
 
@@ -206,6 +378,34 @@ async def test_a_failed_rewrite_keeps_the_new_notes_and_does_not_fail_the_turn(
     assert len(result["summary"]) <= SUMMARY_COMPACT_ABOVE_CHARS
     assert [m.id for m in result["messages"]] == ["h2", "a2"]
     assert "Shortening the conversation summary failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_bug_in_the_rewrite_does_not_fail_the_turn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    calls = 0
+
+    async def _second_call_breaks(*_a: Any, **_k: Any) -> AIMessage:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            msg = "unexpected reply shape"
+            raise TypeError(msg)
+        return AIMessage(content="The alarm is disarmed.")
+
+    monkeypatch.setattr(agent_graph, "_invoke_model", _second_call_breaks)
+    earlier = "\n".join(f"Note {n}: the hall light is off." for n in range(300))
+    removed = _turn(2, "Is the alarm armed?", "The alarm is disarmed.")
+    state: Any = {"messages": [], "summary": earlier, "messages_to_remove": removed}
+    config: Any = {"configurable": {"summarization_model": object()}}
+
+    with caplog.at_level(logging.WARNING):
+        result = await agent_graph._summarize_and_remove_messages(state, config)
+
+    assert len(result["summary"]) <= SUMMARY_COMPACT_ABOVE_CHARS
+    (record,) = [r for r in caplog.records if "Shortening" in r.getMessage()]
+    assert record.exc_info is not None
 
 
 @pytest.mark.parametrize(
