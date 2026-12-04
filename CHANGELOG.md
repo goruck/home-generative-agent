@@ -7,6 +7,8 @@ their own. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [3.46.0] - 2026-12-04
+
 ### Added
 
 - **OpenAI GPT-6 models work, tools included** ([Discussion #928](https://github.com/goruck/home-generative-agent/discussions/928)). Every request that used a tool failed on a GPT-6 model with "Function tools with reasoning_effort are not supported ... in /v1/chat/completions", because the OpenAI provider only spoke Chat Completions. It now uses OpenAI's Responses API for the models that need it: GPT-6 (`gpt-6-astra`, `gpt-6.1-sol`, `gpt-6.1-terra`, `gpt-6-luna`, now in the model lists), GPT-5.4 and later, and the `-pro` and `codex` models. Every other OpenAI model stays on Chat Completions, and the OpenAI-compatible provider is unchanged. The Conversation model's **Thinking / reasoning** setting gains **Off**, **Extra-high** and **Max** for GPT-6 (Off is `none`, or the lowest level on GPT-6 Astra and GPT-6.1 Sol, which have no `none`). Requests to OpenAI now set `store: false` on both APIs, so OpenAI keeps no copy of them; the history stays in this integration's database. A GPT-6 model's reasoning is not sent back with the next turn, so after a tool result it reasons afresh, as on Chat Completions. A conversation on GPT-6 still falls back to Ollama, Anthropic or Gemini. On these models the fallback chain also recovers as it does on Chat Completions: a rejected reasoning effort is retried at the model's default, and a response that fails mid-stream (rate limit or server error) or runs out of output tokens with nothing to say moves on to the next provider.
