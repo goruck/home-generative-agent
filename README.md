@@ -46,7 +46,7 @@ Most AI conversation integrations are prompt passthroughs: they forward your wor
 
 ![Listing and forgetting a memory](./assets/memory_management.gif)
 
-*Asking the agent what it remembers, then telling it to forget one memory. The memory card beside the chat drops from 3 memories to 2. Recorded against a local model on Ollama; the waits for the model are sped up. New in 3.46.0 — see [Managing Long-term Memories](docs/configuration.md#managing-long-term-memories).*
+*Asking the agent what it remembers, then telling it to forget one memory. The memory card above the chat drops from 3 memories to 2. Recorded against a local model on Ollama; the waits for the model are sped up. New in 3.46.0 — see [Managing Long-term Memories](docs/configuration.md#managing-long-term-memories).*
 
 ![Semantic memory](./assets/semantic1.png)
 
