@@ -391,8 +391,18 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     lock_ids = _find_entity_ids(evidence_paths, "lock")
     alarm_id = _find_entity_id(evidence_paths, "alarm_control_panel")
     entry_ids = _find_entry_entity_ids(evidence_paths)
+    # A door-named motion sensor (binary_sensor.playroomdoor_vmd3_0) is what
+    # the candidate's "door"/"window" prose refers to, so it must not hand
+    # that wording to some other evidence entity through the text fallback or
+    # the any-window selector below (issue #1136 review).
+    motion_named_entry_ids = _find_motion_named_entry_ids(evidence_paths)
     entry_ids_from_text = False
-    if not entry_ids and not lock_ids and alarm_id is None:
+    if (
+        not entry_ids
+        and not lock_ids
+        and alarm_id is None
+        and not motion_named_entry_ids
+    ):
         # Entity IDs follow the user's locale (e.g. Czech "okno" for window),
         # so keyword matching on the ID can miss real entry sensors. The
         # candidate text is usually English — fall back to it (issue #504;
@@ -893,6 +903,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         )
     if (
         not entry_ids
+        and not motion_named_entry_ids
         and has_night
         and presence == "away"
         and _contains_any(text, ("open", "window"))
@@ -1375,7 +1386,11 @@ def _find_entry_entity_ids(evidence_paths: list[str]) -> list[str]:
     ids: list[str] = []
     for path in evidence_paths:
         entity_id = _extract_entity_id_from_evidence_path(path)
-        if entity_id is None:
+        if entity_id is None or _is_motion_sensor_id(entity_id):
+            # A device named after the door it watches (an Axis camera called
+            # "playroomdoor") lends "door" to its motion sensor, which would
+            # otherwise read as a door contact and fire "open" on every motion
+            # event (issue #1136). Same name test as the discovery semantic key.
             continue
         if "." not in entity_id:
             # Object ID without domain — check for entry keywords and accept
@@ -1385,6 +1400,30 @@ def _find_entry_entity_ids(evidence_paths: list[str]) -> list[str]:
             continue
         domain = entity_id.split(".", 1)[0]
         if domain not in {"binary_sensor", "cover"}:
+            continue
+        if any(key in entity_id for key in _ENTRY_ID_TOKENS):
+            ids.append(entity_id)
+    return sorted(set(ids))
+
+
+def _is_motion_sensor_id(entity_id: str) -> bool:
+    """
+    Return True for a motion-named binary_sensor or domainless ID.
+
+    Covers are never motion sensors, and the Motion Blinds integration names
+    real blinds and garage doors cover.motionblinds_* (issue #1136 review).
+    """
+    if "." in entity_id and not entity_id.startswith("binary_sensor."):
+        return False
+    return "motion" in entity_id or "vmd" in entity_id
+
+
+def _find_motion_named_entry_ids(evidence_paths: list[str]) -> list[str]:
+    """Motion-sensor evidence IDs that carry an entry token (issue #1136)."""
+    ids: list[str] = []
+    for path in evidence_paths:
+        entity_id = _extract_entity_id_from_evidence_path(path)
+        if entity_id is None or not _is_motion_sensor_id(entity_id):
             continue
         if any(key in entity_id for key in _ENTRY_ID_TOKENS):
             ids.append(entity_id)
