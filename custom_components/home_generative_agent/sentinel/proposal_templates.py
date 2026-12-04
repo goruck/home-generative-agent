@@ -241,9 +241,10 @@ _ENTRY_ID_TOKENS = ("door", "window", "entry")
 _ENTRY_TEXT_PATTERN = re.compile(r"\b(?:doors?|windows?|entry|entries)\b")
 _WINDOW_TEXT_PATTERN = re.compile(r"\bwindows?\b")
 _DOOR_TEXT_PATTERN = re.compile(r"\bdoors?\b")
-# Entity-ID tokens that disqualify a binary_sensor/cover from the text-driven
-# entry fallback — these are sensor kinds that commonly appear alongside entry
-# candidates but are never door/window contacts themselves. ("co"/"carbon
+# Entity-ID tokens that disqualify a binary_sensor/cover from entry detection,
+# both the keyword match and the text-driven fallback — these are sensor kinds
+# that commonly appear alongside entry candidates but are never door/window
+# contacts themselves. ("co"/"carbon
 # monoxide" tokens are deliberately absent: "co" is a substring of "contact".)
 _NON_ENTRY_ID_TOKENS = (
     "motion",
@@ -1376,6 +1377,12 @@ def _find_entry_entity_ids(evidence_paths: list[str]) -> list[str]:
     for path in evidence_paths:
         entity_id = _extract_entity_id_from_evidence_path(path)
         if entity_id is None:
+            continue
+        # A device named after the door it watches (an Axis camera called
+        # "playroomdoor") lends "door" to every sensor it exposes, so its
+        # motion sensor would read as an entry contact and fire "open" on
+        # every motion event. Same exclusion as the text fallback below.
+        if any(token in entity_id for token in _NON_ENTRY_ID_TOKENS):
             continue
         if "." not in entity_id:
             # Object ID without domain — check for entry keywords and accept

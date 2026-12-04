@@ -3894,3 +3894,41 @@ def test_normalize_candidate_explicit_time_of_day_pattern_honored() -> None:
     assert normalized is not None
     assert normalized.template_id == "time_of_day_anomaly"
     assert normalized.params == {"entity_id": "sensor.attic_temperature"}
+
+
+_PLAYROOM_LOCK_MOTION_CANDIDATE = {
+    "candidate_id": "candidate_playroom_door_unlocked_with_motion",
+    "title": "Playroom Door Unlocked During External Motion",
+    "summary": (
+        "Flags when the playroom door lock is unlocked while motion is "
+        "detected near the playroom door, indicating a potential security "
+        "breach or unauthorized access."
+    ),
+    "evidence_paths": [
+        "entities[entity_ids contains lock.playroom_door_lock].state",
+        "entities[entity_ids contains binary_sensor.playroomdoor_vmd3_0].state",
+        "derived.anyone_home",
+    ],
+    "pattern": "state_correlation",
+    "confidence_hint": 0.8,
+}
+
+
+def test_find_entry_ids_skips_motion_sensor_on_door_named_camera() -> None:
+    """A camera named "...door" must not make its motion sensor an entry."""
+    assert _find_entry_entity_ids(
+        [
+            "entities[entity_id=binary_sensor.playroomdoor_vmd3_0].state",
+            "entities[entity_id=binary_sensor.frontdoor_motion].state",
+            "entities[entity_id=playroomdoor_vmd4_camera1profile1].state",
+            "entities[entity_id=binary_sensor.playroom_door_contact].state",
+        ]
+    ) == ["binary_sensor.playroom_door_contact"]
+
+
+def test_lock_and_motion_candidate_is_not_an_open_entry_rule() -> None:
+    """Field case: a lock+camera-motion candidate became "door open" on motion."""
+    normalized = explain_normalize_candidate(_PLAYROOM_LOCK_MOTION_CANDIDATE).normalized
+    assert normalized is not None
+    assert normalized.template_id == "unlocked_lock_when_home"
+    assert normalized.params == {"lock_entity_id": "lock.playroom_door_lock"}
