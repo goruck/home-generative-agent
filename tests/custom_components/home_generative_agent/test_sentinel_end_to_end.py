@@ -151,6 +151,7 @@ class DummyAudit:
                 "triage_reason_code": kwargs.get("triage_reason_code"),
                 "canary_would_execute": kwargs.get("canary_would_execute"),
                 "action_policy_path": kwargs.get("action_policy_path"),
+                "action_block_reason": kwargs.get("action_block_reason"),
                 "action_outcome": kwargs.get("action_outcome"),
                 "trigger_source": kwargs.get("trigger_source"),
                 "execution_id": kwargs.get("execution_id"),
@@ -1421,6 +1422,8 @@ async def test_a_compound_whose_action_is_refused_still_notifies(
     assert len(notifier.calls) == 1
     assert len(audit.calls) == 1
     assert audit.calls[0]["action_policy_path"] == ACTION_POLICY_PROMPT_USER
+    # Why the gate held the action back is on record with it (#789).
+    assert audit.calls[0]["action_block_reason"] == "data_quality_unavailable"
     assert audit.calls[0]["constituent_reasons"] == {
         "test-compound-1": "not_suppressed"
     }

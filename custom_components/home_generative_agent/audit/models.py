@@ -38,6 +38,9 @@ class AuditRecord:
     rule_version: str | None = field(default=None)
     autonomy_level_at_decision: str | None = field(default=None)
     action_policy_path: str | None = field(default=None)
+    # Why the action gate did not let the finding's action run, when it did
+    # not: without it the record says "prompt_user" and not what to change.
+    action_block_reason: str | None = field(default=None)
 
     # --- triage fields (Issue #262) ---
     triage_decision: str | None = field(default=None)

@@ -438,3 +438,61 @@ def test_stats_returns_snapshot_not_reference() -> None:
     snapshot["triggers_coalesced"] = 999
 
     assert scheduler._stats["triggers_coalesced"] == 0
+
+
+# ---------------------------------------------------------------------------
+# Low-priority triggers (#789): the plug rule's
+# ---------------------------------------------------------------------------
+
+_PLUG = "plug_on_while_away"
+
+
+def test_a_full_queue_drops_a_plug_trigger_before_any_other() -> None:
+    """A newer plug trigger goes before an older ordinary one."""
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=20 - n) for n in range(QUEUE_MAX_SIZE)
+    ]
+    scheduler._queue[-1] = _make_record(_PLUG, age_seconds=1)
+
+    scheduler.enqueue(TriggerRecord(anomaly_type="appliance_power_duration"))
+
+    kept = [record.anomaly_type for record in scheduler._queue]
+    assert _PLUG not in kept
+    assert "type_0" in kept
+    assert kept[-1] == "appliance_power_duration"
+    assert scheduler.stats["triggers_dropped_queued"] == 1
+
+
+def test_a_plug_trigger_never_pushes_out_another_trigger() -> None:
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=20 - n) for n in range(QUEUE_MAX_SIZE)
+    ]
+    before = list(scheduler._queue)
+
+    scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
+
+    assert scheduler._queue == before
+    assert scheduler.stats["triggers_dropped_incoming"] == 1
+
+
+def test_a_plug_trigger_replaces_an_older_plug_trigger_when_full() -> None:
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=20 - n) for n in range(QUEUE_MAX_SIZE - 1)
+    ]
+    old = _make_record(_PLUG, age_seconds=COALESCE_WINDOW_SECONDS + 1)
+    scheduler._queue.append(old)
+
+    new = TriggerRecord(anomaly_type=_PLUG)
+    scheduler.enqueue(new)
+
+    assert old not in scheduler._queue
+    assert scheduler._queue[-1] is new
+
+
+def test_a_plug_trigger_is_queued_as_usual_when_there_is_room() -> None:
+    scheduler = SentinelTriggerScheduler()
+    scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
+    assert [record.anomaly_type for record in scheduler._queue] == [_PLUG]

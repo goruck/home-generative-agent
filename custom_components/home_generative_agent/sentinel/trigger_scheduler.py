@@ -11,7 +11,8 @@ sources and the sentinel evaluation loop.  Key properties:
   scheduler tries to hand one off to the engine.
 * **Drop policy** - when the queue is full the *lowest-priority* item is
   dropped to make room; security-critical triggers are considered
-  higher-priority and are therefore preferred.
+  higher-priority and are therefore preferred, and triggers a timer or the
+  next poll makes up for are dropped first.
 * **Single-flight lock** - an ``asyncio.Lock`` prevents a second concurrent
   ``_run_once()`` call from being issued while a previous one is still
   running.
@@ -56,6 +57,26 @@ _SECURITY_CRITICAL_TYPES: frozenset[str] = frozenset(
 )
 
 
+# Types whose trigger only brings a run forward that would happen anyway: the
+# plug rule's trip is dated from the person entities, its wait has its own
+# timer, and the poll reports it at the latest. They are the first to go
+# when the queue is full, and never push out another trigger (#789).
+_LOW_PRIORITY_TYPES: frozenset[str] = frozenset({"plug_on_while_away"})
+
+PRIORITY_LOW = 0
+PRIORITY_NORMAL = 1
+PRIORITY_SECURITY = 2
+
+
+def _priority(anomaly_type: str) -> int:
+    """Return the queue priority of *anomaly_type*: higher is kept longer."""
+    if anomaly_type in _SECURITY_CRITICAL_TYPES:
+        return PRIORITY_SECURITY
+    if anomaly_type in _LOW_PRIORITY_TYPES:
+        return PRIORITY_LOW
+    return PRIORITY_NORMAL
+
+
 def _is_security_critical(anomaly_type: str) -> bool:
     """Return True when *anomaly_type* is classified as security-critical."""
     return anomaly_type in _SECURITY_CRITICAL_TYPES
@@ -84,10 +105,12 @@ class TriggerRecord:
     anomaly_type: str
     enqueued_at: float = field(default_factory=time.monotonic)
     is_security_critical: bool = field(init=False, default=False)
+    priority: int = field(init=False, default=PRIORITY_NORMAL)
 
     def __post_init__(self) -> None:
         """Populate computed fields after dataclass initialization."""
         self.is_security_critical = _is_security_critical(self.anomaly_type)
+        self.priority = _priority(self.anomaly_type)
 
     # ------------------------------------------------------------------ #
     # Helpers
@@ -187,11 +210,15 @@ class SentinelTriggerScheduler:
         # --- 2. Drop policy when full ---
         if len(self._queue) >= QUEUE_MAX_SIZE:
             drop_idx = self._select_drop_index()
-            if drop_idx is None:
-                # All items are security-critical; the incoming record loses.
-                LOGGER.warning(
-                    "Trigger queue full (all security-critical); dropping incoming "
-                    "trigger type=%s.",
+            if drop_idx is None or self._queue[drop_idx].priority > record.priority:
+                # Everything queued matters more (all security-critical, or
+                # the incoming one is low priority): the incoming record loses.
+                LOGGER.log(
+                    logging.DEBUG
+                    if record.priority == PRIORITY_LOW
+                    else logging.WARNING,
+                    "Trigger queue full of higher-priority triggers; dropping "
+                    "incoming trigger type=%s.",
                     record.anomaly_type,
                 )
                 self._stats["triggers_dropped_incoming"] += 1
@@ -332,25 +359,26 @@ class SentinelTriggerScheduler:
 
         Priority rules (lowest first = evicted first):
 
-        1. Non-security-critical items are lower priority than
-           security-critical ones.
+        1. Low-priority items (see ``_LOW_PRIORITY_TYPES``) go first, then
+           the other non-security-critical ones; security-critical items
+           are never evicted.
         2. Within the same tier, the *oldest* (smallest ``enqueued_at``)
            item is evicted.
 
         Returns ``None`` when *every* item is security-critical (caller
         should then decide whether to drop the incoming record instead).
         """
-        # Prefer to drop the oldest non-security-critical item.
+        # Prefer the lowest tier, and in it the oldest item.
         best_idx: int | None = None
-        best_age: float = -1.0
+        best_key: tuple[int, float] | None = None
         now = time.monotonic()
 
         for idx, item in enumerate(self._queue):
             if item.is_security_critical:
                 continue
-            age = item.age(now)
-            if age > best_age:
-                best_age = age
+            key = (-item.priority, item.age(now))
+            if best_key is None or key > best_key:
+                best_key = key
                 best_idx = idx
 
         return best_idx
