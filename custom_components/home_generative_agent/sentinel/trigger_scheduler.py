@@ -57,10 +57,11 @@ _SECURITY_CRITICAL_TYPES: frozenset[str] = frozenset(
 )
 
 
-# Types whose trigger only brings a run forward that would happen anyway: the
-# plug rule's trip is dated from the person entities, its wait has its own
-# timer, and the poll reports it at the latest. They are the first to go
-# when the queue is full, and never push out another trigger (#789).
+# Types the next poll reports anyway, and whose loss costs at most that
+# delay: the plug rule's trip ends on the person's own state event, not on
+# this trigger, and a full queue nearly always means a run is about to
+# happen. They are the first to go when the queue is full, and never push
+# out another trigger (#789).
 _LOW_PRIORITY_TYPES: frozenset[str] = frozenset({"plug_on_while_away"})
 
 PRIORITY_LOW = 0
@@ -209,6 +210,12 @@ class SentinelTriggerScheduler:
 
         # --- 2. Drop policy when full ---
         if len(self._queue) >= QUEUE_MAX_SIZE:
+            # Records past their TTL will never cause a run: they must not
+            # cost a live trigger its place.
+            live = [item for item in self._queue if not item.is_expired(now)]
+            self._stats["triggers_ttl_expired"] += len(self._queue) - len(live)
+            self._queue = live
+        if len(self._queue) >= QUEUE_MAX_SIZE:
             drop_idx = self._select_drop_index()
             if drop_idx is None or self._queue[drop_idx].priority > record.priority:
                 # Everything queued matters more (all security-critical, or
@@ -224,7 +231,8 @@ class SentinelTriggerScheduler:
                 self._stats["triggers_dropped_incoming"] += 1
                 return
             dropped = self._queue.pop(drop_idx)
-            LOGGER.warning(
+            LOGGER.log(
+                logging.DEBUG if dropped.priority == PRIORITY_LOW else logging.WARNING,
                 "Trigger queue full; dropped lowest-priority item type=%s "
                 "(security_critical=%s) to make room for type=%s.",
                 dropped.anomaly_type,

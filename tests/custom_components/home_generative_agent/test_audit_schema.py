@@ -933,3 +933,28 @@ async def test_full_of_notified_records_logs_once_at_info(
     assert len(full) == 1
     assert full[0].levelno == logging.INFO
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+# The gate's reason for holding an action back (#789)
+
+
+@pytest.mark.asyncio
+async def test_the_gates_block_reason_is_stored_with_the_record() -> None:
+    store = _make_store()
+    await store.async_append_finding(
+        _snapshot(),
+        _notified_finding("held"),
+        None,
+        action_policy_path="prompt_user",
+        action_block_reason="rate_limit_exceeded",
+    )
+    await store.async_append_finding(_snapshot(), _notified_finding("plain"), None)
+
+    assert store._records[0]["action_block_reason"] == "rate_limit_exceeded"
+    assert store._records[1]["action_block_reason"] is None
+
+
+def test_migrate_record_backfills_action_block_reason() -> None:
+    record = _make_v1_record()
+    _migrate_record(record)
+    assert record["action_block_reason"] is None

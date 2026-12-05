@@ -1394,6 +1394,7 @@ async def test_a_compound_whose_action_is_refused_still_notifies(
         evidence={"state": "unlocked"},
         suggested_actions=["lock.lock"],
         is_sensitive=False,
+        actions=(FindingAction("lock.lock", ("lock.front_door",)),),
     )
     compound = CompoundFinding.from_findings([finding])
 

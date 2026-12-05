@@ -1574,7 +1574,6 @@ class SentinelEngine:
             SUPPRESSION_REASON_ACTION_BEFORE_NOTICE,
             data_quality=exec_result.data_quality,
             action_policy_path=exec_result.action_policy_path,
-            action_block_reason=exec_result.block_reason,
             execution_id=exec_result.execution_id,
             action_outcome=action_outcome,
             autonomy_level_at_decision=autonomy,
@@ -3437,7 +3436,7 @@ class SentinelEngine:
             triage_confidence=triage_confidence_value,
             data_quality=exec_result.data_quality,
             action_policy_path=exec_result.action_policy_path,
-            action_block_reason=exec_result.block_reason,
+            action_block_reason=_block_reason(finding, exec_result),
             execution_id=exec_result.execution_id,
             canary_would_execute=canary_would_execute,
             action_outcome=action_outcome,
@@ -3741,7 +3740,7 @@ class SentinelEngine:
             triage_confidence=None,
             data_quality=exec_result.data_quality,
             action_policy_path=exec_result.action_policy_path,
-            action_block_reason=exec_result.block_reason,
+            action_block_reason=_block_reason(best, exec_result),
             execution_id=exec_result.execution_id,
             canary_would_execute=canary_would_execute,
             action_outcome=action_outcome,
@@ -4257,6 +4256,17 @@ def _delivered_reason(reason_code: str, *, sent: bool | None) -> str:
     report nothing.
     """
     return SUPPRESSION_REASON_NOTIFIER_DUPLICATE if sent is False else reason_code
+
+
+def _block_reason(finding: AnomalyFinding, exec_result: Any) -> str | None:
+    """
+    Return why the gate held *finding*'s action back, for the audit record.
+
+    None for a finding with no action to hold back: the gate checks the
+    level and the on/off setting first, so its reason for such a finding
+    would name a setting that has nothing to do with it.
+    """
+    return exec_result.block_reason if executable_actions(finding) else None
 
 
 async def _append_finding_audit(  # noqa: PLR0913

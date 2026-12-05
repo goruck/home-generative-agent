@@ -704,7 +704,7 @@ Sentinel registers `sensor.sentinel_health`, updated after every detection run.
 | `discovery_proposals_approved_24h` | Proposals approved by the operator in the past 24 hours |
 | `discovery_unsupported_ttl_expired` | Unsupported proposals whose TTL expired |
 | `triggers_coalesced` | Cumulative events merged into an existing queued trigger |
-| `triggers_dropped_incoming` | Cumulative triggers dropped on arrival |
+| `triggers_dropped_incoming` | Cumulative triggers dropped on arrival because the queue was full of triggers that matter more. Plug-rule triggers are the first to be dropped; the next poll covers them |
 | `triggers_dropped_queued` | Cumulative lower-priority queued triggers evicted |
 | `triggers_ttl_expired` | Cumulative queued triggers discarded past TTL |
 | `triggers_excluded` | Cumulative event triggers suppressed by user entity exclusions (see [Per-entity rule exclusions](#per-entity-rule-exclusions)) |

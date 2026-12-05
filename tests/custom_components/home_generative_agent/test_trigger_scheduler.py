@@ -390,7 +390,8 @@ def test_stats_dropped_incoming_increments_when_queue_all_critical() -> None:
     # incoming enqueue below cannot coalesce with any of them.
     for i in range(QUEUE_MAX_SIZE):
         scheduler._queue.append(
-            _make_record(_critical_types[i % 4], age_seconds=(i + 1) * 10.0)
+            # Past the coalescing window and within the TTL: live records.
+            _make_record(_critical_types[i % 4], age_seconds=6.0 + i * 2)
         )
     initial_depth = scheduler.queue_depth
 
@@ -407,7 +408,7 @@ def test_stats_dropped_queued_increments_when_item_evicted() -> None:
     # Fill queue with non-critical items aged far apart so coalescing doesn't trigger.
     for i in range(QUEUE_MAX_SIZE):
         scheduler.enqueue(
-            _make_record(f"open_entry_while_away_{i}", age_seconds=i * 10.0)
+            _make_record(f"open_entry_while_away_{i}", age_seconds=i * 2.0)
         )
     # Enqueue a security-critical item → oldest non-critical item evicted.
     scheduler.enqueue(TriggerRecord(anomaly_type="camera_entry_unsecured"))
@@ -496,3 +497,35 @@ def test_a_plug_trigger_is_queued_as_usual_when_there_is_room() -> None:
     scheduler = SentinelTriggerScheduler()
     scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
     assert [record.anomaly_type for record in scheduler._queue] == [_PLUG]
+
+
+def test_expired_records_do_not_cost_a_live_trigger_its_place() -> None:
+    """A full queue of records past their TTL is no reason to drop anything."""
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=TRIGGER_TTL_SECONDS + 5)
+        for n in range(QUEUE_MAX_SIZE)
+    ]
+
+    scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
+
+    assert [record.anomaly_type for record in scheduler._queue] == [_PLUG]
+    assert scheduler.stats["triggers_ttl_expired"] == QUEUE_MAX_SIZE
+    assert scheduler.stats["triggers_dropped_incoming"] == 0
+
+
+def test_a_dropped_plug_trigger_is_not_a_warning(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=20 - n) for n in range(QUEUE_MAX_SIZE - 1)
+    ]
+    scheduler._queue.append(_make_record(_PLUG, age_seconds=10))
+
+    with caplog.at_level("WARNING"):
+        # A queued plug trigger makes room, then an incoming one loses.
+        scheduler.enqueue(TriggerRecord(anomaly_type="appliance_power_duration"))
+        scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
+
+    assert caplog.records == []
