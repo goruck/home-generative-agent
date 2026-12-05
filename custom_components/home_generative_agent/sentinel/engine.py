@@ -1579,7 +1579,9 @@ class SentinelEngine:
         ):
             # Told now, not only at the next snapshot: someone who pops home
             # and leaves again between two runs still ends the trip (#789).
-            self._plug_rule.note_home(new_state.last_changed)
+            # When this was reported, not when the state last changed: a
+            # person can come home with no change of state (#1140).
+            self._plug_rule.note_home(new_state.last_updated)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id
@@ -1616,7 +1618,7 @@ class SentinelEngine:
             and new_state.domain == "person"
             and self._plug_rule.plugs
             # Not a GPS update of someone who stays put: #481 keeps those quiet.
-            and getattr(event.data.get("old_state"), "state", None) != new_state.state
+            and self._person_moved(event.data.get("old_state"), new_state)
             and not self._entity_excluded_for_type(
                 entity_id, PlugOnWhileAwayRule.rule_id
             )
@@ -1646,6 +1648,13 @@ class SentinelEngine:
         return bool(people) and not any(
             person_at_home(person, zones) for person in people
         )
+
+    def _person_moved(self, old: State | None, new: State) -> bool:
+        """Return True when a person's state, or whether they are home, changed."""
+        if old is None or old.state != new.state:
+            return True
+        zones = zone_states(self._hass.states.async_all("zone"))
+        return person_at_home(old, zones) != person_at_home(new, zones)
 
     def _person_home_now(self, person: State) -> bool:
         """Return True when *person* is home, a zone inside home included (#1140)."""

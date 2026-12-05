@@ -103,8 +103,7 @@ def at_home(state: State, zones: Mapping[str, State]) -> bool | None:
     """
     Return True (home), False (away) or None (no usable reading).
 
-    For a ``device_tracker`` or a ``person``: a person carries its source
-    tracker's state, coordinates and ``in_zones``.
+    For a ``device_tracker``; a person is :func:`person_at_home`'s to place.
 
     Evidence in the order it can be trusted: Home Assistant's own ``home``;
     the fix's coordinates against the home zone; the zones the tracker lists
@@ -158,5 +157,30 @@ def person_at_home(state: State, zones: Mapping[str, State]) -> bool:
     through here, so the away rules agree with each other. A person nothing
     places at home is not home: away, or not known, which is the caller's to
     tell apart by the state.
+
+    Not the order :func:`at_home` uses for a car. There a wrong "home" only
+    keeps a lock alert on; here it turns the away alerts off, so Home
+    Assistant's own placement is the answer and the coordinates never overrule
+    it. A person carries ``in_zones``, every zone Home Assistant placed them
+    in: home when it lists the home zone or a zone whose centre is inside it,
+    away otherwise, an empty list included. A coarse fix that only overlaps
+    the home zone is then home or not as Home Assistant decided (its improved
+    presence detection says not). Only a person with no ``in_zones`` at all
+    (an older Home Assistant) is placed by coordinates, and never against an
+    explicit ``not_home``.
     """
-    return at_home(state, zones) is True
+    reading = state.state.strip()
+    if reading in _NO_READING:
+        return False
+    if reading == STATE_HOME:
+        return True
+    in_zones = state.attributes.get(_ATTR_IN_ZONES)
+    if isinstance(in_zones, list):
+        return bool(in_zones) and _listed_zones_at_home(in_zones, zones) is True
+    if reading.casefold() == STATE_NOT_HOME:
+        return False
+    point = _point(state.attributes)
+    if point is None:
+        return False
+    accuracy = max(_number(state.attributes.get(ATTR_GPS_ACCURACY)) or 0.0, 0.0)
+    return _inside(point, zones.get(_HOME_ZONE), accuracy) is True

@@ -16,7 +16,13 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.core import State
 
-from custom_components.home_generative_agent.const import CONF_SENTINEL_AWAY_PLUGS
+from custom_components.home_generative_agent.const import (
+    CONF_SENTINEL_AWAY_PLUGS,
+    CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS,
+)
+from custom_components.home_generative_agent.sentinel.dynamic_rules import (
+    evaluate_dynamic_rules,
+)
 from custom_components.home_generative_agent.sentinel.rules.network_common import (
     nobody_home_for_sure,
 )
@@ -39,6 +45,8 @@ _HOME = (52.0, 4.0)
 # About 30 m north of the home zone's centre, and about 55 km away.
 _GARDEN = (52.00027, 4.0)
 _WORK = (52.5, 4.0)
+# About 1.1 km north of home.
+_NEAR = (52.01, 4.0)
 
 
 def _zone(slug: str, at: tuple[float, float], radius: float) -> State:
@@ -58,8 +66,15 @@ def _person(state: str, **attributes: Any) -> State:
     return State("person.ann", state, {"device_trackers": ["x"], **attributes})
 
 
-def _fix(at: tuple[float, float], **attributes: Any) -> dict[str, Any]:
-    return {"latitude": at[0], "longitude": at[1], "gps_accuracy": 5, **attributes}
+def _fix(
+    at: tuple[float, float], gps_accuracy: int = 5, **attributes: Any
+) -> dict[str, Any]:
+    return {
+        "latitude": at[0],
+        "longitude": at[1],
+        "gps_accuracy": gps_accuracy,
+        **attributes,
+    }
 
 
 _IN_THE_GARDEN = [
@@ -69,6 +84,10 @@ _IN_THE_GARDEN = [
     _person("Garden", **_fix(_GARDEN)),
     # No coordinates, and a list that names only the inner zone.
     _person("Garden", in_zones=["zone.garden"]),
+    # Home Assistant's placement stands against coordinates that disagree.
+    _person("Garden", **_fix(_WORK, in_zones=["zone.garden", "zone.home"])),
+    # A coarse fix Home Assistant itself placed in the home zone.
+    _person("Work", **_fix(_WORK, in_zones=["zone.work", "zone.home"])),
 ]
 _AWAY = [
     _person("not_home"),
@@ -76,6 +95,15 @@ _AWAY = [
     _person("Work", **_fix(_WORK, in_zones=["zone.work"])),
     # A zone name with nothing to place it: as before, not home.
     _person("Garden"),
+    # A coarse fix that overlaps the home zone, which Home Assistant placed
+    # in no zone (improved presence detection): its answer stands.
+    _person("not_home", **_fix(_NEAR, gps_accuracy=1500, in_zones=[])),
+    # Listed zones elsewhere, whatever the coordinates say.
+    _person("Work", **_fix(_GARDEN, in_zones=["zone.work"])),
+    # An older Home Assistant: an explicit not_home is never overruled.
+    _person("not_home", **_fix(_NEAR, gps_accuracy=1500)),
+    # A listed zone that no longer exists settles nothing: not home.
+    _person("Shed", in_zones=["zone.shed"]),
     _person("unknown"),
     _person("unavailable"),
 ]
@@ -193,3 +221,90 @@ def test_a_person_arriving_at_work_does_not_end_the_trip() -> None:
 
     engine._on_state_changed(_person_event(_AWAY[2], _START + timedelta(minutes=1)))
     assert engine._plug_rule.due_at() is not None
+
+
+def test_a_return_with_no_change_of_state_still_ends_the_trip() -> None:
+    """The event's own time counts, not when the state last changed."""
+    engine = _engine(_hass(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine._plug_rule.evaluate(_snapshot(60, left=30))
+    assert engine._plug_rule.due_at() is not None
+
+    # In "Work" since the start; only now does the fix list the home zone.
+    event = _person_event(_IN_THE_GARDEN[4], _START)
+    event.data["old_state"].state = "Work"
+    event.data["new_state"].last_updated = _START + timedelta(minutes=61)
+    engine._on_state_changed(event)
+    assert engine._plug_rule.due_at() is None
+
+
+def test_a_trip_is_never_dated_before_the_last_run_that_saw_someone_home() -> None:
+    """Leaving with no change of state: the old change time is not the start."""
+    rule = _rule(delay_min=10)
+    assert rule.evaluate(_garden_snapshot(60)) == []
+    # Still "Garden", last changed at the start, but no longer home.
+    away = _snapshot(61, people={"person.ann": "Garden"})
+    assert rule.evaluate(away) == []
+    assert rule.due_at() == _START + timedelta(minutes=70)
+
+
+def test_an_excluded_person_leaving_with_no_change_of_state_wakes_the_plug_rule() -> (
+    None
+):
+    engine = _engine(
+        _hass(),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {
+                "open_entry_while_away": ["person.ann"]
+            },
+        },
+    )
+    queue = engine._trigger_scheduler._queue
+    home, away = _IN_THE_GARDEN[4], _AWAY[2]
+
+    # A GPS update of someone who stays put wakes nothing (#481).
+    event = _person_event(away, _START)
+    event.data["old_state"] = away
+    engine._on_state_changed(event)
+    assert queue == []
+
+    event = _person_event(away, _START)
+    event.data["old_state"] = home
+    engine._on_state_changed(event)
+    assert [record.anomaly_type for record in queue] == ["plug_on_while_away"]
+
+
+def _motion_rule_snapshot(person_state: str, people_home: list[str]) -> Any:
+    snapshot = _snapshot(0, people={"person.ann": person_state}, plugs={})
+    for entity_id, state in (
+        ("alarm_control_panel.home", "disarmed"),
+        ("binary_sensor.hall_motion", "on"),
+    ):
+        snapshot["entities"].append(
+            {**snapshot["entities"][0], "entity_id": entity_id, "state": state}
+        )
+        snapshot["entities"][-1]["domain"] = entity_id.split(".", 1)[0]
+    snapshot["derived"]["people_home"] = people_home
+    return snapshot
+
+
+_MOTION_RULE = {
+    "rule_id": "motion_disarmed_home",
+    "template_id": "motion_while_alarm_disarmed_and_home_present",
+    "params": {
+        "alarm_entity_id": "alarm_control_panel.home",
+        "motion_entity_ids": ["binary_sensor.hall_motion"],
+        "home_entity_ids": ["person.ann"],
+    },
+    "severity": "low",
+    "confidence": 0.75,
+    "is_sensitive": False,
+    "suggested_actions": [],
+}
+
+
+def test_an_approved_home_rule_counts_a_person_in_the_garden() -> None:
+    in_garden = _motion_rule_snapshot("Garden", ["person.ann"])
+    assert len(evaluate_dynamic_rules(in_garden, [_MOTION_RULE])) == 1
+    at_work = _motion_rule_snapshot("Work", [])
+    assert evaluate_dynamic_rules(at_work, [_MOTION_RULE]) == []

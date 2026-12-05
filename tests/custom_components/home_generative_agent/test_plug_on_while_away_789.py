@@ -757,6 +757,7 @@ def _state_event(
     new_state.state = state
     new_state.domain = entity_id.split(".", 1)[0]
     new_state.last_changed = changed
+    new_state.last_updated = changed
     new_state.attributes = {}
     old_state = MagicMock()
     old_state.state = old

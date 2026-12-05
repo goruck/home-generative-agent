@@ -171,6 +171,11 @@ class PlugOnWhileAwayRule:
             or any(person["entity_id"] in home for person in people)
         ):
             self._away_since = None
+            if people and (self._home_seen_at is None or now > self._home_seen_at):
+                # Someone can stop being home with no change of state (a
+                # zone that reaches past the home zone), so the trip is
+                # never dated before the last run that saw them home.
+                self._home_seen_at = now
             return False
         if states & _NOT_KNOWN:
             return False
