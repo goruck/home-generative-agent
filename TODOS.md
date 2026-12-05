@@ -1105,6 +1105,18 @@ Also: `_anomaly_type_for_state` attributes every image-entity wake-up to `unknow
 
 ---
 
+### A wall clock set back leaves a stored home time ahead of the plug rule
+
+**What:** `PlugOnWhileAwayRule.note_home` clamps a new home time to `dt_util.utcnow()` (#789, PR #1072), but a `_home_seen_at` already stored stays ahead of the clock if the wall clock is then set back (NTP on a box without a real-time clock). `_known_empty` returns False while the snapshot's `now <= _home_seen_at`, so the rule reports nothing, with nothing logged, until real time passes it; a trip seeded there can also start in the future.
+
+**Why:** Claude adversarial pass, pass 3 of the #1072 review (2026-12-05). Left at the 3-cycle review cap; needs a clock step of minutes or more after someone came home.
+
+**How to apply:** In `_known_empty`, treat `_home_seen_at > now + slack` (a few minutes, wider than the snapshot-before-event race) as a clock step: reset it to `now`, log once at debug. Test with a monkeypatched `utcnow` and a later snapshot clock set back.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ## Sentinel Network Audit
 
 ### Network security plan steps 7–11 (router adapters, redaction, audit tool)
