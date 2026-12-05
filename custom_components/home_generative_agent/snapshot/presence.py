@@ -26,6 +26,7 @@ _ZONE_DOMAIN = "zone"
 _HOME_ZONE = "zone.home"
 _ATTR_IN_ZONES = "in_zones"
 _ATTR_RADIUS = "radius"
+_ATTR_FRIENDLY_NAME = "friendly_name"
 _MAX_LATITUDE = 90.0
 _MAX_LONGITUDE = 180.0
 
@@ -147,6 +148,24 @@ def zone_states(states: Iterable[State]) -> dict[str, State]:
     return {s.entity_id: s for s in states if s.domain == _ZONE_DOMAIN}
 
 
+def _zone_inside_home(zone: State | None, home_zone: State | None) -> bool:
+    """
+    Return True for a zone centred inside the home zone and no larger than it.
+
+    A "Garden" or "Garage" zone, which may reach a little past the home
+    radius. Not a "Near Home" or "Neighbourhood" zone centred on the house:
+    that one is larger than home, and a person in it has left.
+    """
+    if zone is None or home_zone is None:
+        return False
+    centre = _point(zone.attributes)
+    radius = _number(zone.attributes.get(_ATTR_RADIUS))
+    home_radius = _number(home_zone.attributes.get(_ATTR_RADIUS))
+    if centre is None or radius is None or home_radius is None:
+        return False
+    return radius <= home_radius and _inside(centre, home_zone) is True
+
+
 def person_at_home(state: State, zones: Mapping[str, State]) -> bool:
     """
     Return True when a person is at home, in the home zone or a zone inside it.
@@ -160,27 +179,38 @@ def person_at_home(state: State, zones: Mapping[str, State]) -> bool:
 
     Not the order :func:`at_home` uses for a car. There a wrong "home" only
     keeps a lock alert on; here it turns the away alerts off, so Home
-    Assistant's own placement is the answer and the coordinates never overrule
-    it. A person carries ``in_zones``, every zone Home Assistant placed them
-    in: home when it lists the home zone or a zone whose centre is inside it,
-    away otherwise, an empty list included. A coarse fix that only overlaps
-    the home zone is then home or not as Home Assistant decided (its improved
-    presence detection says not). Only a person with no ``in_zones`` at all
-    (an older Home Assistant) is placed by coordinates, and never against an
-    explicit ``not_home``.
+    Assistant's own placement is the answer and a coarse fix never overrules
+    it (its improved presence detection exists to say such a fix is not
+    home):
+
+    - ``home`` is home and ``not_home`` is away, whatever else is reported.
+    - A person lists every zone Home Assistant placed them in (``in_zones``):
+      home when that names the home zone or a zone inside it, away otherwise.
+    - With no zones listed (a legacy tracker, a tracker that reports only a
+      location name, an older Home Assistant), a state that names a zone is
+      judged by that zone; any other state by the fix itself, its accuracy
+      not counted, against the home zone.
     """
     reading = state.state.strip()
     if reading in _NO_READING:
         return False
-    if reading == STATE_HOME:
-        return True
+    folded = reading.casefold()
+    if folded in (STATE_HOME, STATE_NOT_HOME):
+        return folded == STATE_HOME
+    home_zone = zones.get(_HOME_ZONE)
     in_zones = state.attributes.get(_ATTR_IN_ZONES)
-    if isinstance(in_zones, list):
-        return bool(in_zones) and _listed_zones_at_home(in_zones, zones) is True
-    if reading.casefold() == STATE_NOT_HOME:
-        return False
+    if isinstance(in_zones, list) and in_zones:
+        return _HOME_ZONE in in_zones or any(
+            _zone_inside_home(zones.get(zone_id), home_zone)
+            for zone_id in in_zones
+            if isinstance(zone_id, str)
+        )
+    named = [
+        zone
+        for zone in zones.values()
+        if str(zone.attributes.get(_ATTR_FRIENDLY_NAME, "")).casefold() == folded
+    ]
+    if named:
+        return any(_zone_inside_home(zone, home_zone) for zone in named)
     point = _point(state.attributes)
-    if point is None:
-        return False
-    accuracy = max(_number(state.attributes.get(ATTR_GPS_ACCURACY)) or 0.0, 0.0)
-    return _inside(point, zones.get(_HOME_ZONE), accuracy) is True
+    return point is not None and _inside(point, home_zone) is True

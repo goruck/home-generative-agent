@@ -51,7 +51,14 @@ _NEAR = (52.01, 4.0)
 
 def _zone(slug: str, at: tuple[float, float], radius: float) -> State:
     return State(
-        f"zone.{slug}", "0", {"latitude": at[0], "longitude": at[1], "radius": radius}
+        f"zone.{slug}",
+        "0",
+        {
+            "latitude": at[0],
+            "longitude": at[1],
+            "radius": radius,
+            "friendly_name": slug.replace("_", " ").title(),
+        },
     )
 
 
@@ -59,6 +66,8 @@ _ZONES = [
     _zone("home", _HOME, 100),
     _zone("garden", _GARDEN, 10),
     _zone("work", _WORK, 200),
+    # Centred on the house and far larger than the home zone.
+    _zone("near_home", _HOME, 2000),
 ]
 
 
@@ -88,13 +97,25 @@ _IN_THE_GARDEN = [
     _person("Garden", **_fix(_WORK, in_zones=["zone.garden", "zone.home"])),
     # A coarse fix Home Assistant itself placed in the home zone.
     _person("Work", **_fix(_WORK, in_zones=["zone.work", "zone.home"])),
+    # A legacy tracker lists no zones: the zone the state names decides.
+    _person("Garden", **_fix(_GARDEN, in_zones=[])),
+    _person("Garden", in_zones=[]),
+    _person("Garden"),
+    # A location name that is no zone: the fix itself, inside the home zone.
+    _person("Driveway", **_fix(_GARDEN, in_zones=[])),
 ]
 _AWAY = [
     _person("not_home"),
     _person("not_home", **_fix((52.2, 4.0), in_zones=[])),
     _person("Work", **_fix(_WORK, in_zones=["zone.work"])),
-    # A zone name with nothing to place it: as before, not home.
-    _person("Garden"),
+    # A larger zone centred on the house: they have left.
+    _person("Near Home", **_fix(_NEAR, in_zones=["zone.near_home"])),
+    _person("Near Home", **_fix(_NEAR, in_zones=[])),
+    # A location name that is no zone, and a coarse fix that only overlaps.
+    _person("Driveway", **_fix(_NEAR, gps_accuracy=1500, in_zones=[])),
+    _person("Driveway", in_zones=[]),
+    # not_home is away even when the fix is inside the home zone.
+    _person("not_home", **_fix(_GARDEN, in_zones=[])),
     # A coarse fix that overlaps the home zone, which Home Assistant placed
     # in no zone (improved presence detection): its answer stands.
     _person("not_home", **_fix(_NEAR, gps_accuracy=1500, in_zones=[])),
@@ -244,7 +265,8 @@ def test_a_trip_is_never_dated_before_the_last_run_that_saw_someone_home() -> No
     # Still "Garden", last changed at the start, but no longer home.
     away = _snapshot(61, people={"person.ann": "Garden"})
     assert rule.evaluate(away) == []
-    assert rule.due_at() == _START + timedelta(minutes=70)
+    # Counted from this run: they left some time before it, nobody knows when.
+    assert rule.due_at() == _START + timedelta(minutes=71)
 
 
 def test_an_excluded_person_leaving_with_no_change_of_state_wakes_the_plug_rule() -> (

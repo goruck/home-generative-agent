@@ -185,8 +185,12 @@ class PlugOnWhileAwayRule:
             return False
         if self._away_since is None:
             start = min(now, _last_departure(people) or now)
-            # Never before the last time someone was home.
-            self._away_since = start if home_seen is None else max(start, home_seen)
+            if home_seen is not None and start <= home_seen:
+                # Nobody's state changed since someone was last seen home, so
+                # they left with no change of state, some time before now:
+                # counted from now, the time away stays a lower bound.
+                start = now
+            self._away_since = start
         return True
 
     def _warn_untracked(self, people: list[SnapshotEntity]) -> None:
