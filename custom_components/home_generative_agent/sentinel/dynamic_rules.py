@@ -385,7 +385,7 @@ def _eval_alarm_disarmed_open_entry(
 
 
 def _eval_motion_while_alarm_disarmed_and_home_present(
-    _snapshot: FullStateSnapshot,
+    snapshot: FullStateSnapshot,
     rule: dict[str, Any],
     entity_map: Mapping[str, SnapshotEntity],
 ) -> list[AnomalyFinding]:
@@ -414,7 +414,13 @@ def _eval_motion_while_alarm_disarmed_and_home_present(
     if any(motion.get("state") != "on" for motion in motion_entities):
         return []
 
-    if any(home_entity.get("state") != "home" for home_entity in home_entities):
+    # A person in a zone inside the home zone is home (#1140).
+    people_home = set(snapshot["derived"].get("people_home") or ())
+    if any(
+        home_entity.get("state") != "home"
+        and home_entity.get("entity_id") not in people_home
+        for home_entity in home_entities
+    ):
         return []
 
     evidence = {

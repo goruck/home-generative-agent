@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 
 from homeassistant.util import dt as dt_util
 
+from .presence import person_at_home, zone_states
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from datetime import datetime
@@ -42,13 +44,15 @@ def derive_context(
     if sun_state is not None:
         is_night = sun_state.state == "below_horizon"
 
+    # A person in a zone inside the home zone is home (#1140).
+    zones = zone_states(all_states)
     people_home: list[str] = []
     people_away: list[str] = []
     for state in all_states:
         if state.domain != "person":
             continue
         name = state.entity_id
-        if state.state == "home":
+        if person_at_home(state, zones):
             people_home.append(name)
         else:
             people_away.append(name)

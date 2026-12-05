@@ -757,6 +757,7 @@ def _state_event(
     new_state.state = state
     new_state.domain = entity_id.split(".", 1)[0]
     new_state.last_changed = changed
+    new_state.last_updated = changed
     new_state.attributes = {}
     old_state = MagicMock()
     old_state.state = old
@@ -971,11 +972,16 @@ def test_a_snapshot_taken_before_someone_came_home_reports_nothing() -> None:
 
 
 def test_a_departure_before_the_last_return_does_not_start_the_trip() -> None:
-    """A person's last change older than a seen return: the return counts."""
+    """
+    A person's last change older than a seen return does not date the trip.
+
+    They left after that return with no change of state (#1140), nobody knows
+    when, so the trip counts from the run that first sees the home empty.
+    """
     rule = _rule(delay_min=10)
     rule.note_home(_START + timedelta(minutes=5))
     assert rule.evaluate(_snapshot(6, left=0)) == []
-    assert rule.due_at() == _START + timedelta(minutes=15)
+    assert rule.due_at() == _START + timedelta(minutes=16)
 
 
 def test_coming_home_during_a_pause_ends_the_trip() -> None:

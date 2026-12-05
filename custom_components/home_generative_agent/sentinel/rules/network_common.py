@@ -182,12 +182,14 @@ def nobody_home_for_sure(snapshot: FullStateSnapshot) -> bool:
     default onboarding user) can never be located and is ignored; and at
     least one person must be positively away.
     """
+    # Includes a person in a zone inside the home zone (#1140).
+    people_home = set(snapshot["derived"].get("people_home") or ())
     away = 0
     for entity in snapshot["entities"]:
         if entity["domain"] != "person":
             continue
         state = entity["state"]
-        if state == "home":
+        if state == "home" or entity["entity_id"] in people_home:
             return False
         if state in _INDETERMINATE_STATES:
             if (entity.get("attributes") or {}).get("device_trackers"):
