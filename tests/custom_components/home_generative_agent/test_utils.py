@@ -891,21 +891,29 @@ async def test_reasoning_field_follows_reported_thinking_capability(
             }
         ),
     )
-    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
+    a = "http://a:11434"
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
 
-    await utils_mod.async_load_ollama_thinking(hass, ["http://a:11434"])
+    await utils_mod.async_load_ollama_thinking(hass, [a])
 
-    assert reasoning_field(model="qwen4:latest", enabled=False) == {"reasoning": False}
-    # An untagged name is the :latest tag.
-    assert reasoning_field(model="qwen4", enabled=True) == {"reasoning": True}
-    assert reasoning_field(model="gemma3:4b", enabled=False) == {}
+    def rf(model: str, *, enabled: Any) -> dict[str, Any]:
+        return dict(reasoning_field(model=model, enabled=enabled, base_url=a))
+
+    assert rf("qwen4:latest", enabled=False) == {"reasoning": False}
+    # An untagged name is the :latest tag; a URL spelled without the scheme
+    # is the same server.
+    assert rf("qwen4", enabled=True) == {"reasoning": True}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url="a:11434") == {
+        "reasoning": False
+    }
+    assert rf("gemma3:4b", enabled=False) == {}
     # The report also overrides a name the heuristic would have matched.
-    assert reasoning_field(model="qwen3-coder:30b", enabled=True) == {}
+    assert rf("qwen3-coder:30b", enabled=True) == {}
     # gpt-oss keeps its effort value.
-    assert reasoning_field(model="gpt-oss:20b", enabled=True) == {"reasoning": "low"}
+    assert rf("gpt-oss:20b", enabled=True) == {"reasoning": "low"}
     # Not listed anywhere: the name heuristic decides, as before.
-    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
-    assert reasoning_field(model="llama3:8b", enabled=False) == {}
+    assert rf("qwen3:8b", enabled=False) == {"reasoning": False}
+    assert rf("llama3:8b", enabled=False) == {}
 
 
 @pytest.mark.asyncio
@@ -915,42 +923,82 @@ async def test_load_ollama_thinking_falls_back_to_name_heuristic(
     """
     No usable report leaves the name heuristic in charge.
 
-    An unreachable server, a build that lists no capabilities, and two servers
-    that disagree about one name all teach nothing; a new load forgets what
-    an earlier one learned.
+    An unreachable server and a build that lists no capabilities teach
+    nothing; a new load forgets what an earlier one learned.
     """
+    a, b, down = "http://a:11434", "http://b:11434", "http://down:11434"
     by_url: dict[str, Any] = {
-        "http://a:11434": {
-            "models": [
-                _tag("qwen4:latest", "completion", "thinking"),
-                _tag("qwen3:8b", "completion"),
-            ]
-        },
-        "http://b:11434": {
-            "models": [
-                _tag("qwen3:8b", "completion", "thinking"),
-                {"name": "mistral:latest"},
-            ]
-        },
-        "http://down:11434": None,
+        a: {"models": [_tag("qwen4:latest", "completion", "thinking")]},
+        b: {"models": [{"name": "qwen4:latest"}, {"name": "mistral:latest"}]},
+        down: None,
     }
     monkeypatch.setattr(
         utils_mod, "get_async_client", lambda _hass: _tags_client(by_url)
     )
 
-    await utils_mod.async_load_ollama_thinking(
-        hass, ["http://a:11434", "http://b:11434", "http://down:11434"]
-    )
+    await utils_mod.async_load_ollama_thinking(hass, [a, b, down])
 
-    assert reasoning_field(model="qwen4:latest", enabled=False) == {"reasoning": False}
-    # Disputed: the heuristic says qwen3 thinks.
-    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
-    # No capabilities listed: the heuristic says mistral does not.
-    assert reasoning_field(model="mistral:latest", enabled=False) == {}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
+    # No capabilities listed, or server unreachable: the name decides.
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=b) == {}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=down) == {}
+    assert reasoning_field(model="qwen3:8b", enabled=False, base_url=down) == {
+        "reasoning": False
+    }
+    assert reasoning_field(model="mistral:latest", enabled=False, base_url=b) == {}
 
     await utils_mod.async_load_ollama_thinking(hass, [])
 
-    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
+
+
+@pytest.mark.asyncio
+async def test_reported_thinking_applies_only_to_the_reporting_server(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    One server's report never decides a same-named model on another (#1141 review).
+
+    Server A reports a custom tag as thinking; server B, an older build, lists
+    the same name with no capabilities (another model may sit behind it).
+    B's copy must go by its name, which sends nothing for an unknown name:
+    think true is a 400 there and some builds reject false (#473). Two
+    servers that report differently each keep their own answer.
+    """
+    a, b = "http://a:11434", "http://b:11434"
+    by_url: dict[str, Any] = {
+        a: {
+            "models": [
+                _tag("assistant:latest", "completion", "thinking"),
+                _tag("qwen3-coder:30b", "completion", "thinking"),
+            ]
+        },
+        b: {
+            "models": [
+                {"name": "assistant:latest"},
+                _tag("qwen3-coder:30b", "completion"),
+            ]
+        },
+    }
+    monkeypatch.setattr(
+        utils_mod, "get_async_client", lambda _hass: _tags_client(by_url)
+    )
+
+    await utils_mod.async_load_ollama_thinking(hass, [a, b])
+
+    assert reasoning_field(model="assistant:latest", enabled=True, base_url=a) == {
+        "reasoning": True
+    }
+    assert reasoning_field(model="assistant:latest", enabled=True, base_url=b) == {}
+    assert reasoning_field(model="assistant:latest", enabled=False, base_url=b) == {}
+    assert reasoning_field(model="qwen3-coder:30b", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
+    assert reasoning_field(model="qwen3-coder:30b", enabled=True, base_url=b) == {}
+    # No server named: the name decides, as before the capability read.
+    assert reasoning_field(model="assistant:latest", enabled=True) == {}
 
 
 @pytest.mark.asyncio
@@ -966,10 +1014,13 @@ async def test_load_ollama_thinking_never_fails_setup(
 
     monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: _Broken())
 
-    await utils_mod.async_load_ollama_thinking(hass, ["http://a:11434"])
+    a = "http://a:11434"
+    await utils_mod.async_load_ollama_thinking(hass, [a])
 
-    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
-    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
+    assert reasoning_field(model="qwen3:8b", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
 
 
 # ---------------------------------------------------------------------------

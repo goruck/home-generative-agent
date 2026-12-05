@@ -2952,3 +2952,53 @@ async def test_a_check_with_nothing_configured_logs_at_debug(
     assert await check(hass, "") is False
 
     assert [r.levelname for r in caplog.records] == ["DEBUG"]
+
+
+@pytest.mark.asyncio
+async def test_setup_reads_ollama_thinking_before_configuring_models(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Capabilities are read from the healthy servers before any model is bound (#1141).
+
+    reasoning_field reads what the load learned, so a call made before it
+    would go by the model name again and leave reasoning Off ignored.
+    """
+    fallback_url = "http://ollama-fallback:11434"
+    events: list[tuple[str, Any]] = []
+
+    async def _only_primary_up(_hass: Any, url: str, **_kwargs: Any) -> bool:
+        return url == "http://ollama"
+
+    async def _load(_hass: Any, urls: Any, **_kwargs: Any) -> None:
+        events.append(("load", list(urls)))
+
+    real_reasoning_field = hga_component.reasoning_field
+
+    def _reasoning_field(**kwargs: Any) -> Any:
+        events.append(("reasoning_field", kwargs.get("base_url")))
+        return real_reasoning_field(**kwargs)
+
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _fallback_setup_data()
+    data.options[CONF_CHAT_MODEL_PROVIDER] = "ollama"
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    monkeypatch.setattr(
+        hga_component,
+        "configured_ollama_urls",
+        lambda *_args, **_kwargs: ["http://ollama", fallback_url],
+    )
+    monkeypatch.setattr(hga_component, "ollama_healthy", _only_primary_up)
+    monkeypatch.setattr(hga_component, "async_load_ollama_thinking", _load)
+    monkeypatch.setattr(hga_component, "reasoning_field", _reasoning_field)
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+
+    assert events[0] == ("load", ["http://ollama"])
+    assert [kind for kind, _ in events].count("load") == 1
+    calls = [url for kind, url in events if kind == "reasoning_field"]
+    assert calls
+    assert "http://ollama" in calls
+    # Every call names its server, or the report is never consulted.
+    assert all(calls)
