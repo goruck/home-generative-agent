@@ -28,6 +28,8 @@ def _no_chat_grace_between_tests() -> None:
     utils_mod._sentinel_isolated = False
     utils_mod._uncontended = False
     utils_mod._sentinel_last_call_end = 0.0
+    # What a setup learned about Ollama models' thinking (#1141).
+    utils_mod._OLLAMA_THINKING.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -394,6 +394,7 @@ from .core.utils import (
     CANCEL_ATTEMPTS,
     CANCEL_WAIT_S,
     anthropic_healthy,
+    async_load_ollama_thinking,
     builds_differ,
     cancel_and_wait,
     configured_ollama_urls,
@@ -2800,6 +2801,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             )
         )
         ollama_health = dict(zip(ollama_urls, ollama_results, strict=False))
+    # Before any model is configured: reasoning_field reads what this learns.
+    await async_load_ollama_thinking(
+        hass, [url for url, healthy in ollama_health.items() if healthy]
+    )
 
     # One client per credential (#970). The type's client is built from the
     # flat option key, which holds whichever provider of that type the

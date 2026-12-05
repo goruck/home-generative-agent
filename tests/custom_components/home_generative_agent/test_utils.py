@@ -835,6 +835,143 @@ def test_reasoning_field_qwen3_disabled_returns_false_registry_url() -> None:
     assert result == {"reasoning": False}
 
 
+class _TagsResp:
+    def __init__(self, payload: Any, status: int = 200) -> None:
+        self.status_code = status
+        self._payload = payload
+
+    def json(self) -> Any:
+        return self._payload
+
+
+def _tags_client(by_url: dict[str, Any]) -> Any:
+    """Return a fake HTTP client answering /api/tags per server (None: down)."""
+
+    class _Client:
+        async def get(self, url: str, **_: Any) -> _TagsResp:
+            for base, payload in by_url.items():
+                if url.startswith(base):
+                    if payload is not None:
+                        return _TagsResp(payload)
+                    break
+            msg = f"unreachable: {url}"
+            raise httpx.ConnectError(msg)
+
+    return _Client()
+
+
+def _tag(name: str, *caps: str) -> dict[str, Any]:
+    return {"name": name, "capabilities": list(caps)}
+
+
+@pytest.mark.asyncio
+async def test_reasoning_field_follows_reported_thinking_capability(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A model whose server reports thinking gets reasoning off by any name (#1141).
+
+    qwen4 is not a name the heuristic knows, so reasoning Off used to send
+    nothing and the model thought by default. gemma3 reports no thinking and
+    must still get no think field, which some builds reject (#473).
+    """
+    monkeypatch.setattr(
+        utils_mod,
+        "get_async_client",
+        lambda _hass: _tags_client(
+            {
+                "http://a:11434": {
+                    "models": [
+                        _tag("qwen4:latest", "completion", "tools", "thinking"),
+                        _tag("gemma3:4b", "completion", "vision"),
+                        _tag("qwen3-coder:30b", "completion", "tools"),
+                        _tag("gpt-oss:20b", "completion", "thinking"),
+                    ]
+                }
+            }
+        ),
+    )
+    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
+
+    await utils_mod.async_load_ollama_thinking(hass, ["http://a:11434"])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False) == {"reasoning": False}
+    # An untagged name is the :latest tag.
+    assert reasoning_field(model="qwen4", enabled=True) == {"reasoning": True}
+    assert reasoning_field(model="gemma3:4b", enabled=False) == {}
+    # The report also overrides a name the heuristic would have matched.
+    assert reasoning_field(model="qwen3-coder:30b", enabled=True) == {}
+    # gpt-oss keeps its effort value.
+    assert reasoning_field(model="gpt-oss:20b", enabled=True) == {"reasoning": "low"}
+    # Not listed anywhere: the name heuristic decides, as before.
+    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
+    assert reasoning_field(model="llama3:8b", enabled=False) == {}
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_falls_back_to_name_heuristic(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    No usable report leaves the name heuristic in charge.
+
+    An unreachable server, a build that lists no capabilities, and two servers
+    that disagree about one name all teach nothing; a new load forgets what
+    an earlier one learned.
+    """
+    by_url: dict[str, Any] = {
+        "http://a:11434": {
+            "models": [
+                _tag("qwen4:latest", "completion", "thinking"),
+                _tag("qwen3:8b", "completion"),
+            ]
+        },
+        "http://b:11434": {
+            "models": [
+                _tag("qwen3:8b", "completion", "thinking"),
+                {"name": "mistral:latest"},
+            ]
+        },
+        "http://down:11434": None,
+    }
+    monkeypatch.setattr(
+        utils_mod, "get_async_client", lambda _hass: _tags_client(by_url)
+    )
+
+    await utils_mod.async_load_ollama_thinking(
+        hass, ["http://a:11434", "http://b:11434", "http://down:11434"]
+    )
+
+    assert reasoning_field(model="qwen4:latest", enabled=False) == {"reasoning": False}
+    # Disputed: the heuristic says qwen3 thinks.
+    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
+    # No capabilities listed: the heuristic says mistral does not.
+    assert reasoning_field(model="mistral:latest", enabled=False) == {}
+
+    await utils_mod.async_load_ollama_thinking(hass, [])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_never_fails_setup(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected client error is "the server did not say", not a setup failure."""
+
+    class _Broken:
+        async def get(self, *_: Any, **__: Any) -> Any:
+            msg = "DNS resolution disabled"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: _Broken())
+
+    await utils_mod.async_load_ollama_thinking(hass, ["http://a:11434"])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False) == {}
+    assert reasoning_field(model="qwen3:8b", enabled=False) == {"reasoning": False}
+
+
 # ---------------------------------------------------------------------------
 # validate_anthropic_key tests
 # ---------------------------------------------------------------------------

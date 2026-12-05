@@ -1972,6 +1972,81 @@ def _guess_ollama_reasoning(model: str) -> tuple[bool, ReasoningValue]:
     return False, False
 
 
+# Whether each Ollama model can think, as its server reported at setup, keyed
+# by ollama_model_key (#1141). A model is left out when no reachable server
+# reported its capabilities (older Ollama builds list none), or when two
+# servers disagree about one name; the name heuristic then decides.
+_OLLAMA_THINKING: dict[str, bool] = {}
+
+
+def _ollama_thinking_from_tags(payload: Mapping[str, Any] | None) -> dict[str, bool]:
+    """Map each model that /api/tags lists with capabilities to whether it thinks."""
+    models = payload.get("models") if payload is not None else None
+    found: dict[str, bool] = {}
+    for item in models if isinstance(models, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("model")
+        caps = item.get("capabilities")
+        if isinstance(name, str) and name and isinstance(caps, list):
+            found[ollama_model_key(name)] = "thinking" in caps
+    return found
+
+
+async def async_load_ollama_thinking(
+    hass: HomeAssistant, urls: Sequence[str], *, timeout_s: float = 5.0
+) -> None:
+    """
+    Learn which models on these Ollama servers can think (#1141).
+
+    Replaces what an earlier setup learned. ``reasoning_field`` then sends
+    ``reasoning: False`` to every model that reports thinking, whatever its
+    name, and never to one that does not (some builds reject it there, #473).
+    """
+
+    async def _tags(url: str) -> dict[str, Any] | None:
+        # Optional knowledge: nothing here may fail setup, so any error is
+        # "the server did not say" and the name heuristic covers its models.
+        try:
+            return await _ollama_json(hass, url, "api/tags", timeout_s=timeout_s)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug(
+                "Could not read Ollama model capabilities from %s: %s",
+                redact_url(url),
+                type(err).__name__,
+            )
+            return None
+
+    payloads = await asyncio.gather(*(_tags(url) for url in urls))
+    learned: dict[str, bool] = {}
+    disputed: set[str] = set()
+    for payload in payloads:
+        for key, thinks in _ollama_thinking_from_tags(payload).items():
+            if learned.get(key, thinks) != thinks:
+                disputed.add(key)
+            learned[key] = thinks
+    _OLLAMA_THINKING.clear()
+    _OLLAMA_THINKING.update(
+        {key: thinks for key, thinks in learned.items() if key not in disputed}
+    )
+
+
+def _ollama_reasoning_support(model: str) -> tuple[bool, ReasoningValue]:
+    """
+    Return whether ``model`` can think and the value that turns thinking on.
+
+    The server's report wins over the name heuristic, which only covers the
+    models the server did not report on. gpt-oss keeps its effort value.
+    """
+    guessed = _guess_ollama_reasoning(model)
+    thinks = _OLLAMA_THINKING.get(ollama_model_key(model))
+    if thinks is None:
+        return guessed
+    if not thinks:
+        return False, False
+    return True, guessed[1] if guessed[0] else True
+
+
 def reasoning_field(
     *,
     model: str,
@@ -1983,9 +2058,10 @@ def reasoning_field(
     Explicitly passes False when disabled so ChatOllama does not fall back to
     the model's default (which for Qwen3-family is thinking-on). For gpt-oss
     models a configured effort string passes through verbatim; boolean-style
-    models treat any truthy value as on.
+    models treat any truthy value as on. Whether a model can think comes from
+    its server's capabilities when setup could read them, else from its name.
     """
-    supported, value = _guess_ollama_reasoning(model)
+    supported, value = _ollama_reasoning_support(model)
     if not supported:
         return {}
     if not enabled:
@@ -2195,7 +2271,7 @@ def thinking_configurable(
     API has one; ``model`` steers model-family mappings (Gemini 3 levels).
 
     Ollama is handled separately via :func:`reasoning_field` (its value depends
-    on model-name heuristics); this helper returns ``{}`` for it.
+    on whether the model can think); this helper returns ``{}`` for it.
     """
     if reasoning is None:
         return {}
