@@ -22,6 +22,7 @@ from custom_components.home_generative_agent.const import CONF_SENTINEL_AWAY_PLU
 from custom_components.home_generative_agent.core.sentinel_health_sensor import (
     _compute_kpis,
 )
+from custom_components.home_generative_agent.sentinel.engine import _block_reason
 from custom_components.home_generative_agent.sentinel.models import (
     AnomalyFinding,
     FindingAction,
@@ -565,3 +566,20 @@ async def test_a_finding_that_ended_as_its_call_was_made_is_dropped_too(
     ]
     assert not engine._suppression.state.pending_prompts
     assert not engine._suppression.state.last_by_type
+
+
+def test_the_gates_reason_is_recorded_only_for_a_finding_with_an_action() -> None:
+    """The gate checks the level first: for a plain alert that names nothing."""
+    result = MagicMock(block_reason="autonomy_level_below_2")
+    plain = AnomalyFinding(
+        anomaly_id="plain",
+        type="open_entry_while_away",
+        severity="high",
+        confidence=0.9,
+        triggering_entities=["binary_sensor.door"],
+        evidence={},
+        suggested_actions=["close_entry"],
+        is_sensitive=False,
+    )
+    assert _block_reason(plain, result) is None
+    assert _block_reason(_finding(), result) == "autonomy_level_below_2"

@@ -3165,8 +3165,15 @@ class SentinelEngine:
         *,
         autonomy: int,
         trigger_source: str,
+        exec_result: Any = None,
     ) -> TriageDecision | None:
-        """Return triage's decision on a finding, or None when it stopped it."""
+        """
+        Return triage's decision on a finding, or None when it stopped it.
+
+        *exec_result* is the action gate's answer for the finding, kept on
+        the record of one triage stops: why its action was held back is
+        known by then, and would be lost with the alert.
+        """
         if not battery_at_floor(finding) and self._triage_still_suppressed(
             finding, snapshot, now
         ):
@@ -3188,6 +3195,10 @@ class SentinelEngine:
             triage_confidence=result.triage_confidence,
             autonomy_level_at_decision=autonomy,
             trigger_source=trigger_source,
+            action_policy_path=getattr(exec_result, "action_policy_path", None),
+            action_block_reason=(
+                _block_reason(finding, exec_result) if exec_result else None
+            ),
         )
         self._remember_triage_suppression(finding, snapshot, now, window)
         self._last_dispatch_reason = SUPPRESSION_REASON_TRIAGE_SUPPRESSED
@@ -3328,6 +3339,7 @@ class SentinelEngine:
                 else cooldown_type,
                 autonomy=effective_autonomy,
                 trigger_source=trigger_source,
+                exec_result=exec_result,
             )
             if triage_result is None:
                 return False
@@ -3436,6 +3448,7 @@ class SentinelEngine:
             triage_confidence=triage_confidence_value,
             data_quality=exec_result.data_quality,
             action_policy_path=exec_result.action_policy_path,
+            action_block_reason=_block_reason(finding, exec_result),
             execution_id=exec_result.execution_id,
             canary_would_execute=canary_would_execute,
             action_outcome=action_outcome,
@@ -3739,6 +3752,7 @@ class SentinelEngine:
             triage_confidence=None,
             data_quality=exec_result.data_quality,
             action_policy_path=exec_result.action_policy_path,
+            action_block_reason=_block_reason(best, exec_result),
             execution_id=exec_result.execution_id,
             canary_would_execute=canary_would_execute,
             action_outcome=action_outcome,
@@ -4256,6 +4270,17 @@ def _delivered_reason(reason_code: str, *, sent: bool | None) -> str:
     return SUPPRESSION_REASON_NOTIFIER_DUPLICATE if sent is False else reason_code
 
 
+def _block_reason(finding: AnomalyFinding, exec_result: Any) -> str | None:
+    """
+    Return why the gate held *finding*'s action back, for the audit record.
+
+    None for a finding with no action to hold back: the gate checks the
+    level and the on/off setting first, so its reason for such a finding
+    would name a setting that has nothing to do with it.
+    """
+    return exec_result.block_reason if executable_actions(finding) else None
+
+
 async def _append_finding_audit(  # noqa: PLR0913
     audit_store: AuditStore,
     snapshot: FullStateSnapshot,
@@ -4268,6 +4293,7 @@ async def _append_finding_audit(  # noqa: PLR0913
     triage_confidence: float | None = None,
     data_quality: str | None = None,
     action_policy_path: str | None = None,
+    action_block_reason: str | None = None,
     execution_id: str | None = None,
     canary_would_execute: bool | None = None,
     action_outcome: dict | None = None,
@@ -4289,6 +4315,7 @@ async def _append_finding_audit(  # noqa: PLR0913
         triage_confidence=triage_confidence,
         data_quality={"quality": data_quality} if data_quality else None,
         action_policy_path=action_policy_path,
+        action_block_reason=action_block_reason,
         execution_id=execution_id,
         canary_would_execute=canary_would_execute,
         action_outcome=action_outcome,

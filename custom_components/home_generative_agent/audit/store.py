@@ -56,6 +56,7 @@ _V2_FIELD_DEFAULTS: dict[str, Any] = {
     # action_policy_path was present in async_append_finding but missing from
     # _V2_FIELD_DEFAULTS, so v1→v2 migration did not backfill it.
     "action_policy_path": None,
+    "action_block_reason": None,
 }
 
 
@@ -184,6 +185,9 @@ def _relabel_downstream_suppressed(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+_V2_LATE_FIELDS = ("action_block_reason",)
+
+
 def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:
     """Backfill missing v2 fields into a raw record dict (in-place, returns it)."""
     record_version = record.get("version", 1)
@@ -191,6 +195,10 @@ def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:
         for field_name, default in _V2_FIELD_DEFAULTS.items():
             record.setdefault(field_name, default)
         record["version"] = 2
+    # Added to version 2 after records of it were written: backfilled on
+    # every load, so a reader finds the key on old records too.
+    for field_name in _V2_LATE_FIELDS:
+        record.setdefault(field_name, None)
     return _relabel_downstream_suppressed(record)
 
 
@@ -287,6 +295,7 @@ class AuditStore:
         rule_version: str | None = None,
         autonomy_level_at_decision: str | None = None,
         action_policy_path: str | None = None,
+        action_block_reason: str | None = None,
         action_outcome: dict[str, Any] | None = None,
         shown_anomaly_id: str | None = None,
         named_anomaly_ids: list[str] | None = None,
@@ -334,6 +343,7 @@ class AuditStore:
             rule_version=rule_version,
             autonomy_level_at_decision=autonomy_level_at_decision,
             action_policy_path=action_policy_path,
+            action_block_reason=action_block_reason,
         )
         self._records.append(record.__dict__)
         if len(self._records) > self._max_records:
