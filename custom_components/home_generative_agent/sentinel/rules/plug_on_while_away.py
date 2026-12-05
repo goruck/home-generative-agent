@@ -124,9 +124,18 @@ class PlugOnWhileAwayRule:
             self._end_trip()
 
     def leave_on(self, entity_ids: Iterable[str]) -> None:
-        """Leave these plugs alone for the rest of the trip (the user's Undo)."""
-        if self._away_since is not None:
-            self._left_on.update(entity_id.lower() for entity_id in entity_ids)
+        """
+        Leave these plugs alone until the trip ends (the user's Undo).
+
+        Kept between trips too: after a reload the rule knows of no trip
+        until its first run, and that run either starts the trip, with the
+        plugs still left alone, or sees someone home and clears them.
+        """
+        self._left_on.update(entity_id.lower() for entity_id in entity_ids)
+
+    def is_left_on(self, entity_id: str) -> bool:
+        """Return True for a plug the user turned back on this trip."""
+        return entity_id.lower() in self._left_on
 
     def _end_trip(self) -> None:
         self._away_since = None

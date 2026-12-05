@@ -1386,6 +1386,17 @@ class SentinelEngine:
         """Leave devices an Undo turned back on alone, as the user asked."""
         self._plug_rule.leave_on(entity_ids)
 
+    def undo_allowed(self, away_since: str | None) -> bool:
+        """
+        Return False for an Undo of an action taken on an earlier trip.
+
+        Everyone came home and left again since: turning the plug on now
+        would be in an empty home the alert was not about. With someone home,
+        or on the same trip, the Undo stands.
+        """
+        started = self._plug_rule.trip_start
+        return started is None or started.isoformat() == away_since
+
     async def _confirm(self, action_outcome: dict[str, Any] | None) -> None:
         """
         Note on *action_outcome* the targets that do not show the change (#789).
@@ -1426,7 +1437,7 @@ class SentinelEngine:
                 _ACTION_CONFIRM_WAIT_S,
             )
 
-    def _no_longer_due(self, finding: AnomalyFinding) -> str | None:
+    def _no_longer_due(self, finding: AnomalyFinding) -> str | None:  # noqa: PLR0911
         """
         Return why *finding*'s action must not run now, or None (#789).
 
@@ -1443,6 +1454,10 @@ class SentinelEngine:
         started = self._plug_rule.trip_start
         if started is None or started.isoformat() != finding.evidence.get("away_since"):
             return "the trip it was found on has ended"
+        for action in executable_actions(finding):
+            for entity_id in action.entity_ids:
+                if self._plug_rule.is_left_on(entity_id):
+                    return f"{entity_id} was turned back on with Undo"
         people = self._hass.states.async_all("person")
         zones = zone_states(self._hass.states.async_all("zone"))
         if not people:
@@ -1510,6 +1525,9 @@ class SentinelEngine:
                 "execution_id": execution_id,
             }
         outcome = await self._auto_execute(finding, execution_id)
+        # When the calls were over: an Undo leaves alone a device that
+        # changed again after this.
+        outcome["finished_at"] = dt_util.utcnow().isoformat()
         if execution_id is not None and outcome_may_have_acted(outcome):
             self._execution_service.commit_auto_execute(execution_id, now)
         return outcome
@@ -3368,6 +3386,8 @@ class SentinelEngine:
                 explainer, finding, triage_reason_code_value
             )
 
+        # Before the last look at the level: it can wait a few seconds.
+        await self._confirm(action_outcome)
         if self._is_passive():
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
@@ -3382,7 +3402,6 @@ class SentinelEngine:
                     exec_result.execution_id, recorded=recorded
                 ),
             )
-        await self._confirm(action_outcome)
         sent = self._last_dispatch_sent = await self._notifier.async_notify(
             finding,
             snapshot,
@@ -3579,6 +3598,8 @@ class SentinelEngine:
         explanation = None
         if (explainer := self._explainer_for(explain_enabled, best)) is not None:
             explanation = await self._async_explanation(explainer, best, None)
+        # With the other waits, before what the push names is worked out.
+        await self._confirm(action_outcome)
 
         # A partner the policy would auto-execute is never named: holding it
         # would delay its action by the prompt TTL.  It is shown on its own.
@@ -3667,7 +3688,6 @@ class SentinelEngine:
                     exec_result.execution_id, recorded=recorded
                 ),
             )
-        await self._confirm(action_outcome)
         sent = await self._notifier.async_notify(
             best,
             snapshot,

@@ -104,9 +104,16 @@ def _compute_kpis(records: list[dict[str, Any]]) -> dict[str, Any]:  # noqa: PLR
             if status in _AUTO_EXEC_TERMINAL:
                 auto_exec_count += 1
                 action_total += 1
-                if status in {"success", "partial"}:
+                unconfirmed = any(
+                    result.get("not_confirmed")
+                    for result in action_outcome.get("actions") or []
+                    if isinstance(result, dict)
+                )
+                if status in {"success", "partial"} and not unconfirmed:
                     action_success_count += 1
-                elif status == "error":
+                elif status == "error" or unconfirmed:
+                    # A call that was answered, with a device that never
+                    # showed the change, did not work (#789).
                     auto_exec_failure_count += 1
             elif status in _USER_EXEC_SUCCESS:
                 action_total += 1

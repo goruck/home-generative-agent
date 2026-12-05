@@ -101,12 +101,17 @@ def _acted(record: dict[str, Any]) -> bool:
     """
     Return True when the record's action changed something in the home.
 
-    Sentinel's own action, or the user's tap on an alert whose automatic
-    action is kept on record beside it (``response_outcome``, #789).
+    Sentinel's own action, the user's tap on an alert whose automatic
+    action is kept on record beside it (``response_outcome``), or an Undo
+    of that action (``undo_outcome``, #789).
     """
     return any(
         isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
-        for outcome in (record.get("action_outcome"), record.get("response_outcome"))
+        for outcome in (
+            record.get("action_outcome"),
+            record.get("response_outcome"),
+            record.get("undo_outcome"),
+        )
     )
 
 
@@ -381,6 +386,22 @@ class AuditStore:
             if _answers(record, anomaly_id) and _automatic(record):
                 return record
         return None
+
+    async def async_record_undo(
+        self, record: dict[str, Any], response: dict[str, Any], outcome: dict[str, Any]
+    ) -> None:
+        """
+        Write an Undo's outcome on the record of the action it put back.
+
+        On *record* itself, as ``action_record`` returned it, and in a field
+        of its own: a later tap on the same alert writes its response beside
+        it, and the Undo stays on record (it is what stops a second one).
+        """
+        if self._refuses("undo"):
+            return
+        record["undo_outcome"] = outcome
+        record["undo_response"] = {**response, "responded_at": _now_iso()}
+        await self._async_persist(now=True)
 
     def _evict_one(self) -> None:
         """

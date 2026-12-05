@@ -1302,11 +1302,17 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 ### An Undo is forgotten when Home Assistant restarts during the trip
 
-**What:** `PlugOnWhileAwayRule._left_on` (`sentinel/rules/plug_on_while_away.py`) holds the plugs the user turned back on with the alert's Undo button, so the rule leaves them alone until the trip ends. It is kept in memory. After a restart or a reload of the integration during the same trip the rule reports the plug again once the delay has passed and, with automatic actions on, turns it off again. `ActionHandler._undone` is in memory too, but the audit record's `response_outcome` covers it.
+**What:** `PlugOnWhileAwayRule._left_on` (`sentinel/rules/plug_on_while_away.py`) holds the plugs the user turned back on with the alert's Undo button, so the rule leaves them alone until the trip ends. It is kept in memory. After a restart, or a reload of the integration (any options save), during the same trip the rule reports the plug again once the delay has passed and, with automatic actions on, turns it off again. A person seen home for a moment ends the trip and clears the list the same way. `ActionHandler._undone` is in memory too, but the audit record's `undo_outcome` covers it.
 
-**Why:** #789 step 4, 2026-12-05. Latent: automatic actions are forced off. The second alert carries its own Undo, so the cost is one repeat.
+Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05):
 
-**How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends.
+- An action that ran on some targets and failed or timed out on others gets no Undo button (`_notice_kwargs` sets `acted` only on full success), and a call that timed out but did act is neither checked by `_confirm` nor covered by Undo.
+- The push that answers an Undo goes to the global notify service (`ActionHandler._async_send_agent_reply`), not to the phone the per-area map sent the alert to; with no global service nothing is sent.
+- `_confirm` reads the state after the explanation, so a plug someone turned back on in those seconds reads as "does not report the change".
+
+**Why:** #789 step 4, 2026-12-05. Latent: automatic actions are forced off. The second alert carries its own Undo, so the cost of the restart case is one repeat.
+
+**How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
 
 **Effort:** S
 **Priority:** P3

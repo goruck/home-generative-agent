@@ -4886,7 +4886,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     def _leave_on(entity_ids: list[str]) -> None:
         sentinel.leave_on(entity_ids)
 
+    def _undo_allowed(away_since: str | None) -> bool:
+        return sentinel.undo_allowed(away_since)
+
     action_handler.on_undo = _leave_on
+    action_handler.undo_allowed = _undo_allowed
     discovery_engine = SentinelDiscoveryEngine(
         hass=hass,
         options=options,
