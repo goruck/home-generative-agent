@@ -53,8 +53,9 @@ class PlugOnWhileAwayRule:
     plug the user excluded for this rule is left out of the finding, not the
     whole finding dropped.
 
-    A trip starts when every person is known to be somewhere other than
-    ``home`` (a named zone counts as away) and ends when someone is home. A
+    A trip starts when every person is known to be away from home and ends
+    when someone is home. The snapshot's ``people_home`` says who is home, so
+    a person in a zone inside the home zone ("Garden") is home (#1140). A
     person who is ``unknown`` or ``unavailable`` pauses the trip: nothing is
     reported meanwhile, and the trip goes on once they are known to be away
     again, so a tracker blip does not start a new trip and a new alert. A
@@ -163,7 +164,12 @@ class PlugOnWhileAwayRule:
             )
         self._warn_untracked(people)
         states = {person["state"] for person in people}
-        if not people or _HOME in states:
+        home = set(snapshot["derived"]["people_home"])
+        if (
+            not people
+            or _HOME in states
+            or any(person["entity_id"] in home for person in people)
+        ):
             self._away_since = None
             return False
         if states & _NOT_KNOWN:
