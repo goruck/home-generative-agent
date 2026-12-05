@@ -229,6 +229,11 @@ class SentinelTriggerScheduler:
                     record.anomaly_type,
                 )
                 self._stats["triggers_dropped_incoming"] += 1
+                # The event still happened: the loop is woken as for a
+                # queued trigger, so a run follows even when the records
+                # holding the queue full were left there by a run that
+                # could not take them (another one held the lock).
+                self._trigger_available.set()
                 return
             dropped = self._queue.pop(drop_idx)
             LOGGER.log(

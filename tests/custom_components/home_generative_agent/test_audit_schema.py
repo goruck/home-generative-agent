@@ -181,7 +181,7 @@ def test_migrate_record_is_idempotent() -> None:
 
 
 def test_migrate_record_skips_already_v2() -> None:
-    """A record that already carries version=2 must not be modified."""
+    """A version 2 record keeps every value; it only gains fields added since."""
     record: dict[str, object] = {
         "snapshot_ref": {},
         "finding": {},
@@ -200,7 +200,7 @@ def test_migrate_record_skips_already_v2() -> None:
     }
     original = dict(record)
     _migrate_record(record)
-    assert record == original
+    assert record == {**original, "action_block_reason": None}
 
 
 # ---------------------------------------------------------------------------
@@ -958,3 +958,18 @@ def test_migrate_record_backfills_action_block_reason() -> None:
     record = _make_v1_record()
     _migrate_record(record)
     assert record["action_block_reason"] is None
+
+
+def test_a_version_2_record_written_before_the_field_gets_it_too() -> None:
+    record = _make_v1_record()
+    _migrate_record(record)
+    del record["action_block_reason"]
+    assert record["version"] == 2
+
+    _migrate_record(record)
+
+    assert record["action_block_reason"] is None
+    # A stored reason is kept.
+    record["action_block_reason"] = "rate_limit_exceeded"
+    _migrate_record(record)
+    assert record["action_block_reason"] == "rate_limit_exceeded"

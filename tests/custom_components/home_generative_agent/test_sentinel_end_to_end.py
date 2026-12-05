@@ -1092,7 +1092,8 @@ async def test_a_finding_whose_action_is_refused_is_triaged_like_any_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With nothing to protect, the alert keeps triage's noise filter."""
-    engine, _audit, service = _triaged_engine(monkeypatch)
+    _engine_audit_service = _triaged_engine(monkeypatch)
+    engine, _audit, service = _engine_audit_service
     finding = replace(
         _standing_finding("drier", "appliance_power_duration"),
         actions=(FindingAction("switch.turn_off", ("switch.drier",)),),
@@ -1109,10 +1110,14 @@ async def test_a_finding_whose_action_is_refused_is_triaged_like_any_other(
     ):
         delivered = await _dispatch_triaged(engine, finding, datetime.now(UTC))
 
+    engine, audit, service = _engine_audit_service
     # Triage suppresses in this fixture: the alert is stopped, nothing ran.
     assert delivered is False
     service.triage.assert_awaited_once()
     ran.assert_not_awaited()
+    # Why the action was held back is on the record triage wrote (#789).
+    assert audit.calls[-1]["action_policy_path"] == ACTION_POLICY_PROMPT_USER
+    assert audit.calls[-1]["action_block_reason"] == "critical_action"
 
 
 async def test_an_unchanged_suppressed_finding_is_triaged_once(

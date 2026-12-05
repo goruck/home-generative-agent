@@ -529,3 +529,17 @@ def test_a_dropped_plug_trigger_is_not_a_warning(
         scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
 
     assert caplog.records == []
+
+
+def test_a_rejected_trigger_still_wakes_the_loop() -> None:
+    """The event happened: a run follows though the record was not queued."""
+    scheduler = SentinelTriggerScheduler()
+    scheduler._queue = [
+        _make_record(f"type_{n}", age_seconds=20 - n) for n in range(QUEUE_MAX_SIZE)
+    ]
+    scheduler._trigger_available.clear()
+
+    scheduler.enqueue(TriggerRecord(anomaly_type=_PLUG))
+
+    assert scheduler.stats["triggers_dropped_incoming"] == 1
+    assert scheduler._trigger_available.is_set()

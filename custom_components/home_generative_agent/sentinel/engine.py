@@ -3165,8 +3165,15 @@ class SentinelEngine:
         *,
         autonomy: int,
         trigger_source: str,
+        exec_result: Any = None,
     ) -> TriageDecision | None:
-        """Return triage's decision on a finding, or None when it stopped it."""
+        """
+        Return triage's decision on a finding, or None when it stopped it.
+
+        *exec_result* is the action gate's answer for the finding, kept on
+        the record of one triage stops: why its action was held back is
+        known by then, and would be lost with the alert.
+        """
         if not battery_at_floor(finding) and self._triage_still_suppressed(
             finding, snapshot, now
         ):
@@ -3188,6 +3195,10 @@ class SentinelEngine:
             triage_confidence=result.triage_confidence,
             autonomy_level_at_decision=autonomy,
             trigger_source=trigger_source,
+            action_policy_path=getattr(exec_result, "action_policy_path", None),
+            action_block_reason=(
+                _block_reason(finding, exec_result) if exec_result else None
+            ),
         )
         self._remember_triage_suppression(finding, snapshot, now, window)
         self._last_dispatch_reason = SUPPRESSION_REASON_TRIAGE_SUPPRESSED
@@ -3328,6 +3339,7 @@ class SentinelEngine:
                 else cooldown_type,
                 autonomy=effective_autonomy,
                 trigger_source=trigger_source,
+                exec_result=exec_result,
             )
             if triage_result is None:
                 return False

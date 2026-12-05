@@ -185,6 +185,9 @@ def _relabel_downstream_suppressed(record: dict[str, Any]) -> dict[str, Any]:
     return record
 
 
+_V2_LATE_FIELDS = ("action_block_reason",)
+
+
 def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:
     """Backfill missing v2 fields into a raw record dict (in-place, returns it)."""
     record_version = record.get("version", 1)
@@ -192,6 +195,10 @@ def _migrate_record(record: dict[str, Any]) -> dict[str, Any]:
         for field_name, default in _V2_FIELD_DEFAULTS.items():
             record.setdefault(field_name, default)
         record["version"] = 2
+    # Added to version 2 after records of it were written: backfilled on
+    # every load, so a reader finds the key on old records too.
+    for field_name in _V2_LATE_FIELDS:
+        record.setdefault(field_name, None)
     return _relabel_downstream_suppressed(record)
 
 
