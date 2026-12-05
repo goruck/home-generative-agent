@@ -91,6 +91,7 @@ from ..core.fallback import (  # noqa: TID252
     ainvoke_dropping_unsupported_params,
     echoes_request_headers,
     unsupported_sampling_param_in_chain,
+    with_member_configurable,
 )
 from ..core.memories import memory_namespace  # noqa: TID252
 from ..core.prompt_cache import (  # noqa: TID252
@@ -4031,12 +4032,23 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
             )
 
 
+def _reasoning_off_if_set(model: Any, _deployment: str) -> dict[str, Any]:
+    """Return reasoning off for a model whose bound config has the setting."""
+    config = getattr(model, "config", None)
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    if isinstance(configurable, dict) and "reasoning" in configurable:
+        return {"reasoning": False}
+    return {}
+
+
 def _bind_model_tools(
     model: Any, selected_tools: list[Any], *, disable_reasoning: bool
 ) -> Any:
     """Bind tools to a model in a worker thread."""
     if disable_reasoning:
-        model = model.with_config(config={"configurable": {"reasoning": False}})
+        # Only on members that carry a thinking setting: a fallback whose model
+        # cannot think has none, and some Ollama builds reject one (#473).
+        model = with_member_configurable(model, _reasoning_off_if_set, "")
     if isinstance(model, FallbackChatModel):
         return model.bind_tools(
             selected_tools, tools_for_member=_tools_for_chain_member

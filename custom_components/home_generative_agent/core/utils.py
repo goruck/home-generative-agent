@@ -1985,18 +1985,43 @@ def _ollama_server_key(url: str) -> str:
     return normalized_ollama_url(url) or url
 
 
-def _ollama_thinking_from_tags(payload: Mapping[str, Any] | None) -> dict[str, bool]:
-    """Map each model that /api/tags lists with capabilities to whether it thinks."""
+def _ollama_thinks(caps: Any) -> bool | None:
+    """
+    Return whether a capabilities list says the model thinks, or None.
+
+    Only a non-empty list says anything: a proxy or an older build may send an
+    empty one, and reading that as "cannot think" would stop think=false
+    reaching a model that thinks.
+    """
+    if not isinstance(caps, list) or not caps:
+        return None
+    return "thinking" in caps
+
+
+def _ollama_thinking_from_tags(
+    payload: Mapping[str, Any] | None,
+) -> tuple[dict[str, bool], list[str]]:
+    """
+    Read /api/tags: what each model's capabilities say, and the names they don't.
+
+    Returns the thinking map, keyed by model, and the names /api/tags lists
+    without usable capabilities, for /api/show to answer.
+    """
     models = payload.get("models") if payload is not None else None
     found: dict[str, bool] = {}
+    unknown: list[str] = []
     for item in models if isinstance(models, list) else []:
         if not isinstance(item, dict):
             continue
         name = item.get("name") or item.get("model")
-        caps = item.get("capabilities")
-        if isinstance(name, str) and name and isinstance(caps, list):
-            found[ollama_model_key(name)] = "thinking" in caps
-    return found
+        if not isinstance(name, str) or not name:
+            continue
+        thinks = _ollama_thinks(item.get("capabilities"))
+        if thinks is None:
+            unknown.append(name)
+        else:
+            found[ollama_model_key(name)] = thinks
+    return found, unknown
 
 
 async def async_load_ollama_thinking(
@@ -2008,15 +2033,17 @@ async def async_load_ollama_thinking(
     Replaces what an earlier setup learned. ``reasoning_field`` then sends
     ``reasoning: False`` to every model its server reports as thinking,
     whatever its name, and never to one it reports as not thinking (some
-    builds reject it there, #473). The timeout matches the health check's,
-    since these servers just answered it.
+    builds reject it there, #473). Newer builds list capabilities in
+    /api/tags; for a model listed without them, /api/show is asked, all in
+    parallel. The timeout matches the health check's, since these servers
+    just answered it.
     """
 
-    async def _tags(url: str) -> dict[str, Any] | None:
+    async def _ask(url: str, path: str, body: dict[str, Any] | None) -> Any:
         # Optional knowledge: nothing here may fail setup, so any error is
-        # "the server did not say" and the name heuristic covers its models.
+        # "the server did not say" and the name heuristic covers the model.
         try:
-            return await _ollama_json(hass, url, "api/tags", timeout_s=timeout_s)
+            return await _ollama_json(hass, url, path, body=body, timeout_s=timeout_s)
         except Exception as err:  # noqa: BLE001
             LOGGER.debug(
                 "Could not read Ollama model capabilities from %s: %s",
@@ -2025,18 +2052,32 @@ async def async_load_ollama_thinking(
             )
             return None
 
-    payloads = await asyncio.gather(*(_tags(url) for url in urls))
+    payloads = await asyncio.gather(*(_ask(url, "api/tags", None) for url in urls))
+    listed = [_ollama_thinking_from_tags(payload) for payload in payloads]
+    to_show = [
+        (url, name)
+        for url, (_, unknown) in zip(urls, listed, strict=True)
+        for name in unknown
+    ]
+    shown = await asyncio.gather(
+        *(_ask(url, "api/show", {"model": name}) for url, name in to_show)
+    )
     _OLLAMA_THINKING.clear()
-    for url, payload in zip(urls, payloads, strict=True):
-        found = _ollama_thinking_from_tags(payload)
-        if not found:
+    for url, (found, _) in zip(urls, listed, strict=True):
+        server = _ollama_server_key(url)
+        _OLLAMA_THINKING.update({(server, key): v for key, v in found.items()})
+    for (url, name), payload in zip(to_show, shown, strict=True):
+        thinks = _ollama_thinks(payload.get("capabilities") if payload else None)
+        if thinks is not None:
+            _OLLAMA_THINKING[(_ollama_server_key(url), ollama_model_key(name))] = thinks
+    for url in urls:
+        server = _ollama_server_key(url)
+        if not any(key[0] == server for key in _OLLAMA_THINKING):
             LOGGER.debug(
                 "Ollama at %s reported no model capabilities; whether its models "
                 "can think is judged by their names.",
                 redact_url(url),
             )
-        server = _ollama_server_key(url)
-        _OLLAMA_THINKING.update({(server, key): v for key, v in found.items()})
 
 
 def _ollama_reasoning_support(

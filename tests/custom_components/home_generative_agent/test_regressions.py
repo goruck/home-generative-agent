@@ -662,7 +662,10 @@ async def test_call_model_binds_tools_in_executor(
 
     class FakeModel:
         bound_tools: list[object] | None = None
-        config: dict[str, object] | None = None
+
+        def __init__(self) -> None:
+            # As setup binds it for a model that can think (reasoning_field).
+            self.config: dict[str, object] = {"configurable": {"reasoning": True}}
 
         def with_config(self, *, config: dict[str, object]) -> FakeModel:
             self.config = config
