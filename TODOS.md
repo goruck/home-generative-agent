@@ -1300,6 +1300,20 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 ---
 
+### An Undo is forgotten when Home Assistant restarts during the trip
+
+**What:** `PlugOnWhileAwayRule._left_on` (`sentinel/rules/plug_on_while_away.py`) holds the plugs the user turned back on with the alert's Undo button, so the rule leaves them alone until the trip ends. It is kept in memory. After a restart or a reload of the integration during the same trip the rule reports the plug again once the delay has passed and, with automatic actions on, turns it off again. `ActionHandler._undone` is in memory too, but the audit record's `response_outcome` covers it.
+
+**Why:** #789 step 4, 2026-12-05. Latent: automatic actions are forced off. The second alert carries its own Undo, so the cost is one repeat.
+
+**How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+---
+
 ### Sentinel's action gate passes its Home Assistant checks when built without `hass`
 
 **What:** `SentinelExecutionService(options)` with no `hass` skips the relay floor (`_relay_reason` returns None), `_unavailable_targets`, the entity expansion of the PIN rules and `stored_action_calls`. The engine always passes `hass` (`sentinel/engine.py`, the constructor), so only tests build it this way, and many of them assert `auto_execute` from it.

@@ -1675,6 +1675,8 @@ ACTION_PREFIX = "hga_sentinel_"
 ACT_SNOOZE_24H = "snooze24h"
 # Records the devices a new-device or guest-client finding names as trusted.
 ACT_TRUST = "trust"
+# Turn back on what Sentinel turned off by itself (#789).
+ACT_UNDO = "undo"
 ACT_SNOOZE_ALWAYS = "snoozealways"
 ACT_SNOOZE_CONFIRM = "snoozeconfirm"
 ACT_SNOOZE_CANCEL = "snoozecancel"

@@ -162,6 +162,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "action_tried": (
             "Sentinel tried {actions} on {targets}; it may not have worked."
         ),
+        "action_unconfirmed": (
+            "Sentinel ran {actions} on {targets}, but it does not report the change."
+        ),
+        "undo_done": "Turned back on: {targets}.",
+        "undo_failed": "Could not turn back on: {targets}.",
+        "undo_nothing": "Nothing to undo: nothing Sentinel turned off is still off.",
         "also_more": "+{count} more",
         "condition_open_while_away": "open while away",
         "condition_open_while_home": "open while home",
@@ -430,6 +436,14 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "action_tried": (
             "Sentinel zkusil {actions} pro {targets}; nemuselo se to podařit."
         ),
+        "action_unconfirmed": (
+            "Sentinel spustil {actions} pro {targets}, ale změna se neprojevila."
+        ),
+        "undo_done": "Znovu zapnuto: {targets}.",
+        "undo_failed": "Nepodařilo se znovu zapnout: {targets}.",
+        "undo_nothing": (
+            "Není co vrátit: nic z toho, co Sentinel vypnul, už není vypnuté."
+        ),
         "also_more": "+{count} další",
         "condition_open_while_away": "otevřeno v nepřítomnosti",
         "condition_open_while_home": "otevřeno v přítomnosti",
@@ -667,6 +681,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "canary_would_run": "试运行：Sentinel 本会对 {targets} 执行 {actions}。",
         "action_ran": "Sentinel 已对 {targets} 执行 {actions}。",
         "action_tried": "Sentinel 尝试对 {targets} 执行 {actions}，可能未成功。",
+        "action_unconfirmed": (
+            "Sentinel 已对 {targets} 执行 {actions}，但状态未见变化。"
+        ),
+        "undo_done": "已重新打开：{targets}。",
+        "undo_failed": "无法重新打开：{targets}。",
+        "undo_nothing": "无可撤销：Sentinel 关闭的设备都已不是关闭状态。",
         "also_more": "另有 {count} 个",
         "condition_open_while_away": "离家时开着",
         "condition_open_while_home": "在家时开着",

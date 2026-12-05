@@ -482,3 +482,13 @@ def trust_device_ids(finding: AnomalyFinding) -> list[str]:
         for d in finding.evidence.get(TRUST_DEVICE_IDS_KEY) or []
         if isinstance(d, str)
     ]
+
+
+# The call that puts back what an automatic action did, per service, and the
+# state its targets report once the action worked. A service with no entry
+# here gets no Undo button and no check afterwards (#789).
+REVERSE_SERVICE: dict[str, str] = {"switch.turn_off": "switch.turn_on"}
+STATE_AFTER_SERVICE: dict[str, str] = {
+    "switch.turn_off": "off",
+    "switch.turn_on": "on",
+}

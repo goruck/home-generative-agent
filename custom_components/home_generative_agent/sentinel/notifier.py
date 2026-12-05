@@ -40,6 +40,7 @@ from custom_components.home_generative_agent.const import (
     ACT_SNOOZE_CANCEL,
     ACT_SNOOZE_CONFIRM,
     ACT_TRUST,
+    ACT_UNDO,
     ACTION_PREFIX,
     CONF_NOTIFY_SERVICE,
     CONF_SENTINEL_AREA_NOTIFY_MAP,
@@ -60,6 +61,7 @@ from custom_components.home_generative_agent.sentinel.hvac_context import (
     outdoor_reading,
 )
 from custom_components.home_generative_agent.sentinel.models import (
+    REVERSE_SERVICE,
     RULE_NAMED_TEMPLATES,
     SEMANTIC_KEY_SLUG_PREFIX,
     SEVERITY_RANK,
@@ -869,6 +871,16 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
                     "title": "Execute",
+                }
+            )
+        elif finding.actions and all(
+            action.service in REVERSE_SERVICE for action in finding.actions
+        ):
+            # Everything Sentinel did can be put back by one tap.
+            actions.append(
+                {
+                    "action": f"{ACTION_PREFIX}{ACT_UNDO}_{finding.anomaly_id}",
+                    "title": "Undo",
                 }
             )
 
@@ -2638,14 +2650,16 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
     """
     Return the line saying what Sentinel did by itself, or None (#789).
 
-    One sentence per service for the calls that ran, and one per service for
-    those that failed or got no answer, which may or may not have acted. A
-    call that was never made is not mentioned: the alert stands as it is.
+    One sentence per service for the calls that ran, one for those whose
+    target does not show the change afterwards, and one for those that failed
+    or got no answer, which may or may not have acted. A call that was never
+    made is not mentioned: the alert stands as it is.
     """
     states = getattr(hass, "states", None)
     lines: list[str] = []
     for key, statuses in (
         ("action_ran", {"ok"}),
+        ("action_unconfirmed", {"ok"}),
         ("action_tried", {"error", "timeout"}),
     ):
         by_service: dict[str, list[str]] = {}
@@ -2653,9 +2667,17 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
             if result.get("status") in statuses and not str(
                 result.get("error") or ""
             ).startswith(_NEVER_CALLED_PREFIXES):
-                by_service.setdefault(result["service"], []).extend(
-                    result["entity_ids"]
-                )
+                # A call that was answered, with a target that does not show
+                # the change, is said apart from the ones that do.
+                unconfirmed = set(result.get("not_confirmed") or ())
+                ids = [
+                    entity_id
+                    for entity_id in result["entity_ids"]
+                    if key == "action_tried"
+                    or (entity_id in unconfirmed) == (key == "action_unconfirmed")
+                ]
+                if ids:
+                    by_service.setdefault(result["service"], []).extend(ids)
         lines.extend(
             notif_msg(hass, key, actions=service, targets=_targets(ids, states, hass))
             for service, ids in by_service.items()

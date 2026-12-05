@@ -65,7 +65,10 @@ class PlugOnWhileAwayRule:
     rule first sees the home empty: the last one to leave. After a Home
     Assistant restart that is the restart time, so the time away is a lower
     bound; the alert says "at least". A plug switched on after everyone left
-    is reported like one left on: the home has been empty that long.
+    is reported like one left on: the home has been empty that long. A plug
+    the user turned back on with the alert's Undo button is the exception: it
+    is left alone until the trip ends (kept in memory, so a restart during
+    the trip forgets it).
     """
 
     rule_id = "plug_on_while_away"
@@ -94,6 +97,9 @@ class PlugOnWhileAwayRule:
         # Who was seen home since the last trip started: the people whose
         # leaving starts the next one.
         self._seen_home: set[str] = set()
+        # Plugs the user turned back on with Undo, left alone until the trip
+        # ends: turning them off again would undo the user's own answer.
+        self._left_on: set[str] = set()
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
@@ -115,7 +121,16 @@ class PlugOnWhileAwayRule:
         if self._home_seen_at is None or at > self._home_seen_at:
             self._home_seen_at = at
         if self._away_since is not None and self._away_since <= at:
-            self._away_since = None
+            self._end_trip()
+
+    def leave_on(self, entity_ids: Iterable[str]) -> None:
+        """Leave these plugs alone for the rest of the trip (the user's Undo)."""
+        if self._away_since is not None:
+            self._left_on.update(entity_id.lower() for entity_id in entity_ids)
+
+    def _end_trip(self) -> None:
+        self._away_since = None
+        self._left_on.clear()
 
     @property
     def trip_start(self) -> datetime | None:
@@ -148,6 +163,7 @@ class PlugOnWhileAwayRule:
                 for entity in snapshot["entities"]
                 if entity["entity_id"] in self.plugs
                 and entity["state"] == STATE_ON
+                and entity["entity_id"] not in self._left_on
                 and not self._excluded(entity["entity_id"])
             ),
             key=lambda entity: entity["entity_id"],
@@ -180,7 +196,7 @@ class PlugOnWhileAwayRule:
             or _HOME in states
             or any(person["entity_id"] in home for person in people)
         ):
-            self._away_since = None
+            self._end_trip()
             self._seen_home.update(
                 person["entity_id"]
                 for person in people

@@ -256,7 +256,8 @@ def test_no_execute_button_once_sentinel_acted() -> None:
     assert titles[0] == "Execute"
     acted = [action["title"] for action in _build_actions(_finding(), acted=True)]
     assert "Execute" not in acted
-    assert acted[0] == "False Alarm"
+    # What it did can be put back instead.
+    assert acted[0] == "Undo"
 
 
 # ---------------------------------------------------------------------------

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import HomeAssistantError
@@ -11,13 +13,19 @@ from homeassistant.util import dt as dt_util
 
 from custom_components.home_generative_agent.const import (
     ACT_TRUST,
+    ACT_UNDO,
     ACTION_PREFIX,
     DOMAIN,
 )
 from custom_components.home_generative_agent.core.utils import extract_final
 from custom_components.home_generative_agent.sentinel.models import (
+    REVERSE_SERVICE,
+    STATE_AFTER_SERVICE,
     subject_entity,
     trust_device_ids,
+)
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
 )
 from custom_components.home_generative_agent.sentinel.suppression import (
     PENDING_PROMPT_DEFAULT_TTL,
@@ -29,7 +37,7 @@ from custom_components.home_generative_agent.sentinel.suppression import (
 )
 
 if TYPE_CHECKING:
-    from datetime import timedelta
+    from collections.abc import Callable
 
     from homeassistant.core import HomeAssistant
 
@@ -42,6 +50,12 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 ACTION_ID_PARTS = 2
+# How long an Undo call is given, as for the action it puts back.
+_UNDO_TIMEOUT_S = 10.0
+# An Undo button on an old push does nothing: the home has moved on.
+_UNDO_MAX_AGE = timedelta(hours=24)
+# Device names in the push that answers an Undo; the rest are counted.
+_UNDO_MAX_NAMES = 6
 EVENT_SENTINEL_EXECUTE_REQUESTED = "hga_sentinel_execute_requested"
 EVENT_SENTINEL_ASK_REQUESTED = "hga_sentinel_ask_requested"
 
@@ -71,12 +85,17 @@ class ActionHandler:
         self._conversation_entity_id_override: str | None = None
         # Set by setup when Sentinel keeps a device inventory (Trust button).
         self.network_inventory: NetworkInventory | None = None
+        # Set by setup: told which devices an Undo turned back on, so the rule
+        # that turned them off leaves them alone.
+        self.on_undo: Callable[[list[str]], None] | None = None
+        # Automatic actions already put back, by execution id: one Undo each.
+        self._undone: set[str] = set()
 
     def register_finding(self, finding: AnomalyFinding) -> None:
         """Register a finding for action callbacks."""
         self._pending_findings[finding.anomaly_id] = finding
 
-    async def handle_action(
+    async def handle_action(  # noqa: PLR0912
         self,
         action_id: str,
         payload: dict[str, Any],
@@ -114,6 +133,12 @@ class ActionHandler:
                 # Delegate to the conversation agent for PIN-gated or sensitive
                 # actions.
                 outcome = await self._outcome_for_handoff(finding, payload)
+            elif action == ACT_UNDO:
+                outcome = await self._outcome_for_undo(anomaly_id)
+                if outcome is None:
+                    # Nothing of Sentinel's to put back, or a second tap: the
+                    # record stays as it is.
+                    return
         except BaseException:
             # As before the claim above, a failed Execute or Ask Agent leaves
             # the push answerable, so a retry tap still finds its finding.
@@ -216,6 +241,119 @@ class ActionHandler:
             len(trusted),
         )
         return {"status": "trusted", "device_keys": trusted}
+
+    async def _outcome_for_undo(self, anomaly_id: str) -> dict[str, Any] | None:
+        """
+        Turn back on what Sentinel turned off by itself for this alert (#789).
+
+        What to put back is read from the audit record of the action, never
+        from the tap: the devices a call of Sentinel's was answered for and
+        that show its change, and of those only the ones still in that state
+        (one the user or an automation has switched since is left as it is).
+        Once per action, and not from a push older than a day. Returns None
+        when there is no such action to answer, so the record is not touched.
+        """
+        record = self._audit_store.action_record(anomaly_id)
+        if record is None:
+            LOGGER.info("Undo ignored for %s: Sentinel ran no action.", anomaly_id)
+            return None
+        execution_id = str(record.get("execution_id"))
+        notified = dt_util.parse_datetime(
+            str(record.get("notification", {}).get("notified_at") or "")
+        )
+        if (
+            execution_id in self._undone
+            or (record.get("response_outcome") or {}).get("status") == "undone"
+            or notified is None
+            or dt_util.utcnow() - dt_util.as_utc(notified) > _UNDO_MAX_AGE
+        ):
+            LOGGER.info(
+                "Undo ignored for %s: already done, or the alert is too old.",
+                anomaly_id,
+            )
+            return None
+        # Claimed before anything is awaited: a tap on a second phone finds it.
+        self._undone.add(execution_id)
+
+        calls: dict[str, list[str]] = {}
+        for result in record["action_outcome"]["actions"]:
+            reverse = REVERSE_SERVICE.get(result.get("service", ""))
+            if result.get("status") != "ok" or reverse is None:
+                continue
+            after = STATE_AFTER_SERVICE[result["service"]]
+            unconfirmed = set(result.get("not_confirmed") or ())
+            for entity_id in result["entity_ids"]:
+                state = self._hass.states.get(entity_id)
+                if (
+                    entity_id not in unconfirmed
+                    and state is not None
+                    and state.state == after
+                ):
+                    calls.setdefault(reverse, []).append(entity_id)
+        if not calls:
+            self._undone.discard(execution_id)
+            await self._async_send_agent_reply(notif_msg(self._hass, "undo_nothing"))
+            return {"status": "nothing_to_undo", "actions": []}
+
+        results: list[dict[str, Any]] = []
+        for service, entity_ids in calls.items():
+            domain, _, name = service.partition(".")
+            error: str | None = None
+            try:
+                await asyncio.wait_for(
+                    self._hass.services.async_call(
+                        domain, name, {"entity_id": entity_ids}, blocking=True
+                    ),
+                    _UNDO_TIMEOUT_S,
+                )
+            except TimeoutError:
+                error = f"no answer within {_UNDO_TIMEOUT_S:g} s"
+            except Exception as err:  # noqa: BLE001 - any failure is the outcome
+                error = str(err) or type(err).__name__
+            results.append(
+                {
+                    "service": service,
+                    "entity_ids": entity_ids,
+                    "status": "error" if error else "ok",
+                    **({"error": error} if error else {}),
+                }
+            )
+            LOGGER.info(
+                "Undo of Sentinel's action for %s: %s on %s: %s.",
+                anomaly_id,
+                service,
+                ", ".join(entity_ids),
+                error or "ok",
+            )
+        touched = [e for result in results for e in result["entity_ids"]]
+        if self.on_undo is not None:
+            # Also when a call failed or got no answer: the device may be on,
+            # and the user asked for it to be.
+            self.on_undo(touched)
+        failed = [e for r in results if r["status"] != "ok" for e in r["entity_ids"]]
+        if failed:
+            # A failed Undo may be tried again.
+            self._undone.discard(execution_id)
+        await self._async_send_agent_reply(
+            notif_msg(
+                self._hass,
+                "undo_failed" if failed else "undo_done",
+                targets=self._names(failed or touched),
+            )
+        )
+        return {"status": "undo_failed" if failed else "undone", "actions": results}
+
+    def _names(self, entity_ids: list[str]) -> str:
+        """Return the devices' names for a push: the first few and a count."""
+        names = []
+        for entity_id in entity_ids[:_UNDO_MAX_NAMES]:
+            state = self._hass.states.get(entity_id)
+            names.append(" ".join(str(getattr(state, "name", "") or entity_id).split()))
+        text = ", ".join(names)
+        more = len(entity_ids) - _UNDO_MAX_NAMES
+        if more > 0:
+            text = f"{text}, {notif_msg(self._hass, 'also_more', count=more)}"
+        return text
 
     def _resolve_agent_entity_id(self) -> str | None:
         """Resolve the HGA conversation entity_id from the entity registry."""

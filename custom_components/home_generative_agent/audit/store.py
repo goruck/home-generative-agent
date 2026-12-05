@@ -80,7 +80,16 @@ def _now_iso() -> str:
 # nothing, so it gets no extra protection; protecting those let them pile up
 # until every new finding was dropped on arrival.
 _ACTED_STATUSES = frozenset(
-    {"success", "partial", "error", "agent_called", "event_fired", "trusted"}
+    {
+        "success",
+        "partial",
+        "error",
+        "agent_called",
+        "event_fired",
+        "trusted",
+        "undone",
+        "undo_failed",
+    }
 )
 
 
@@ -333,9 +342,13 @@ class AuditStore:
         suppression_reason_code: str,
         *,
         named_anomaly_ids: list[str] | None = None,
+        action_outcome: dict[str, Any] | None = None,
     ) -> bool:
         """
         Finish the record of an automatic action once its alert went out.
+
+        *action_outcome* replaces the one recorded early when it has since
+        learned more (whether the targets show the change).
 
         The record is written as soon as the action ran, before the
         explanation and the push, so a stop in between cannot lose it (#789).
@@ -351,9 +364,23 @@ class AuditStore:
                 if named_anomaly_ids:
                     notification["named_anomaly_ids"] = list(named_anomaly_ids)
                 record["suppression_reason_code"] = suppression_reason_code
+                if action_outcome is not None:
+                    record["action_outcome"] = action_outcome
                 await self._async_persist(now=True)
                 return True
         return False
+
+    def action_record(self, anomaly_id: str) -> dict[str, Any] | None:
+        """
+        Return the newest record of an automatic action on *anomaly_id*'s alert.
+
+        The record itself, for the Undo button: what Sentinel called, on what,
+        and whether a tap already answered it. None when Sentinel did nothing.
+        """
+        for record in reversed(self._records):
+            if _answers(record, anomaly_id) and _automatic(record):
+                return record
+        return None
 
     def _evict_one(self) -> None:
         """

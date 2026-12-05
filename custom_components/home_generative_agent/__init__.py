@@ -4881,6 +4881,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         pseudonymizer=pseudonymizer,
         network_inventory=network_inventory,
     )
+
+    # An Undo tap tells the rule that turned a plug off to leave it alone.
+    def _leave_on(entity_ids: list[str]) -> None:
+        sentinel.leave_on(entity_ids)
+
+    action_handler.on_undo = _leave_on
     discovery_engine = SentinelDiscoveryEngine(
         hass=hass,
         options=options,
