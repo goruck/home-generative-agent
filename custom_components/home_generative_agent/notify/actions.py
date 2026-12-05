@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.home_generative_agent.const import (
     ACT_TRUST,
+    ACT_UNDO,
     ACTION_PREFIX,
     DOMAIN,
 )
 from custom_components.home_generative_agent.core.utils import extract_final
 from custom_components.home_generative_agent.sentinel.models import (
+    REVERSE_SERVICE,
+    STATE_AFTER_SERVICE,
     subject_entity,
     trust_device_ids,
+)
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
 )
 from custom_components.home_generative_agent.sentinel.suppression import (
     PENDING_PROMPT_DEFAULT_TTL,
@@ -29,7 +38,7 @@ from custom_components.home_generative_agent.sentinel.suppression import (
 )
 
 if TYPE_CHECKING:
-    from datetime import timedelta
+    from collections.abc import Callable
 
     from homeassistant.core import HomeAssistant
 
@@ -42,6 +51,19 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 ACTION_ID_PARTS = 2
+# How long an Undo call is given, as for the action it puts back.
+_UNDO_TIMEOUT_S = 10.0
+# An Undo button on an old push does nothing: the home has moved on.
+_UNDO_MAX_AGE = timedelta(hours=24)
+# A clock set back a little does not make an alert "from the future".
+_UNDO_CLOCK_SLACK = timedelta(minutes=5)
+# A device may show Sentinel's action this long after its call was answered
+# and still count as unchanged since.
+_UNDO_CHANGE_SLACK = timedelta(seconds=30)
+# How long a device is given to show the Undo before it is said to have failed.
+_UNDO_CONFIRM_WAIT_S = 3.0
+# Device names in the push that answers an Undo; the rest are counted.
+_UNDO_MAX_NAMES = 6
 EVENT_SENTINEL_EXECUTE_REQUESTED = "hga_sentinel_execute_requested"
 EVENT_SENTINEL_ASK_REQUESTED = "hga_sentinel_ask_requested"
 
@@ -71,6 +93,13 @@ class ActionHandler:
         self._conversation_entity_id_override: str | None = None
         # Set by setup when Sentinel keeps a device inventory (Trust button).
         self.network_inventory: NetworkInventory | None = None
+        # Set by setup: told which devices an Undo turned back on, so the rule
+        # that turned them off leaves them alone.
+        self.on_undo: Callable[[list[str]], None] | None = None
+        # Set by setup: False for an action of an earlier trip, by its start.
+        self.undo_allowed: Callable[[str | None], bool] | None = None
+        # Automatic actions already put back, by execution id: one Undo each.
+        self._undone: set[str] = set()
 
     def register_finding(self, finding: AnomalyFinding) -> None:
         """Register a finding for action callbacks."""
@@ -96,6 +125,12 @@ class ActionHandler:
             return
         action, anomaly_id = parts
         LOGGER.info("Handling sentinel action %s for %s.", action, anomaly_id)
+        if action == ACT_UNDO:
+            # On its own path: it answers Sentinel's action, not the alert, so
+            # the alert's pending finding, hold and other buttons stay as
+            # they are, also when the tap is ignored.
+            await self._undo(anomaly_id, payload, user_id)
+            return
         # Claimed before anything is awaited: the first answer to a push is the
         # one that counts, so a tap on another phone while an Execute runs
         # cannot put back a hold the Execute cleared.
@@ -216,6 +251,252 @@ class ActionHandler:
             len(trusted),
         )
         return {"status": "trusted", "device_keys": trusted}
+
+    async def _undo(
+        self, anomaly_id: str, payload: dict[str, Any], user_id: str | None = None
+    ) -> None:
+        """
+        Turn back on what Sentinel turned off by itself for this alert (#789).
+
+        What to put back is read from the audit record of the action, never
+        from the tap: the devices a call of Sentinel's was answered for and
+        that showed its change. Of those, one that is on again is only left
+        alone from here on; one that is off is turned on, unless it changed
+        again after Sentinel's action (someone switched it since).
+
+        Once per action; not from a push older than a day, and not once
+        everyone has come home and left again. The outcome is written on
+        that same record, in a field of its own, before the push that says
+        what happened.
+        """
+        record = self._audit_store.action_record(anomaly_id)
+        if record is None:
+            LOGGER.info("Undo ignored for %s: Sentinel ran no action.", anomaly_id)
+            return
+        execution_id = str(record.get("execution_id"))
+        if execution_id in self._undone or (
+            (record.get("undo_outcome") or {}).get("status") == "undone"
+        ):
+            LOGGER.info("Undo ignored for %s: already done.", anomaly_id)
+            return
+        if (reason := self._undo_refused(record)) is not None:
+            LOGGER.info("Undo ignored for %s: %s.", anomaly_id, reason)
+            await self._answer_undo(anomaly_id, "undo_refused", [])
+            return
+        # Claimed before anything is awaited: a tap on a second phone finds it.
+        self._undone.add(execution_id)
+        done = False
+        try:
+            outcome = await self._undo_calls(anomaly_id, record, user_id)
+            done = outcome["status"] == "undone"
+            await self._audit_store.async_record_undo(
+                record,
+                {"action": ACT_UNDO, "payload": payload, "user_id": user_id},
+                outcome,
+            )
+        finally:
+            if not done:
+                # Not done, or not known to be: the tap may be tried again.
+                self._undone.discard(execution_id)
+        key = {"undone": "undo_done", "undo_failed": "undo_failed"}.get(
+            outcome["status"], "undo_nothing"
+        )
+        await self._answer_undo(
+            anomaly_id, key, outcome["failed"] or outcome["turned_on"]
+        )
+
+    async def _answer_undo(
+        self, anomaly_id: str, key: str, entity_ids: list[str]
+    ) -> None:
+        """Send the push that answers an Undo; a failure to send is logged."""
+        try:
+            await self._async_send_agent_reply(
+                notif_msg(self._hass, key, targets=self._names(entity_ids))
+            )
+        except Exception:
+            # What the Undo did is on record; only the push saying so is not.
+            LOGGER.warning(
+                "Could not send the answer to an Undo for %s.",
+                anomaly_id,
+                exc_info=True,
+            )
+
+    def _undo_refused(self, record: dict[str, Any]) -> str | None:
+        """Return why *record*'s action is not to be undone now, or None."""
+        notified = dt_util.parse_datetime(
+            str((record.get("notification") or {}).get("notified_at") or "")
+        )
+        if notified is None:
+            return "its alert has no time"
+        age = dt_util.utcnow() - dt_util.as_utc(notified)
+        if not timedelta(0) <= age + _UNDO_CLOCK_SLACK <= _UNDO_MAX_AGE:
+            return "the alert is too old"
+        finding = record.get("finding") or {}
+        # A grouped alert keeps each part's evidence with the part.
+        shown = (record.get("notification") or {}).get("shown_anomaly_id")
+        for part in finding.get("constituent_findings") or []:
+            if part.get("anomaly_id") == shown:
+                finding = part
+        evidence = finding.get("evidence") or {}
+        if self.undo_allowed is not None and not self.undo_allowed(
+            evidence.get("away_since")
+        ):
+            return "everyone has come home and left again since"
+        return None
+
+    def _undo_targets(
+        self, record: dict[str, Any]
+    ) -> tuple[dict[str, list[str]], list[str]]:
+        """
+        Return the reverse calls to make, and the devices that are on again.
+
+        A device is turned back on only while it still shows what Sentinel's
+        action left, unchanged since: one switched on and off again by
+        someone is theirs, and one that is unavailable is left out.
+        """
+        outcome = record["action_outcome"]
+        finished = dt_util.parse_datetime(str(outcome.get("finished_at") or ""))
+        calls: dict[str, list[str]] = {}
+        already: list[str] = []
+        for result in outcome["actions"]:
+            service = result.get("service", "")
+            reverse = REVERSE_SERVICE.get(service)
+            after = STATE_AFTER_SERVICE.get(service)
+            before = STATE_AFTER_SERVICE.get(reverse or "")
+            if result.get("status") != "ok" or reverse is None or after is None:
+                continue
+            unconfirmed = set(result.get("not_confirmed") or ())
+            for entity_id in result["entity_ids"]:
+                state = self._hass.states.get(entity_id)
+                if entity_id in unconfirmed or state is None:
+                    LOGGER.info(
+                        "Undo leaves %s out: it never showed Sentinel's action, "
+                        "or is gone.",
+                        entity_id,
+                    )
+                    continue
+                if state.state == before:
+                    already.append(entity_id)
+                elif (
+                    state.state == after
+                    and finished is not None
+                    and state.last_changed
+                    <= dt_util.as_utc(finished) + _UNDO_CHANGE_SLACK
+                ):
+                    calls.setdefault(reverse, []).append(entity_id)
+                else:
+                    LOGGER.info(
+                        "Undo leaves %s as it is (%s): it changed after "
+                        "Sentinel's action, or cannot be read.",
+                        entity_id,
+                        state.state,
+                    )
+        return calls, already
+
+    async def _undo_calls(
+        self, anomaly_id: str, record: dict[str, Any], user_id: str | None = None
+    ) -> dict[str, Any]:
+        """Make the reverse calls for *record*'s action and return the outcome."""
+        calls, already = self._undo_targets(record)
+        wanted = [e for entity_ids in calls.values() for e in entity_ids]
+        if self.on_undo is not None and (wanted or already):
+            # Before any call: the device's own state change wakes the rule,
+            # which must find it left alone. One the user already turned on
+            # by hand is left alone too: the tap says they want it on.
+            self.on_undo([*wanted, *already])
+        results: list[dict[str, Any]] = []
+        for service, entity_ids in calls.items():
+            error = await self._undo_call(service, entity_ids, user_id)
+            results.append(
+                {
+                    "service": service,
+                    "entity_ids": entity_ids,
+                    "status": "error" if error else "ok",
+                    **({"error": error} if error else {}),
+                }
+            )
+        failed = await self._not_restored(results)
+        for result in results:
+            LOGGER.info(
+                "Undo of Sentinel's action for %s: %s on %s: %s.",
+                anomaly_id,
+                result["service"],
+                ", ".join(result["entity_ids"]),
+                result.get("error") or "called",
+            )
+        if not wanted:
+            status = "nothing_to_undo"
+        else:
+            status = "undo_failed" if failed else "undone"
+        return {
+            "status": status,
+            "actions": results,
+            "turned_on": [e for e in wanted if e not in failed],
+            "failed": failed,
+            "already_on": already,
+        }
+
+    async def _undo_call(
+        self, service: str, entity_ids: list[str], user_id: str | None = None
+    ) -> str | None:
+        """Call *service* on *entity_ids* as the user who tapped; return the error."""
+        domain, _, name = service.partition(".")
+        task = self._hass.async_create_task(
+            self._hass.services.async_call(
+                domain,
+                name,
+                {"entity_id": entity_ids},
+                blocking=True,
+                # The logbook then names who turned it back on.
+                context=Context(user_id=user_id),
+            )
+        )
+        # Not wait_for: it waits for the cancelled call to end, and a call
+        # that does not end would hold the Undo for good.
+        done, _pending = await asyncio.wait({task}, timeout=_UNDO_TIMEOUT_S)
+        if not done:
+            task.cancel()
+            return f"no answer within {_UNDO_TIMEOUT_S:g} s"
+        if task.cancelled():
+            return "cancelled"
+        if (err := task.exception()) is not None:
+            return str(err) or type(err).__name__
+        return None
+
+    async def _not_restored(self, results: list[dict[str, Any]]) -> list[str]:
+        """
+        Return the devices that do not show the Undo, also after a short wait.
+
+        By the device's state alone. An answered call is no proof: a device
+        that ignored it is said to have failed, and the Undo may be tried
+        again. Nor is a failed call proof of the opposite: a device that came
+        on after a call that errored or got no answer is on.
+        """
+
+        def _late() -> list[str]:
+            return [
+                entity_id
+                for result in results
+                for entity_id in result["entity_ids"]
+                if getattr(self._hass.states.get(entity_id), "state", None)
+                != STATE_AFTER_SERVICE.get(result["service"])
+            ]
+
+        if _late():
+            await asyncio.sleep(_UNDO_CONFIRM_WAIT_S)
+        return _late()
+
+    def _names(self, entity_ids: list[str]) -> str:
+        """Return the devices' names for a push: the first few and a count."""
+        names = []
+        for entity_id in entity_ids[:_UNDO_MAX_NAMES]:
+            state = self._hass.states.get(entity_id)
+            names.append(" ".join(str(getattr(state, "name", "") or entity_id).split()))
+        text = ", ".join(names)
+        more = len(entity_ids) - _UNDO_MAX_NAMES
+        if more > 0:
+            text = f"{text}, {notif_msg(self._hass, 'also_more', count=more)}"
+        return text
 
     def _resolve_agent_entity_id(self) -> str | None:
         """Resolve the HGA conversation entity_id from the entity registry."""

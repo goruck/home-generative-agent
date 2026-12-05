@@ -80,7 +80,16 @@ def _now_iso() -> str:
 # nothing, so it gets no extra protection; protecting those let them pile up
 # until every new finding was dropped on arrival.
 _ACTED_STATUSES = frozenset(
-    {"success", "partial", "error", "agent_called", "event_fired", "trusted"}
+    {
+        "success",
+        "partial",
+        "error",
+        "agent_called",
+        "event_fired",
+        "trusted",
+        "undone",
+        "undo_failed",
+    }
 )
 
 
@@ -92,12 +101,17 @@ def _acted(record: dict[str, Any]) -> bool:
     """
     Return True when the record's action changed something in the home.
 
-    Sentinel's own action, or the user's tap on an alert whose automatic
-    action is kept on record beside it (``response_outcome``, #789).
+    Sentinel's own action, the user's tap on an alert whose automatic
+    action is kept on record beside it (``response_outcome``), or an Undo
+    of that action (``undo_outcome``, #789).
     """
     return any(
         isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
-        for outcome in (record.get("action_outcome"), record.get("response_outcome"))
+        for outcome in (
+            record.get("action_outcome"),
+            record.get("response_outcome"),
+            record.get("undo_outcome"),
+        )
     )
 
 
@@ -333,9 +347,13 @@ class AuditStore:
         suppression_reason_code: str,
         *,
         named_anomaly_ids: list[str] | None = None,
+        action_outcome: dict[str, Any] | None = None,
     ) -> bool:
         """
         Finish the record of an automatic action once its alert went out.
+
+        *action_outcome* replaces the one recorded early when it has since
+        learned more (whether the targets show the change).
 
         The record is written as soon as the action ran, before the
         explanation and the push, so a stop in between cannot lose it (#789).
@@ -351,9 +369,39 @@ class AuditStore:
                 if named_anomaly_ids:
                     notification["named_anomaly_ids"] = list(named_anomaly_ids)
                 record["suppression_reason_code"] = suppression_reason_code
+                if action_outcome is not None:
+                    record["action_outcome"] = action_outcome
                 await self._async_persist(now=True)
                 return True
         return False
+
+    def action_record(self, anomaly_id: str) -> dict[str, Any] | None:
+        """
+        Return the newest record of an automatic action on *anomaly_id*'s alert.
+
+        The record itself, for the Undo button: what Sentinel called, on what,
+        and whether a tap already answered it. None when Sentinel did nothing.
+        """
+        for record in reversed(self._records):
+            if _answers(record, anomaly_id) and _automatic(record):
+                return record
+        return None
+
+    async def async_record_undo(
+        self, record: dict[str, Any], response: dict[str, Any], outcome: dict[str, Any]
+    ) -> None:
+        """
+        Write an Undo's outcome on the record of the action it put back.
+
+        On *record* itself, as ``action_record`` returned it, and in a field
+        of its own: a later tap on the same alert writes its response beside
+        it, and the Undo stays on record (it is what stops a second one).
+        """
+        if self._refuses("undo"):
+            return
+        record["undo_outcome"] = outcome
+        record["undo_response"] = {**response, "responded_at": _now_iso()}
+        await self._async_persist(now=True)
 
     def _evict_one(self) -> None:
         """

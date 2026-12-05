@@ -1300,6 +1300,28 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 ---
 
+### An Undo is forgotten when Home Assistant restarts during the trip
+
+**What:** `PlugOnWhileAwayRule._left_on` (`sentinel/rules/plug_on_while_away.py`) holds the plugs the user turned back on with the alert's Undo button, so the rule leaves them alone until the trip ends. It is kept in memory. After a restart, or a reload of the integration (any options save), during the same trip the rule reports the plug again once the delay has passed and, with automatic actions on, turns it off again. A person seen home for a moment ends the trip and clears the list the same way. `ActionHandler._undone` is in memory too, but the audit record's `undo_outcome` covers it.
+
+Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05):
+
+- An action that ran on some targets and failed or timed out on others gets no Undo button (`_notice_kwargs` sets `acted` only on full success), and a call that timed out but did act is neither checked by `_confirm` nor covered by Undo.
+- The push that answers an Undo goes to the global notify service (`ActionHandler._async_send_agent_reply`), not to the phone the per-area map sent the alert to; with no global service nothing is sent.
+- `_confirm` reads the state after the explanation, so a plug someone turned back on in those seconds reads as "does not report the change".
+- `_confirm` gives a device 3 s. A plug that reports later (cloud-polled) is said not to show the change on every action, keeps Execute, gets no Undo, and counts as a failed action in the health sensor; the record is not corrected afterwards.
+- An Undo turns a plug on only if it has not changed since Sentinel's action (`ActionHandler._undo_targets`, by `last_changed`). A plug that went unavailable and came back, and every plug after a Home Assistant restart, has a newer `last_changed`: the Undo answers "Nothing to undo", which is then not the real reason. After a restart during the trip the rule also re-dates the trip, so `undo_allowed` refuses the Undo of an action taken before the restart ("no longer available").
+
+**Why:** #789 step 4, 2026-12-05. Latent: automatic actions are forced off. The second alert carries its own Undo, so the cost of the restart case is one repeat.
+
+**How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+---
+
 ### Sentinel's action gate passes its Home Assistant checks when built without `hass`
 
 **What:** `SentinelExecutionService(options)` with no `hass` skips the relay floor (`_relay_reason` returns None), `_unavailable_targets`, the entity expansion of the PIN rules and `stored_action_calls`. The engine always passes `hass` (`sentinel/engine.py`, the constructor), so only tests build it this way, and many of them assert `auto_execute` from it.

@@ -130,7 +130,13 @@ from .execution import (
 from .hvac_context import apply_hvac_context
 from .lock_enrichment import async_enrich_lock_last_changed
 from .logging_utils import RepeatingLogLimiter
-from .models import SEVERITY_RANK, AnomalyFinding, CompoundFinding, FindingAction
+from .models import (
+    SEVERITY_RANK,
+    STATE_AFTER_SERVICE,
+    AnomalyFinding,
+    CompoundFinding,
+    FindingAction,
+)
 from .network_audit import NetworkAuditReport, build_report, empty_report
 from .network_inventory import (
     ROUTER_SOURCE,
@@ -1368,12 +1374,76 @@ class SentinelEngine:
         if action_outcome is not None:
             if (line := action_line(action_outcome, self._hass)) is not None:
                 kwargs["action_line"] = line
-            if action_outcome["status"] == "success":
-                # Every action ran: the push offers no button to run them again.
+            if action_outcome["status"] == "success" and not any(
+                result.get("not_confirmed") for result in action_outcome["actions"]
+            ):
+                # Every action ran and shows: the push offers no button to run
+                # them again, and one to put them back.
                 kwargs["acted"] = True
         return kwargs
 
-    def _no_longer_due(self, finding: AnomalyFinding) -> str | None:
+    def leave_on(self, entity_ids: list[str]) -> None:
+        """
+        Leave devices an Undo turned back on alone, as the user asked.
+
+        Only while everyone is away: with someone home there is no trip to
+        leave them alone for, and the entry would carry into the next one.
+        """
+        if self._everyone_away_now():
+            self._plug_rule.leave_on(entity_ids)
+
+    def undo_allowed(self, away_since: str | None) -> bool:
+        """
+        Return False for an Undo of an action taken on an earlier trip.
+
+        Everyone came home and left again since: turning the plug on now
+        would be in an empty home the alert was not about. With someone home,
+        or on the same trip, the Undo stands.
+        """
+        started = self._plug_rule.trip_start
+        return started is None or started.isoformat() == away_since
+
+    async def _confirm(self, action_outcome: dict[str, Any] | None) -> None:
+        """
+        Note on *action_outcome* the targets that do not show the change (#789).
+
+        A call Home Assistant answered is no proof the device acted. Read
+        once the alert is about to go out, after the cooldown was saved, and
+        once more after a short wait for a device that reports late. The
+        alert then says so and keeps its Execute button.
+        """
+        if action_outcome is None:
+            return
+
+        def _pending() -> dict[int, list[str]]:
+            pending: dict[int, list[str]] = {}
+            for index, result in enumerate(action_outcome["actions"]):
+                expected = STATE_AFTER_SERVICE.get(result.get("service", ""))
+                if result.get("status") != "ok" or expected is None:
+                    continue
+                late = [
+                    entity_id
+                    for entity_id in result["entity_ids"]
+                    if getattr(self._hass.states.get(entity_id), "state", None)
+                    != expected
+                ]
+                if late:
+                    pending[index] = late
+            return pending
+
+        if not _pending():
+            return
+        await asyncio.sleep(_ACTION_CONFIRM_WAIT_S)
+        for index, late in _pending().items():
+            action_outcome["actions"][index]["not_confirmed"] = late
+            LOGGER.warning(
+                "Sentinel ran %s, but %s did not report the change within %g s.",
+                action_outcome["actions"][index]["service"],
+                ", ".join(late),
+                _ACTION_CONFIRM_WAIT_S,
+            )
+
+    def _no_longer_due(self, finding: AnomalyFinding) -> str | None:  # noqa: PLR0911
         """
         Return why *finding*'s action must not run now, or None (#789).
 
@@ -1390,6 +1460,10 @@ class SentinelEngine:
         started = self._plug_rule.trip_start
         if started is None or started.isoformat() != finding.evidence.get("away_since"):
             return "the trip it was found on has ended"
+        for action in executable_actions(finding):
+            for entity_id in action.entity_ids:
+                if self._plug_rule.is_left_on(entity_id):
+                    return f"{entity_id} was turned back on with Undo"
         people = self._hass.states.async_all("person")
         zones = zone_states(self._hass.states.async_all("zone"))
         if not people:
@@ -1457,6 +1531,9 @@ class SentinelEngine:
                 "execution_id": execution_id,
             }
         outcome = await self._auto_execute(finding, execution_id)
+        # When the calls were over: an Undo leaves alone a device that
+        # changed again after this.
+        outcome["finished_at"] = dt_util.utcnow().isoformat()
         if execution_id is not None and outcome_may_have_acted(outcome):
             self._execution_service.commit_auto_execute(execution_id, now)
         return outcome
@@ -3315,6 +3392,8 @@ class SentinelEngine:
                 explainer, finding, triage_reason_code_value
             )
 
+        # Before the last look at the level: it can wait a few seconds.
+        await self._confirm(action_outcome)
         if self._is_passive():
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
@@ -3343,6 +3422,7 @@ class SentinelEngine:
             exec_result.execution_id or "",
             explanation,
             _delivered_reason(reason, sent=sent),
+            action_outcome=action_outcome,
         ):
             return True
         await _append_finding_audit(
@@ -3524,6 +3604,8 @@ class SentinelEngine:
         explanation = None
         if (explainer := self._explainer_for(explain_enabled, best)) is not None:
             explanation = await self._async_explanation(explainer, best, None)
+        # With the other waits, before what the push names is worked out.
+        await self._confirm(action_outcome)
 
         # A partner the policy would auto-execute is never named: holding it
         # would delay its action by the prompt TTL.  It is shown on its own.
@@ -3640,6 +3722,7 @@ class SentinelEngine:
             explanation,
             _delivered_reason(SUPPRESSION_REASON_NOT_SUPPRESSED, sent=sent),
             named_anomaly_ids=[constituent.anomaly_id for constituent in named],
+            action_outcome=action_outcome,
         ):
             return True
         await _append_finding_audit(
@@ -3675,6 +3758,9 @@ _ACTION_CALL_TIMEOUT_S = 10.0
 # How long a call the engine's stop cancelled is given to end. Shorter than
 # the stop's own wait (CANCEL_WAIT_S), whose repeat cancel would cut it off.
 _ACTION_CANCEL_GRACE_S = 1.0
+# How long a target that does not yet show an action's change is given before
+# the alert says so. Waited after the cooldown is saved, never before it.
+_ACTION_CONFIRM_WAIT_S = 3.0
 # Every automatic call still running, with its service and targets: held
 # from the moment it is made, so its result is always collected, a second
 # call on a device is refused while the first runs, and a stop ends them.

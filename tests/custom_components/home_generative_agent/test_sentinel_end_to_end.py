@@ -732,6 +732,7 @@ async def test_live_auto_execute_failure_does_not_consume_retry(
             }
         ],
         "execution_id": first_outcome["execution_id"],
+        "finished_at": first_outcome["finished_at"],
     }
     assert second_outcome == {
         "status": "success",
@@ -744,6 +745,7 @@ async def test_live_auto_execute_failure_does_not_consume_retry(
             }
         ],
         "execution_id": second_outcome["execution_id"],
+        "finished_at": second_outcome["finished_at"],
     }
 
 
