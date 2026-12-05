@@ -38,6 +38,10 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
+# Finding types that always get their own push (see correlate()), besides
+# the network posture types.
+_KEPT_APART_TYPES: frozenset[str] = frozenset({"plug_on_while_away"})
+
 # Rule-type pairs that are considered complementary and should be correlated
 # even when they share no area or entity overlap.  Each entry is a frozenset
 # of exactly two rule-type strings.
@@ -232,8 +236,19 @@ class SentinelCorrelator:
         # are often high severity with high confidence; grouped with a live
         # finding on the same lock they would win the "best constituent" pick
         # and swallow the event.
+        # A plug left on while away is kept apart too: a compound push shows
+        # one constituent and acts on it alone, so grouped with an open door
+        # in the same room the plug alert went unseen while its cooldown ran,
+        # and its turn-off would never run (#789).
         posture = [f for f in findings if f.type in NETWORK_RULE_TYPES]
-        findings = [f for f in findings if f.type not in NETWORK_RULE_TYPES]
+        # Last, after the event groups: a run's triage and explanation budget
+        # goes to a door or a stranger before a plug.
+        apart = [f for f in findings if f.type in _KEPT_APART_TYPES]
+        findings = [
+            f
+            for f in findings
+            if f.type not in NETWORK_RULE_TYPES and f.type not in _KEPT_APART_TYPES
+        ]
 
         groups = _build_groups(findings)
         groups = _eject_camera_area_violations(groups)
@@ -246,4 +261,5 @@ class SentinelCorrelator:
                 compound = CompoundFinding.from_findings(group)
                 output.append(compound)
 
+        output.extend(apart)
         return output

@@ -9,7 +9,7 @@ their own. See [RELEASING.md](RELEASING.md).
 
 ### Added
 
-- **Sentinel can tell you when a plug is left on in an empty home** ([#789](https://github.com/goruck/home-generative-agent/issues/789)). Pick smart plugs in Sentinel's Advanced setup (**Plugs to watch while everyone is away**), for example a tumble drier or an iron. Listed plugs that are still on once everyone has been away 10 minutes (adjustable) raise one alert per room, such as "Drier, Iron are still on and everyone has been away at least 25 min." Off until you pick plugs, and nothing off the list is reported. It needs at least one person entity; a person whose state is unknown or unavailable is not counted as away, but a tracker blip does not start the wait over. Sentinel does not turn the plug off itself yet: this is the first rule built for automatic actions, which are still not available.
+- **Sentinel can tell you when a plug is left on in an empty home** ([#789](https://github.com/goruck/home-generative-agent/issues/789)). Pick smart plugs in Sentinel's Advanced setup (**Plugs to watch while everyone is away**), for example a tumble drier or an iron. Listed plugs that are still on once everyone has been away 10 minutes (adjustable) raise one alert per room, such as "Drier, Iron are still on and everyone has been away at least 25 min." Off until you pick plugs, and nothing off the list is reported. It needs at least one person entity; a person whose state is unknown or unavailable is not counted as away, but a tracker blip does not start the wait over. A plug alert always gets its own push, never folded into another alert from the same room. Sentinel does not turn the plug off itself yet: this is the first rule built for automatic actions, which are still not available.
 
 ### Fixed
 

@@ -23,6 +23,10 @@ Design constraints (from sentinel_plan.md §6, §7)
     at or below ``SENTINEL_TRIAGE_BATTERY_FLOOR_PCT`` is not sent at all: it
     notifies with reason_code ``triage_battery_floor`` (``triage_deferred``
     once chat has taken the model this run).
+  - Only for a plug left on while away (#789): ``threshold_min``, the wait
+    the user set, and ``away_min``, how long everyone has been away rounded
+    down to the threshold times a power of two (never below the threshold:
+    the finding exists only once the wait is over).
   - **Never** included: raw entity state values, attribute strings, area
     names, or free-form evidence text.
 * Output schema: ``decision`` (``notify``|``suppress``), ``reason_code``,
@@ -157,6 +161,8 @@ _ALLOWED_EVIDENCE_KEYS: frozenset[str] = frozenset(
         # Low-battery findings only (#1085).
         "battery_level_pct",
         "battery_threshold_pct",
+        # Plug left on while away only (#789).
+        "away_min",
     }
 )
 
@@ -187,6 +193,10 @@ Rules:
 - battery_level_pct is how low the lowest battery is, against the rule's
   battery_threshold_pct. A battery far below the threshold, or nearly empty,
   should be notified: the device may stop working soon.
+- away_min is at least how long everyone has been away, against the
+  threshold_min the user set for a smart plug they asked to be told about.
+  The wait is over: a listed plug still on in an empty home should be
+  notified.
 - If you are uncertain, default to "notify".
 - Return only the JSON object. Do not explain your reasoning."""
 
@@ -522,6 +532,34 @@ def _battery_level(finding: AnomalyFinding) -> list[str]:
     return lines
 
 
+# How long a home has been empty goes in doubling steps from the wait (#789):
+# the triage answer is remembered for the exact prompt, and the time away grows
+# every run, so a fixed step would ask the model again at almost every poll.
+# A week: past that the figure says nothing more.
+_AWAY_MIN_MAX = 7 * 24 * 60
+
+
+def _plug_away_time(finding: AnomalyFinding) -> list[str]:
+    """Return a plug finding's time away and wait as allowlisted lines."""
+    if finding.type != "plug_on_while_away":
+        return []
+    evidence = finding.evidence or {}
+    threshold = _finite_number(evidence.get("threshold_min"))
+    if threshold is None:
+        return []
+    wait = int(max(1.0, min(float(_AWAY_MIN_MAX), threshold)))
+    lines: list[str] = []
+    away = _finite_number(evidence.get("away_min"))
+    if away is not None:
+        # The wait, doubled while the time away still covers it: 10, 20, 40...
+        shown = wait
+        while shown * 2 <= min(away, _AWAY_MIN_MAX):
+            shown *= 2
+        lines.append(f"away_min: {shown}")
+    lines.append(f"threshold_min: {wait}")
+    return lines
+
+
 def triage_memo_key(
     finding: AnomalyFinding, snapshot: FullStateSnapshot
 ) -> tuple[str, str]:
@@ -589,6 +627,9 @@ def _build_prompt(
 
     # How low a low battery is (#1085): numbers only, never sensor names.
     evidence_items.extend(_battery_level(finding))
+
+    # How long a plug has been left on in an empty home (#789): numbers only.
+    evidence_items.extend(_plug_away_time(finding))
 
     evidence_block = ""
     if evidence_items:

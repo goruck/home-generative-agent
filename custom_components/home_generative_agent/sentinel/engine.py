@@ -10,7 +10,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from homeassistant.const import EVENT_STATE_CHANGED, STATE_UNAVAILABLE
+from homeassistant.const import EVENT_STATE_CHANGED, STATE_HOME, STATE_UNAVAILABLE
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -1568,6 +1568,15 @@ class SentinelEngine:
             # Entity was removed — ignore.
             return
 
+        if (
+            self._plug_rule.plugs
+            and new_state.domain == "person"
+            and new_state.state == STATE_HOME
+        ):
+            # Told now, not only at the next snapshot: someone who pops home
+            # and leaves again between two runs still ends the trip (#789).
+            self._plug_rule.note_home(new_state.last_changed)
+
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id
         elif (
@@ -1577,7 +1586,10 @@ class SentinelEngine:
         ):
             # A listed plug turned on: if everyone is away, it is due now. Not
             # an update of one already on: plugs that push their power as
-            # attributes every few seconds would keep Sentinel running.
+            # attributes every few seconds would keep Sentinel running. Nor
+            # one turned on with someone home: it cannot be reported (#789).
+            if not self._everyone_away_now():
+                return
             anomaly_type = PlugOnWhileAwayRule.rule_id
         else:
             anomaly_type = _anomaly_type_for_state(entity_id, new_state)
@@ -1592,6 +1604,22 @@ class SentinelEngine:
         camera_id = new_state.attributes.get("camera_id")
         if isinstance(camera_id, str) and camera_id:
             exclusion_ids.append(camera_id)
+        if (
+            any(
+                self._entity_excluded_for_type(excl_id, anomaly_type)
+                for excl_id in exclusion_ids
+            )
+            and new_state.domain == "person"
+            and self._plug_rule.plugs
+            # Not a GPS update of someone who stays put: #481 keeps those quiet.
+            and getattr(event.data.get("old_state"), "state", None) != new_state.state
+            and not self._entity_excluded_for_type(
+                entity_id, PlugOnWhileAwayRule.rule_id
+            )
+        ):
+            # A person kept from waking the open-entry rule still starts or
+            # ends a plug trip, whose wait timer is set by a run (#789).
+            anomaly_type = PlugOnWhileAwayRule.rule_id
         if any(
             self._entity_excluded_for_type(excl_id, anomaly_type)
             for excl_id in exclusion_ids
@@ -1606,6 +1634,11 @@ class SentinelEngine:
             return
 
         self._trigger_scheduler.enqueue(TriggerRecord(anomaly_type=anomaly_type))
+
+    def _everyone_away_now(self) -> bool:
+        """Return True when there are people and none of them is home now."""
+        people = self._hass.states.async_all("person")
+        return bool(people) and all(person.state != STATE_HOME for person in people)
 
     def _schedule_plug_wake(self) -> None:
         """

@@ -87,10 +87,29 @@ class PlugOnWhileAwayRule:
         self._is_entity_excluded = is_entity_excluded
         # When the current trip started, or None between trips.
         self._away_since: datetime | None = None
+        # The latest time someone was seen home, from the engine's state
+        # events: a return between two snapshots still ends the trip.
+        self._home_seen_at: datetime | None = None
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
         self._warned_untracked: set[str] = set()
+
+    def note_home(self, at: datetime) -> None:
+        """
+        Record that someone was home at *at*, ending a trip that began before.
+
+        The engine calls this on the state event, so a person who comes home
+        and leaves again between two runs, which no snapshot shows, still ends
+        the trip: the next one starts when they left, and its wait with it.
+        """
+        # Never ahead of the clock: a time in the future would hold off every
+        # snapshot until the clock caught up, with nothing said.
+        at = min(dt_util.as_utc(at), dt_util.utcnow())
+        if self._home_seen_at is None or at > self._home_seen_at:
+            self._home_seen_at = at
+        if self._away_since is not None and self._away_since <= at:
+            self._away_since = None
 
     def due_at(self) -> datetime | None:
         """Return when the current trip reaches the delay, or None between trips."""
@@ -149,8 +168,14 @@ class PlugOnWhileAwayRule:
             return False
         if states & _NOT_KNOWN:
             return False
+        home_seen = self._home_seen_at
+        if home_seen is not None and now <= home_seen:
+            # Taken before someone was seen home: it shows a trip that ended.
+            return False
         if self._away_since is None:
-            self._away_since = min(now, _last_departure(people) or now)
+            start = min(now, _last_departure(people) or now)
+            # Never before the last time someone was home.
+            self._away_since = start if home_seen is None else max(start, home_seen)
         return True
 
     def _warn_untracked(self, people: list[SnapshotEntity]) -> None:

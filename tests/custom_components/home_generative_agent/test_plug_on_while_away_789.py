@@ -35,11 +35,22 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.core.subentry_resolver import (
     resolve_runtime_options,
 )
+from custom_components.home_generative_agent.flows.sentinel_subentry_flow import (
+    _away_plug_delay,
+    _away_plugs,
+)
+from custom_components.home_generative_agent.sentinel.correlator import (
+    SentinelCorrelator,
+)
 from custom_components.home_generative_agent.sentinel.engine import SentinelEngine
 from custom_components.home_generative_agent.sentinel.execution import (
     SentinelExecutionService,
 )
-from custom_components.home_generative_agent.sentinel.models import FindingAction
+from custom_components.home_generative_agent.sentinel.models import (
+    AnomalyFinding,
+    CompoundFinding,
+    FindingAction,
+)
 from custom_components.home_generative_agent.sentinel.notifier import (
     _persistent_message,
     _plug_on_while_away_mobile_message,
@@ -51,6 +62,11 @@ from custom_components.home_generative_agent.sentinel.suppression import (
     SuppressionState,
     register_finding,
     should_suppress,
+)
+from custom_components.home_generative_agent.sentinel.triage import (
+    _SYSTEM_PROMPT,
+    _build_prompt,
+    triage_memo_key,
 )
 from custom_components.home_generative_agent.snapshot.schema import (
     FullStateSnapshot,
@@ -720,9 +736,27 @@ def test_the_engine_builds_the_rule_from_the_settings(
     assert rule._delay == timedelta(minutes=delay)
 
 
-def _state_event(entity_id: str, state: str, *, old: str = "off") -> Any:
+def _hass(**people: str) -> Any:
+    """Return a hass whose state machine holds only these people."""
+    hass = MagicMock()
+    hass.states.async_all.side_effect = lambda domain: (
+        [MagicMock(entity_id=pid, state=state) for pid, state in people.items()]
+        if domain == "person"
+        else []
+    )
+    return hass
+
+
+_AWAY = {"person.ann": "not_home"}
+
+
+def _state_event(
+    entity_id: str, state: str, *, old: str = "off", changed: datetime = _START
+) -> Any:
     new_state = MagicMock()
     new_state.state = state
+    new_state.domain = entity_id.split(".", 1)[0]
+    new_state.last_changed = changed
     new_state.attributes = {}
     old_state = MagicMock()
     old_state.state = old
@@ -738,7 +772,7 @@ def _state_event(entity_id: str, state: str, *, old: str = "off") -> Any:
 def test_an_excluded_plug_turning_on_does_not_wake_sentinel() -> None:
     """The #481 contract: an excluded entity wakes nothing."""
     engine = _engine(
-        object(),
+        _hass(**_AWAY),
         {
             CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
             CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {"plug_on_while_away": [_DRIER]},
@@ -750,7 +784,7 @@ def test_an_excluded_plug_turning_on_does_not_wake_sentinel() -> None:
 
 def test_a_listed_plug_turning_on_wakes_sentinel() -> None:
     """Not one off the list, not one turning off, not an update of one on."""
-    engine = _engine(object(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
     queue = engine._trigger_scheduler._queue
 
     engine._on_state_changed(_state_event("switch.freezer", "on"))
@@ -905,3 +939,408 @@ def test_a_plug_that_comes_on_later_is_not_held_by_the_first_ones_cooldown() -> 
 
     assert held_alone.reason_code == "entity_cooldown"
     assert not with_new.suppress
+
+
+# ---------------------------------------------------------------------------
+# Review round 4: trip events, grouping, triage, untested branches
+# ---------------------------------------------------------------------------
+
+
+def test_a_return_between_two_snapshots_ends_the_trip() -> None:
+    """Home and gone again before the next run: the wait starts over."""
+    rule = _rule(delay_min=10)
+    assert rule.evaluate(_snapshot(0)) == []
+    # Ann is home at minute 8 and leaves at minute 9; no run saw her home.
+    rule.note_home(_START + timedelta(minutes=8))
+    assert rule.due_at() is None
+
+    assert rule.evaluate(_snapshot(12, left=9)) == []
+    assert rule.due_at() == _START + timedelta(minutes=19)
+    later = rule.evaluate(_snapshot(19, left=9))
+    assert later[0].evidence["away_min"] == 10
+
+
+def test_a_snapshot_taken_before_someone_came_home_reports_nothing() -> None:
+    """A run still going when the home event arrived must not restart the trip."""
+    rule = _rule(delay_min=0)
+    rule.evaluate(_snapshot(0))
+    rule.note_home(_START + timedelta(minutes=30))
+
+    assert rule.evaluate(_snapshot(20)) == []
+    assert rule.due_at() is None
+
+
+def test_a_departure_before_the_last_return_does_not_start_the_trip() -> None:
+    """A person's last change older than a seen return: the return counts."""
+    rule = _rule(delay_min=10)
+    rule.note_home(_START + timedelta(minutes=5))
+    assert rule.evaluate(_snapshot(6, left=0)) == []
+    assert rule.due_at() == _START + timedelta(minutes=15)
+
+
+def test_coming_home_during_a_pause_ends_the_trip() -> None:
+    """Paused by an unknown tracker, then home: the next trip is a new one."""
+    rule = _rule(delay_min=10)
+    first = rule.evaluate(_snapshot(10))
+    assert first
+    assert rule.evaluate(_snapshot(15, people={"person.ann": "unknown"}, left=15)) == []
+    assert rule.due_at() is not None
+
+    assert rule.evaluate(_snapshot(16, people={"person.ann": "home"}, left=16)) == []
+    assert rule.due_at() is None
+    again = rule.evaluate(_snapshot(40, left=20))
+    assert again[0].anomaly_id != first[0].anomaly_id
+    assert again[0].evidence["away_min"] == 20
+
+
+def test_an_unknown_tracker_before_any_trip_starts_none() -> None:
+    """Unknown first: no trip is started, so none is resumed later."""
+    rule = _rule(delay_min=10)
+    assert rule.evaluate(_snapshot(30, people={"person.ann": "unknown"})) == []
+    assert rule.due_at() is None
+
+
+@pytest.mark.parametrize("attributes", [{"device_trackers": ["device_tracker.p"]}, {}])
+def test_an_ordinary_tracker_blip_is_not_called_untracked(
+    attributes: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only a person with an empty tracker list is named, not every blip."""
+    snapshot = _snapshot(0, people={"person.ann": "unknown"})
+    snapshot["entities"][0]["attributes"] = attributes
+    with caplog.at_level("WARNING"):
+        _rule(delay_min=0).evaluate(snapshot)
+    assert "no device tracker" not in caplog.text
+
+
+def test_each_untracked_person_is_named_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two people with no tracker: two warnings, once each."""
+    snapshot = _snapshot(0, people={"person.kid": "unknown", "person.gran": "unknown"})
+    for entity in snapshot["entities"]:
+        if entity["domain"] == "person":
+            entity["attributes"] = {"device_trackers": []}
+    rule = _rule(delay_min=0)
+    with caplog.at_level("WARNING"):
+        rule.evaluate(snapshot)
+        rule.evaluate(snapshot)
+    assert caplog.text.count("person.kid has no device tracker") == 1
+    assert caplog.text.count("person.gran has no device tracker") == 1
+
+
+def test_a_long_list_names_as_many_as_fit_and_counts_the_rest() -> None:
+    """The count is exact: the names shown plus the count make the list."""
+    plugs = {f"switch.plug_with_a_long_name_{i}": "on" for i in range(8)}
+    finding = _rule(delay_min=0, plugs=tuple(plugs)).evaluate(
+        _snapshot(25, plugs=plugs)
+    )[0]
+    msg = _plug_on_while_away_mobile_message(finding, cap=120)
+    listed = msg.split(" are still on")[0]
+    names, _, more = listed.rpartition(" +")
+    assert len(names.split(", ")) + int(more) == 8
+
+
+def test_a_first_name_too_long_among_several_keeps_the_count_and_the_time() -> None:
+    """Shortened first name, then the count of the others, then the sentence."""
+    long_plug = "switch.a_" + "long_name_" * 12
+    plugs = {long_plug: "on", "switch.b": "on"}
+    finding = _rule(delay_min=0, plugs=tuple(plugs)).evaluate(
+        _snapshot(25, plugs=plugs)
+    )[0]
+    msg = _plug_on_while_away_mobile_message(finding, cap=100)
+    assert len(msg) <= 100
+    assert "… +1 are still on" in msg
+    assert msg.endswith("everyone has been away at least 25 min.")
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ([_DRIER, _DRIER, "light.lamp", 3, "switch.iron"], [_DRIER, "switch.iron"]),
+        ("switch.drier", []),
+        (None, []),
+    ],
+)
+def test_the_stored_plug_list_is_normalized(stored: Any, expected: list[str]) -> None:
+    """Switches only, each once, in the order picked."""
+    assert _away_plugs({CONF_SENTINEL_AWAY_PLUGS: stored}) == expected
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [(0, 1), (-5, 1), (25.6, 25), ("x", 10), (float("inf"), 10), (None, 1)],
+)
+def test_the_stored_delay_is_normalized(stored: Any, expected: int) -> None:
+    """At least one whole minute; the default for what is no number."""
+    assert _away_plug_delay({CONF_SENTINEL_AWAY_PLUG_DELAY_MIN: stored}) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_trip_already_reported_arms_no_wake(hass: HomeAssistant) -> None:
+    """A run that saw the wait end reported it: no timer, an old one cancelled."""
+    engine = _engine(hass, {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    start = dt_util.utcnow() - timedelta(minutes=20)
+    engine._plug_rule._away_since = start
+    engine._plug_rule.evaluated_at = start + timedelta(minutes=5)
+    engine._schedule_plug_wake()
+    assert engine._plug_wake is not None
+
+    for seen in (start + timedelta(minutes=10), start + timedelta(minutes=15)):
+        engine._plug_rule.evaluated_at = seen
+        engine._schedule_plug_wake()
+        assert engine._plug_wake is None
+        assert engine._plug_wake_at is None
+
+
+def test_a_person_coming_home_ends_the_trip_at_once() -> None:
+    """Told by the state event, before any run sees it."""
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine._plug_rule.evaluate(_snapshot(0))
+    assert engine._plug_rule.due_at() is not None
+
+    engine._on_state_changed(
+        _state_event("person.ann", "home", old="not_home", changed=_START)
+    )
+    assert engine._plug_rule.due_at() is None
+
+
+def test_a_plug_turning_on_with_someone_home_does_not_wake_sentinel() -> None:
+    """It cannot be reported, so it costs no run; nor with no people at all."""
+    for hass in (_hass(**{"person.ann": "home"}), _hass()):
+        engine = _engine(hass, {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+        engine._on_state_changed(_state_event(_DRIER, "on"))
+        assert engine._trigger_scheduler._queue == []
+
+
+def test_a_person_kept_from_the_open_entry_rule_still_wakes_the_plug_rule() -> None:
+    """Excluded for open entry, not for plugs: the trip still wakes Sentinel."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {
+                "open_entry_while_away": ["person.ann"]
+            },
+        },
+    )
+    engine._on_state_changed(_state_event("person.ann", "not_home", old="home"))
+    assert [r.anomaly_type for r in engine._trigger_scheduler._queue] == [
+        "plug_on_while_away"
+    ]
+
+
+def test_a_person_excluded_everywhere_still_wakes_nothing() -> None:
+    """The #481 contract holds: excluded for plugs too, no wake-up."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {"*": ["person.ann"]},
+        },
+    )
+    engine._on_state_changed(_state_event("person.ann", "not_home", old="home"))
+    assert engine._trigger_scheduler._queue == []
+
+
+def test_a_plug_alert_is_never_grouped_with_a_door_in_the_same_room() -> None:
+    """Grouped, only the door was shown while the plug's cooldown ran."""
+    plug = _rule(delay_min=0).evaluate(_snapshot(25))[0]
+    door = AnomalyFinding(
+        anomaly_id="door-1",
+        type="open_entry_while_away",
+        severity="high",
+        confidence=0.9,
+        triggering_entities=["binary_sensor.utility_door"],
+        evidence={"area": plug.evidence["area"]},
+        suggested_actions=["close_entry"],
+        is_sensitive=False,
+    )
+    output = SentinelCorrelator().correlate([door, plug])
+    assert not any(isinstance(item, CompoundFinding) for item in output)
+    assert plug in output
+    assert door in output
+
+
+def _away_lines(delay: int, minutes: int) -> list[str]:
+    rule = _rule(delay_min=delay)
+    rule.evaluate(_snapshot(0))
+    prompt = _build_prompt(rule.evaluate(_snapshot(minutes))[0], _snapshot(minutes))
+    return [
+        line.strip()
+        for line in prompt.splitlines()
+        if line.strip().startswith(("away_min", "threshold_min"))
+    ]
+
+
+def test_triage_is_told_how_long_the_home_has_been_empty() -> None:
+    """Numbers only, in doubling steps so the next poll keeps the answer."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    at_25 = rule.evaluate(_snapshot(25))[0]
+    at_39 = rule.evaluate(_snapshot(39))[0]
+    at_41 = rule.evaluate(_snapshot(41))[0]
+    snapshot = _snapshot(25)
+
+    prompt = _build_prompt(at_25, snapshot)
+    assert "away_min: 20" in prompt
+    assert "threshold_min: 10" in prompt
+    assert "drier" not in prompt.lower()
+    assert triage_memo_key(at_25, snapshot) == triage_memo_key(at_39, snapshot)
+    assert triage_memo_key(at_25, snapshot) != triage_memo_key(at_41, snapshot)
+
+
+@pytest.mark.parametrize(
+    ("delay", "minutes", "away"),
+    [(7, 7, 7), (7, 13, 7), (7, 14, 14), (1, 1, 1), (10, 10, 10), (10, 300, 160)],
+)
+def test_triage_never_sees_a_wait_that_is_not_over(
+    delay: int, minutes: int, away: int
+) -> None:
+    """The finding exists once the wait is over; the figure must say so."""
+    assert _away_lines(delay, minutes) == [
+        f"away_min: {away}",
+        f"threshold_min: {delay}",
+    ]
+
+
+@pytest.mark.parametrize(("threshold", "shown"), [(0.5, 1), (20_000, 10080)])
+def test_triage_bounds_the_wait(threshold: float, shown: int) -> None:
+    """A wait under a minute reads as one; past a week, as a week."""
+    finding = _rule(delay_min=0).evaluate(_snapshot(25))[0]
+    finding.evidence["threshold_min"] = threshold
+    assert f"threshold_min: {shown}" in _build_prompt(finding, _snapshot(25))
+
+
+def test_triage_is_told_a_listed_plug_left_on_should_be_notified() -> None:
+    """The system prompt explains the two figures."""
+    assert "away_min is at least how long everyone has been away" in _SYSTEM_PROMPT
+
+
+def test_triage_caps_the_time_away_at_a_week() -> None:
+    """A trip of a month reads as the last step under a week."""
+    lines = _away_lines(10, 40 * 24 * 60)
+    assert lines == ["away_min: 5120", "threshold_min: 10"]
+
+
+def test_triage_gets_no_plug_figures_without_a_wait_or_for_other_types() -> None:
+    """Nothing half-said, and nothing on another finding."""
+    finding = _rule(delay_min=0).evaluate(_snapshot(25))[0]
+    finding.evidence.pop("threshold_min")
+    prompt = _build_prompt(finding, _snapshot(25))
+    assert "away_min" not in prompt
+    assert "threshold_min" not in prompt
+
+    door = AnomalyFinding(
+        anomaly_id="door-1",
+        type="open_entry_while_away",
+        severity="high",
+        confidence=0.9,
+        triggering_entities=["binary_sensor.utility_door"],
+        evidence={"away_min": 30, "threshold_min": 10},
+        suggested_actions=["close_entry"],
+        is_sensitive=False,
+    )
+    prompt = _build_prompt(door, _snapshot(25))
+    assert "away_min" not in prompt
+    assert "threshold_min" not in prompt
+
+
+def test_a_later_home_time_is_kept_over_an_earlier_one() -> None:
+    """An older home event arriving late does not move the time back."""
+    rule = _rule(delay_min=0)
+    rule.note_home(_START + timedelta(minutes=30))
+    rule.note_home(_START + timedelta(minutes=10))
+    assert rule.evaluate(_snapshot(20)) == []
+
+
+def test_a_home_time_before_the_trip_began_keeps_the_trip() -> None:
+    """Someone home before the last person left says nothing of this trip."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(15, left=5))
+    rule.note_home(_START + timedelta(minutes=4))
+    assert rule.due_at() == _START + timedelta(minutes=15)
+    assert rule.evaluate(_snapshot(16, left=5))
+
+
+def test_coming_home_while_paused_ends_the_trip() -> None:
+    """Told by the event while the tracker is unknown: the trip is over."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(10))
+    rule.evaluate(_snapshot(15, people={"person.ann": "unknown"}, left=15))
+    rule.note_home(_START + timedelta(minutes=16))
+    assert rule.due_at() is None
+    assert rule.evaluate(_snapshot(16, people={"person.ann": "unknown"}, left=16)) == []
+    assert rule.evaluate(_snapshot(16, left=16)) == []
+
+
+def test_a_home_time_ahead_of_the_clock_is_taken_as_now(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A clock set back later must not silence the rule until it catches up."""
+    monkeypatch.setattr(
+        "custom_components.home_generative_agent.sentinel.rules."
+        "plug_on_while_away.dt_util.utcnow",
+        lambda: _START,
+    )
+    rule = _rule(delay_min=0)
+    rule.note_home(_START + timedelta(days=1))
+    assert rule._home_seen_at == _START
+    assert rule.evaluate(_snapshot(5, left=1))
+
+
+def test_no_plugs_listed_leaves_person_events_as_they_were() -> None:
+    """No trip, no wake-up for plugs, no exclusion bypass."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {
+                "open_entry_while_away": ["person.ann"]
+            }
+        },
+    )
+    engine._on_state_changed(_state_event("person.ann", "home", old="not_home"))
+    engine._on_state_changed(_state_event("person.ann", "not_home", old="home"))
+    assert engine._trigger_scheduler._queue == []
+    assert engine._plug_rule._home_seen_at is None
+
+
+def test_a_gps_update_of_an_excluded_person_wakes_nothing() -> None:
+    """#481: a person who stays put, with new coordinates, stays quiet."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS: {
+                "open_entry_while_away": ["person.ann"]
+            },
+        },
+    )
+    engine._on_state_changed(_state_event("person.ann", "not_home", old="not_home"))
+    assert engine._trigger_scheduler._queue == []
+
+
+def test_plug_alerts_come_after_the_event_groups() -> None:
+    """A run's triage and explanation budget reaches a door before a plug."""
+    plug = _rule(delay_min=0).evaluate(_snapshot(25))[0]
+    door = AnomalyFinding(
+        anomaly_id="door-1",
+        type="open_entry_while_away",
+        severity="high",
+        confidence=0.9,
+        triggering_entities=["binary_sensor.utility_door"],
+        evidence={"area": plug.evidence["area"]},
+        suggested_actions=["close_entry"],
+        is_sensitive=False,
+    )
+    network = AnomalyFinding(
+        anomaly_id="net-1",
+        type="network_unknown_device_joined",
+        severity="medium",
+        confidence=0.9,
+        triggering_entities=[],
+        evidence={"area": plug.evidence["area"]},
+        suggested_actions=[],
+        is_sensitive=False,
+    )
+    output = SentinelCorrelator().correlate([plug, door, network])
+    assert output == [network, door, plug]
