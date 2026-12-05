@@ -1315,9 +1315,12 @@ class SentinelEngine:
         trigger_source: str,
         *,
         constituent_reasons: dict[str, str] | None = None,
+        audit: bool = True,
     ) -> bool:
         """
         Stop a dispatch that level 0 overtook, undoing what it already wrote.
+
+        ``audit=False`` when an action's record already says so.
 
         The cooldowns and prompt were registered before triage and the
         explanation ran; left in place they would mute other devices of the
@@ -1338,6 +1341,7 @@ class SentinelEngine:
             window,
             trigger_source,
             constituent_reasons=constituent_reasons,
+            audit=audit,
         )
 
     def _canary_kwargs(
@@ -1379,6 +1383,11 @@ class SentinelEngine:
         """
         if finding.type != PlugOnWhileAwayRule.rule_id:
             return None
+        # Someone who came home and left again since the finding was built
+        # ended its trip: the new one has its own wait.
+        started = self._plug_rule.trip_start
+        if started is None or started.isoformat() != finding.evidence.get("away_since"):
+            return "the trip it was found on has ended"
         people = self._hass.states.async_all("person")
         zones = zone_states(self._hass.states.async_all("zone"))
         if not people:
@@ -1434,6 +1443,11 @@ class SentinelEngine:
         Before the cooldown save, the explanation and the push: a stop, or
         level 0 set meanwhile, then leaves the record of what was done. True
         when it was written; the dispatch finishes it once the alert is out.
+
+        Kept in memory here and written with the next save (the store's close
+        writes it too): nothing waits between the action and the cooldown
+        being registered and saved, so a stop cannot land there and leave the
+        reloaded engine to act again (#988).
         """
         if (
             action_outcome is None
@@ -1453,9 +1467,22 @@ class SentinelEngine:
             action_outcome=action_outcome,
             autonomy_level_at_decision=autonomy,
             trigger_source=trigger_source,
+            defer_save=True,
             **notification,
         )
         return True
+
+    async def _abandon_after_action(
+        self, execution_id: str | None, *, recorded: bool
+    ) -> bool:
+        """
+        Finish an action's record when level 0 overtook its alert (#789).
+
+        Returns True when the record now says so, and no second one is due.
+        """
+        return recorded and await self._audit_store.async_complete_action_record(
+            execution_id or "", None, SUPPRESSION_REASON_AUTONOMY_PASSIVE
+        )
 
     # ---------------------------------------------------------------------- #
     # Lifecycle
@@ -1609,8 +1636,16 @@ class SentinelEngine:
         sees the finding as new and runs the actions. Once one has run, the
         outcome is kept, so nothing is actuated twice.
         """
+
+        def refuses(effect: str) -> bool:
+            # Asked again right before each call is made: a person coming
+            # home in between is seen (#789).
+            return self._action_refused(effect) or (
+                self._no_longer_due(finding) is not None
+            )
+
         outcome = await _auto_execute_finding(
-            self._hass, finding, execution_id, refuses=self._action_refused
+            self._hass, finding, execution_id, refuses=refuses
         )
         # Only a stop ends the run. A level lowered before the first call
         # also leaves every action "stopped": that finding is then sent and
@@ -3226,6 +3261,9 @@ class SentinelEngine:
                 now,
                 cooldown_type,
                 trigger_source,
+                audit=not await self._abandon_after_action(
+                    exec_result.execution_id, recorded=recorded
+                ),
             )
         sent = self._last_dispatch_sent = await self._notifier.async_notify(
             finding,
@@ -3484,6 +3522,9 @@ class SentinelEngine:
                 cooldown_type,
                 trigger_source,
                 constituent_reasons=reasons,
+                audit=not await self._abandon_after_action(
+                    exec_result.execution_id, recorded=recorded
+                ),
             )
         sent = await self._notifier.async_notify(
             best,
@@ -4063,6 +4104,7 @@ async def _append_finding_audit(  # noqa: PLR0913
     shown_anomaly_id: str | None = None,
     named_anomaly_ids: list[str] | None = None,
     constituent_reasons: dict[str, str] | None = None,
+    defer_save: bool = False,
 ) -> None:
     """Append a finding to audit with suppression reason and execution metadata."""
     await audit_store.async_append_finding(
@@ -4087,4 +4129,5 @@ async def _append_finding_audit(  # noqa: PLR0913
         shown_anomaly_id=shown_anomaly_id,
         named_anomaly_ids=named_anomaly_ids,
         constituent_reasons=constituent_reasons,
+        defer_save=defer_save,
     )

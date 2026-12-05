@@ -117,6 +117,11 @@ class PlugOnWhileAwayRule:
         if self._away_since is not None and self._away_since <= at:
             self._away_since = None
 
+    @property
+    def trip_start(self) -> datetime | None:
+        """Return when the current trip started, or None between trips."""
+        return self._away_since
+
     def due_at(self) -> datetime | None:
         """Return when the current trip reaches the delay, or None between trips."""
         if not self.plugs or self._away_since is None:

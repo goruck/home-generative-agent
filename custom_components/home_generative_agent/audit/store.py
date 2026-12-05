@@ -84,18 +84,35 @@ _ACTED_STATUSES = frozenset(
 )
 
 
+# An automatic action's outcome when no call was made.
+_NOT_TRIED_STATUSES = frozenset({"stopped", "no_actions"})
+
+
 def _acted(record: dict[str, Any]) -> bool:
-    """Return True when the record's action changed something in the home."""
-    outcome = record.get("action_outcome")
-    return isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
+    """
+    Return True when the record's action changed something in the home.
+
+    Sentinel's own action, or the user's tap on an alert whose automatic
+    action is kept on record beside it (``response_outcome``, #789).
+    """
+    return any(
+        isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
+        for outcome in (record.get("action_outcome"), record.get("response_outcome"))
+    )
 
 
 def _automatic(record: dict[str, Any]) -> bool:
-    """Return True when the record's outcome is that of an automatic action."""
+    """
+    Return True when the record's outcome is that of an automatic action.
+
+    One that was tried: an outcome with every call refused ("stopped") did
+    nothing, and a tap on that alert is recorded like any other.
+    """
     outcome = record.get("action_outcome")
     return (
         isinstance(outcome, dict)
         and isinstance(outcome.get("actions"), list)
+        and outcome.get("status") not in _NOT_TRIED_STATUSES
         and record.get("execution_id") is not None
         and outcome.get("execution_id") == record.get("execution_id")
     )
@@ -260,6 +277,7 @@ class AuditStore:
         shown_anomaly_id: str | None = None,
         named_anomaly_ids: list[str] | None = None,
         constituent_reasons: Mapping[str, str] | None = None,
+        defer_save: bool = False,
     ) -> None:
         """
         Append a finding audit record.
@@ -268,7 +286,9 @@ class AuditStore:
         showed (its buttons answer for it alone) and *named_anomaly_ids* the
         partners its "Also: ..." line named. *constituent_reasons* maps each
         constituent's anomaly id to its own suppression reason code, so a
-        push that left a partner out says why (issue #732).
+        push that left a partner out says why (issue #732). With
+        *defer_save* the record is kept in memory and written with the next
+        save, so the caller is not suspended here.
         """
         if self._refuses("finding record"):
             return
@@ -304,7 +324,7 @@ class AuditStore:
         self._records.append(record.__dict__)
         if len(self._records) > self._max_records:
             self._evict_one()
-        await self._async_persist(now=action_outcome is not None)
+        await self._async_persist(now=action_outcome is not None and not defer_save)
 
     async def async_complete_action_record(
         self,

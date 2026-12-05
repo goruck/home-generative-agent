@@ -1287,6 +1287,14 @@ Since step 6 this also covers `radio_new_device_joined`, and since step 7 `netwo
 
 **How to apply:** When a second rule gets an action (for example `lock.lock` on an unlocked door while away), add its live check to `_no_longer_due` in the same PR, with a test that the action is not run once the condition no longer holds.
 
+Three more things hold only because the plug rule is the one rule with an action, and are due in that same PR (review of #789 step 4, 2026-12-05):
+
+- `acted` (`SentinelEngine._notice_kwargs`) means every entry in `finding.actions` ran, and `_build_actions` then drops Execute, which hands `finding.suggested_actions` to the agent. A rule that suggests more than it runs would lose the button for the rest; a finding that suggests `arm_alarm` keeps "Arm Alarm" although its action ran.
+- The action line and the canary line name the targets and are appended outside `_redact_if_sensitive`. A sensitive finding with an action would show a device name in the push and the persistent notification.
+- A refused live check lets the alert go out as built, with its cooldown and pending prompt. For the plug rule that is an "everyone is away" alert sent as someone arrives, and after a tracker blip the pending prompt holds the automatic turn-off for its lifetime (240 minutes by default).
+
+**Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
+
 **Effort:** S
 **Priority:** P3
 **Depends on:** None

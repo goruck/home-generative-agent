@@ -372,8 +372,10 @@ class SentinelNotifier:
         now_dt = datetime.now()  # noqa: DTZ005
 
         # Per-finding cooldown: suppress if the same anomaly fired recently.
-        # High-severity always bypasses so security events are never silenced.
-        if severity != "high":
+        # High-severity always bypasses so security events are never silenced,
+        # and so does a push saying what Sentinel did: an action is never
+        # taken with nothing said (#789).
+        if severity != "high" and not action_line:
             last_fired = self._cooldown_times.get(finding.anomaly_id)
             if (
                 last_fired is not None
@@ -2623,6 +2625,11 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
     )
 
 
+# How the engine words the error of a call it never made: a target gone
+# since the gate, a condition that no longer holds, a malformed action.
+_NEVER_CALLED_PREFIXES = ("not called", "not a targeted service call")
+
+
 def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str | None:
     """
     Return the line saying what Sentinel did by itself, or None (#789).
@@ -2641,7 +2648,7 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
         for result in outcome.get("actions", []):
             if result.get("status") in statuses and not str(
                 result.get("error") or ""
-            ).startswith("not called"):
+            ).startswith(_NEVER_CALLED_PREFIXES):
                 by_service.setdefault(result["service"], []).extend(
                     result["entity_ids"]
                 )

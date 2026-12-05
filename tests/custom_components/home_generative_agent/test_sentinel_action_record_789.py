@@ -17,7 +17,11 @@ from unittest.mock import MagicMock
 import pytest
 from homeassistant.core import State
 
+from custom_components.home_generative_agent.audit.store import _acted
 from custom_components.home_generative_agent.const import CONF_SENTINEL_AWAY_PLUGS
+from custom_components.home_generative_agent.core.sentinel_health_sensor import (
+    _compute_kpis,
+)
 from custom_components.home_generative_agent.sentinel.models import (
     AnomalyFinding,
     FindingAction,
@@ -28,7 +32,7 @@ from custom_components.home_generative_agent.sentinel.notifier import (
 )
 
 from .test_audit_schema import _make_store
-from .test_plug_on_while_away_789 import _DRIER, _engine
+from .test_plug_on_while_away_789 import _DRIER, _engine, _snapshot
 from .test_sentinel_end_to_end import (
     _AE_FROZEN_NOW,
     _AE_SNAPSHOT,
@@ -283,7 +287,27 @@ def test_a_plug_is_turned_off_only_while_everyone_is_still_away(
     people: list[State], reason: str | None
 ) -> None:
     engine = _engine(_hass(*people), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
-    assert engine._no_longer_due(_finding()) == reason
+    assert engine._no_longer_due(_trip_finding(engine)) == reason
+
+
+def _trip_finding(engine: Any) -> AnomalyFinding:
+    """Return the finding the plug rule builds for a trip it is on now."""
+    engine._plug_rule._delay = engine._plug_rule._delay * 0
+    return engine._plug_rule.evaluate(_snapshot(30))[0]
+
+
+def test_a_trip_that_ended_since_the_finding_was_built_runs_nothing() -> None:
+    """Home and away again while earlier findings were sent: a new trip."""
+    engine = _engine(
+        _hass(State("person.ann", "not_home")), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]}
+    )
+    finding = _trip_finding(engine)
+    assert engine._no_longer_due(finding) is None
+
+    started = engine._plug_rule.trip_start
+    assert started is not None
+    engine._plug_rule.note_home(started)
+    assert engine._no_longer_due(finding) == "the trip it was found on has ended"
 
 
 def test_other_findings_are_not_rechecked() -> None:
@@ -306,8 +330,9 @@ async def test_someone_back_home_means_no_call_and_nothing_counted() -> None:
     hass = _hass(State("person.ann", "home"))
     engine = _engine(hass, {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
     engine._execution_service = MagicMock()
+    finding = _trip_finding(engine)
 
-    outcome = await engine._run_actions(_finding(), "exec-1", _AE_FROZEN_NOW)
+    outcome = await engine._run_actions(finding, "exec-1", _AE_FROZEN_NOW)
 
     assert outcome["status"] == "stopped"
     assert outcome["actions"][0]["error"] == "not called: person.ann is home"
@@ -318,3 +343,161 @@ async def test_someone_back_home_means_no_call_and_nothing_counted() -> None:
     assert not await engine._record_action(
         _AE_SNAPSHOT, _finding(), MagicMock(execution_id="exec-1"), outcome, 2, "poll"
     )
+
+
+@pytest.mark.asyncio
+async def test_someone_coming_home_as_the_call_is_made_stops_it() -> None:
+    """The condition is read again in the call itself, not only before it."""
+    people = [State("person.ann", "not_home")]
+    hass = MagicMock()
+    hass.states.async_all.side_effect = lambda domain: (
+        list(people) if domain == "person" else []
+    )
+    engine = _engine(hass, {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine._entry_id = None
+    finding = _trip_finding(engine)
+    asked: list[str] = []
+
+    def _refused(effect: str) -> bool:
+        # The engine's own check runs first; Ann comes home right after it.
+        asked.append(effect)
+        people[0] = State("person.ann", "home")
+        return False
+
+    engine._action_refused = _refused  # type: ignore[method-assign]
+    outcome = await engine._auto_execute(finding, "exec-1")
+
+    assert asked
+    assert outcome["status"] == "stopped"
+    hass.services.async_call.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Review fixes: readers of the record, and the push that is always sent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_tap_after_an_action_that_was_not_tried_is_an_ordinary_tap() -> None:
+    """Nothing ran, so Execute was offered and its outcome is the record's."""
+    store = _make_store()
+    stopped = {**_outcome("stopped"), "status": "stopped"}
+    await store.async_append_finding(
+        _AE_SNAPSHOT,
+        _finding(),
+        None,
+        suppression_reason_code="not_suppressed",
+        execution_id="exec-1",
+        action_outcome=stopped,
+    )
+
+    await store.async_update_response("plug-1", _TAP, {"status": "agent_called"})
+
+    record = store._records[-1]
+    assert record["action_outcome"] == {"status": "agent_called"}
+    assert _acted(record)
+
+
+@pytest.mark.asyncio
+async def test_a_users_execute_beside_a_failed_action_protects_the_record() -> None:
+    store = _make_store()
+    failed = {**_outcome("stopped"), "status": "error"}
+    failed["actions"][0]["status"] = "error"
+    await store.async_append_finding(
+        _AE_SNAPSHOT,
+        _finding(),
+        None,
+        suppression_reason_code="not_suppressed",
+        execution_id="exec-1",
+        action_outcome=failed,
+    )
+    await store.async_update_response("plug-1", _TAP, {"status": "agent_called"})
+
+    record = store._records[-1]
+    assert record["action_outcome"]["status"] == "error"
+    assert record["response_outcome"] == {"status": "agent_called"}
+    assert _acted(record)
+    # The failed automatic try and the user's successful one both count.
+    kpis = _compute_kpis(store._records)
+    assert kpis["action_success_rate"] == pytest.approx(50.0)
+
+
+@pytest.mark.asyncio
+async def test_the_early_record_does_not_wait_on_a_save(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is awaited between the action and the cooldown being saved."""
+    store = _make_store()
+    await store.async_append_finding(
+        _AE_SNAPSHOT,
+        _finding(),
+        None,
+        suppression_reason_code="action_before_notice",
+        execution_id="exec-1",
+        action_outcome=_outcome("ok"),
+        defer_save=True,
+    )
+    assert len(store._records) == 1
+    cast("Any", store._store).async_save.assert_not_awaited()
+    cast("Any", store._store).async_delay_save.assert_called_once()
+    del monkeypatch
+
+
+@pytest.mark.asyncio
+async def test_level_zero_set_after_the_action_finishes_the_one_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not a second record for the finding, and none left unfinished."""
+    engine, hass = _make_ae_engine(monkeypatch)
+    audit, notifier = _parts(engine)
+    # Level 0 is set the moment the action has been called.
+    monkeypatch.setattr(
+        engine, "_is_passive", lambda: bool(hass.services.async_call.call_count)
+    )
+
+    await engine._run_once()
+
+    hass.services.async_call.assert_called_once()
+    assert notifier.calls == []
+    acted = [call for call in audit.calls if call["action_outcome"]]
+    assert len(acted) == 1
+    assert acted[0]["suppression_reason_code"] == "autonomy_passive"
+    assert len(audit.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_record_that_is_gone_is_written_again_in_full(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, _hass = _make_ae_engine(monkeypatch)
+    audit, _notifier = _parts(engine)
+
+    async def _gone(*_args: Any, **_kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(audit, "async_complete_action_record", _gone)
+    await engine._run_once()
+
+    assert [call["suppression_reason_code"] for call in audit.calls] == [
+        "action_before_notice",
+        "not_suppressed",
+    ]
+    assert cast("dict[str, Any]", audit.calls[1]["action_outcome"])["status"] == (
+        "success"
+    )
+
+
+def test_a_malformed_action_that_was_never_called_is_not_said_to_be_tried() -> None:
+    outcome = {
+        "status": "error",
+        "actions": [
+            {
+                "service": "switch.turn_off",
+                "entity_ids": [],
+                "status": "error",
+                "error": "not a targeted service call: none was run",
+            }
+        ],
+        "execution_id": "exec-1",
+    }
+    assert action_line(outcome, None) is None
