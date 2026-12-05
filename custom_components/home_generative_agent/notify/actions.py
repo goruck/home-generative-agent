@@ -7,6 +7,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.core import Context
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -128,7 +129,7 @@ class ActionHandler:
             # On its own path: it answers Sentinel's action, not the alert, so
             # the alert's pending finding, hold and other buttons stay as
             # they are, also when the tap is ignored.
-            await self._undo(anomaly_id, payload)
+            await self._undo(anomaly_id, payload, user_id)
             return
         # Claimed before anything is awaited: the first answer to a push is the
         # one that counts, so a tap on another phone while an Execute runs
@@ -251,7 +252,9 @@ class ActionHandler:
         )
         return {"status": "trusted", "device_keys": trusted}
 
-    async def _undo(self, anomaly_id: str, payload: dict[str, Any]) -> None:
+    async def _undo(
+        self, anomaly_id: str, payload: dict[str, Any], user_id: str | None = None
+    ) -> None:
         """
         Turn back on what Sentinel turned off by itself for this alert (#789).
 
@@ -278,15 +281,18 @@ class ActionHandler:
             return
         if (reason := self._undo_refused(record)) is not None:
             LOGGER.info("Undo ignored for %s: %s.", anomaly_id, reason)
+            await self._answer_undo(anomaly_id, "undo_refused", [])
             return
         # Claimed before anything is awaited: a tap on a second phone finds it.
         self._undone.add(execution_id)
         done = False
         try:
-            outcome = await self._undo_calls(anomaly_id, record)
+            outcome = await self._undo_calls(anomaly_id, record, user_id)
             done = outcome["status"] == "undone"
             await self._audit_store.async_record_undo(
-                record, {"action": ACT_UNDO, "payload": payload}, outcome
+                record,
+                {"action": ACT_UNDO, "payload": payload, "user_id": user_id},
+                outcome,
             )
         finally:
             if not done:
@@ -295,16 +301,20 @@ class ActionHandler:
         key = {"undone": "undo_done", "undo_failed": "undo_failed"}.get(
             outcome["status"], "undo_nothing"
         )
+        await self._answer_undo(
+            anomaly_id, key, outcome["failed"] or outcome["turned_on"]
+        )
+
+    async def _answer_undo(
+        self, anomaly_id: str, key: str, entity_ids: list[str]
+    ) -> None:
+        """Send the push that answers an Undo; a failure to send is logged."""
         try:
             await self._async_send_agent_reply(
-                notif_msg(
-                    self._hass,
-                    key,
-                    targets=self._names(outcome["failed"] or outcome["turned_on"]),
-                )
+                notif_msg(self._hass, key, targets=self._names(entity_ids))
             )
         except Exception:
-            # The Undo is done and on record; only the push saying so is not.
+            # What the Undo did is on record; only the push saying so is not.
             LOGGER.warning(
                 "Could not send the answer to an Undo for %s.",
                 anomaly_id,
@@ -321,7 +331,13 @@ class ActionHandler:
         age = dt_util.utcnow() - dt_util.as_utc(notified)
         if not timedelta(0) <= age + _UNDO_CLOCK_SLACK <= _UNDO_MAX_AGE:
             return "the alert is too old"
-        evidence = (record.get("finding") or {}).get("evidence") or {}
+        finding = record.get("finding") or {}
+        # A grouped alert keeps each part's evidence with the part.
+        shown = (record.get("notification") or {}).get("shown_anomaly_id")
+        for part in finding.get("constituent_findings") or []:
+            if part.get("anomaly_id") == shown:
+                finding = part
+        evidence = finding.get("evidence") or {}
         if self.undo_allowed is not None and not self.undo_allowed(
             evidence.get("away_since")
         ):
@@ -353,6 +369,11 @@ class ActionHandler:
             for entity_id in result["entity_ids"]:
                 state = self._hass.states.get(entity_id)
                 if entity_id in unconfirmed or state is None:
+                    LOGGER.info(
+                        "Undo leaves %s out: it never showed Sentinel's action, "
+                        "or is gone.",
+                        entity_id,
+                    )
                     continue
                 if state.state == before:
                     already.append(entity_id)
@@ -363,10 +384,17 @@ class ActionHandler:
                     <= dt_util.as_utc(finished) + _UNDO_CHANGE_SLACK
                 ):
                     calls.setdefault(reverse, []).append(entity_id)
+                else:
+                    LOGGER.info(
+                        "Undo leaves %s as it is (%s): it changed after "
+                        "Sentinel's action, or cannot be read.",
+                        entity_id,
+                        state.state,
+                    )
         return calls, already
 
     async def _undo_calls(
-        self, anomaly_id: str, record: dict[str, Any]
+        self, anomaly_id: str, record: dict[str, Any], user_id: str | None = None
     ) -> dict[str, Any]:
         """Make the reverse calls for *record*'s action and return the outcome."""
         calls, already = self._undo_targets(record)
@@ -378,7 +406,7 @@ class ActionHandler:
             self.on_undo([*wanted, *already])
         results: list[dict[str, Any]] = []
         for service, entity_ids in calls.items():
-            error = await self._undo_call(service, entity_ids)
+            error = await self._undo_call(service, entity_ids, user_id)
             results.append(
                 {
                     "service": service,
@@ -408,12 +436,19 @@ class ActionHandler:
             "already_on": already,
         }
 
-    async def _undo_call(self, service: str, entity_ids: list[str]) -> str | None:
-        """Call *service* on *entity_ids*; return the error, or None."""
+    async def _undo_call(
+        self, service: str, entity_ids: list[str], user_id: str | None = None
+    ) -> str | None:
+        """Call *service* on *entity_ids* as the user who tapped; return the error."""
         domain, _, name = service.partition(".")
         task = self._hass.async_create_task(
             self._hass.services.async_call(
-                domain, name, {"entity_id": entity_ids}, blocking=True
+                domain,
+                name,
+                {"entity_id": entity_ids},
+                blocking=True,
+                # The logbook then names who turned it back on.
+                context=Context(user_id=user_id),
             )
         )
         # Not wait_for: it waits for the cancelled call to end, and a call
@@ -432,8 +467,10 @@ class ActionHandler:
         """
         Return the devices that do not show the Undo, also after a short wait.
 
-        An answered call is no proof: a device that ignored it is said to
-        have failed, and the Undo may be tried again.
+        By the device's state alone. An answered call is no proof: a device
+        that ignored it is said to have failed, and the Undo may be tried
+        again. Nor is a failed call proof of the opposite: a device that came
+        on after a call that errored or got no answer is on.
         """
 
         def _late() -> list[str]:
@@ -441,12 +478,11 @@ class ActionHandler:
                 entity_id
                 for result in results
                 for entity_id in result["entity_ids"]
-                if result["status"] != "ok"
-                or getattr(self._hass.states.get(entity_id), "state", None)
+                if getattr(self._hass.states.get(entity_id), "state", None)
                 != STATE_AFTER_SERVICE.get(result["service"])
             ]
 
-        if _late() and any(result["status"] == "ok" for result in results):
+        if _late():
             await asyncio.sleep(_UNDO_CONFIRM_WAIT_S)
         return _late()
 

@@ -167,6 +167,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "undo_done": "Turned back on: {targets}.",
         "undo_failed": "Could not turn back on: {targets}.",
+        "undo_refused": "Undo is no longer available for this alert.",
         "undo_nothing": (
             "Nothing to undo: what Sentinel turned off is on again, or was "
             "switched since."
@@ -444,6 +445,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "undo_done": "Znovu zapnuto: {targets}.",
         "undo_failed": "Nepodařilo se znovu zapnout: {targets}.",
+        "undo_refused": "Vrácení už pro toto upozornění není k dispozici.",
         "undo_nothing": (
             "Není co vrátit: co Sentinel vypnul, je znovu zapnuté, nebo to "
             "mezitím někdo přepnul."
@@ -690,6 +692,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "undo_done": "已重新打开：{targets}。",
         "undo_failed": "无法重新打开：{targets}。",
+        "undo_refused": "此提醒已无法撤销。",
         "undo_nothing": "无可撤销：Sentinel 关闭的设备已重新打开，或之后被人切换过。",
         "also_more": "另有 {count} 个",
         "condition_open_while_away": "离家时开着",

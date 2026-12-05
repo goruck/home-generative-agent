@@ -1309,6 +1309,8 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 - An action that ran on some targets and failed or timed out on others gets no Undo button (`_notice_kwargs` sets `acted` only on full success), and a call that timed out but did act is neither checked by `_confirm` nor covered by Undo.
 - The push that answers an Undo goes to the global notify service (`ActionHandler._async_send_agent_reply`), not to the phone the per-area map sent the alert to; with no global service nothing is sent.
 - `_confirm` reads the state after the explanation, so a plug someone turned back on in those seconds reads as "does not report the change".
+- `_confirm` gives a device 3 s. A plug that reports later (cloud-polled) is said not to show the change on every action, keeps Execute, gets no Undo, and counts as a failed action in the health sensor; the record is not corrected afterwards.
+- An Undo turns a plug on only if it has not changed since Sentinel's action (`ActionHandler._undo_targets`, by `last_changed`). A plug that went unavailable and came back, and every plug after a Home Assistant restart, has a newer `last_changed`: the Undo answers "Nothing to undo", which is then not the real reason. After a restart during the trip the rule also re-dates the trip, so `undo_allowed` refuses the Undo of an action taken before the restart ("no longer available").
 
 **Why:** #789 step 4, 2026-12-05. Latent: automatic actions are forced off. The second alert carries its own Undo, so the cost of the restart case is one repeat.
 

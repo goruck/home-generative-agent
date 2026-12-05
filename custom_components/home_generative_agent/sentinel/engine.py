@@ -1383,8 +1383,14 @@ class SentinelEngine:
         return kwargs
 
     def leave_on(self, entity_ids: list[str]) -> None:
-        """Leave devices an Undo turned back on alone, as the user asked."""
-        self._plug_rule.leave_on(entity_ids)
+        """
+        Leave devices an Undo turned back on alone, as the user asked.
+
+        Only while everyone is away: with someone home there is no trip to
+        leave them alone for, and the entry would carry into the next one.
+        """
+        if self._everyone_away_now():
+            self._plug_rule.leave_on(entity_ids)
 
     def undo_allowed(self, away_since: str | None) -> bool:
         """

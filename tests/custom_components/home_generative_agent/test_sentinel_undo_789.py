@@ -287,6 +287,8 @@ async def test_undo_of_an_earlier_trips_action_does_nothing() -> None:
 
     assert asked == ["trip-1"]
     assert home.calls == []
+    # The tap is answered, not left with nothing said.
+    assert "no longer available" in home.pushes[-1]["message"]
 
 
 @pytest.mark.asyncio
@@ -374,7 +376,7 @@ async def test_the_undo_is_on_record_when_its_answer_cannot_be_sent() -> None:
 
 
 def test_a_plug_the_user_turned_back_on_is_left_alone_for_the_trip() -> None:
-    engine = _engine(MagicMock(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine = _engine(_people_away(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
     rule = engine._plug_rule
     rule._delay = rule._delay * 0
     assert rule.evaluate(_snapshot(30))
@@ -389,9 +391,22 @@ def test_a_plug_the_user_turned_back_on_is_left_alone_for_the_trip() -> None:
     assert rule._left_on == set()
 
 
+def test_an_undo_with_someone_home_exempts_nothing() -> None:
+    """There is no trip to leave the plug alone for; the next one starts clean."""
+    hass = MagicMock()
+    hass.states.async_all.side_effect = lambda domain: (
+        [State("person.ann", "home")] if domain == "person" else []
+    )
+    engine = _engine(hass, {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+
+    engine.leave_on([_DRIER])
+
+    assert not engine._plug_rule.is_left_on(_DRIER)
+
+
 def test_an_undo_before_the_rules_first_run_holds_for_the_trip() -> None:
     """After a reload the rule knows of no trip until it has run once."""
-    engine = _engine(MagicMock(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine = _engine(_people_away(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
     rule = engine._plug_rule
     rule._delay = rule._delay * 0
     engine.leave_on([_DRIER])
@@ -588,3 +603,65 @@ async def test_calls_that_are_not_checked_cost_no_wait(
     await engine._confirm(None)
 
     assert all("not_confirmed" not in result for result in outcome["actions"])
+
+
+@pytest.mark.asyncio
+async def test_a_plug_that_came_on_after_a_failed_call_is_on() -> None:
+    """The device's state decides, not the call's answer."""
+    home = _Home(**{_PLUG: "off"})
+    handler, store, _left_on = await _handler(home)
+    call = home._call
+
+    async def _acts_then_raises(domain: str, *args: Any, **kwargs: Any) -> None:
+        await call(domain, *args, **kwargs)
+        if domain != "notify":
+            msg = "one of the entities failed"
+            raise RuntimeError(msg)
+
+    home.services.async_call = _acts_then_raises
+    await handler.handle_action(_UNDO, {})
+
+    undo = store._records[-1]["undo_outcome"]
+    assert undo["status"] == "undone"
+    assert undo["actions"][0]["status"] == "error"
+    assert "Turned back on" in home.pushes[-1]["message"]
+
+
+@pytest.mark.asyncio
+async def test_the_undo_is_made_and_recorded_as_the_user_who_tapped() -> None:
+    home = _Home(**{_PLUG: "off"})
+    handler, store, _left_on = await _handler(home)
+    contexts: list[Any] = []
+    call = home._call
+
+    async def _spy(domain: str, *args: Any, **kwargs: Any) -> None:
+        if domain != "notify":
+            contexts.append(kwargs.get("context"))
+        await call(domain, *args, **kwargs)
+
+    home.services.async_call = _spy
+    await handler.handle_action(_UNDO, {}, user_id="user-ann")
+
+    assert contexts[0].user_id == "user-ann"
+    assert store._records[-1]["undo_response"]["user_id"] == "user-ann"
+
+
+@pytest.mark.asyncio
+async def test_a_grouped_alerts_undo_reads_the_trip_of_the_part_shown() -> None:
+    home = _Home(**{_PLUG: "off"})
+    handler, store, _left_on = await _handler(home)
+    record = store._records[-1]
+    record["notification"]["shown_anomaly_id"] = "plug-1"
+    record["finding"] = {
+        "constituent_findings": [
+            {"anomaly_id": "other", "evidence": {"away_since": "trip-0"}},
+            {"anomaly_id": "plug-1", "evidence": {"away_since": "trip-1"}},
+        ]
+    }
+    asked: list[str | None] = []
+    handler.undo_allowed = lambda away_since: asked.append(away_since) is None
+
+    await handler.handle_action(_UNDO, {})
+
+    assert asked == ["trip-1"]
+    assert home.turned_on() == [[_PLUG]]
