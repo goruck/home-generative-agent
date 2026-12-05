@@ -1421,6 +1421,18 @@ class SentinelEngine:
             )
         return reason is not None
 
+    def _ended_in_the_call(
+        self, finding: AnomalyFinding, outcome: dict[str, Any]
+    ) -> bool:
+        """
+        Return True when no call was made because *finding* had just ended.
+
+        The condition is read once more inside each call (see
+        ``_auto_execute``). When that refused every one, the finding is
+        dropped like one that ended before its action (see ``_ended``).
+        """
+        return outcome["status"] == "stopped" and self._ended(finding)
+
     async def _run_actions(
         self, finding: AnomalyFinding, execution_id: str | None, now: datetime
     ) -> dict[str, Any]:
@@ -3269,6 +3281,16 @@ class SentinelEngine:
             action_outcome = await self._run_actions(
                 finding, exec_result.execution_id, now
             )
+            if self._ended_in_the_call(finding, action_outcome):
+                return await self._passive_dispatch(
+                    [],
+                    finding,
+                    snapshot,
+                    now,
+                    cooldown_type,
+                    trigger_source,
+                    reason=SUPPRESSION_REASON_NO_LONGER_DUE,
+                )
         recorded = await self._record_action(
             snapshot,
             finding,
@@ -3450,6 +3472,27 @@ class SentinelEngine:
                 constituent_reasons=reasons,
             )
 
+        # Before the cooldown and prompt are registered and saved, as for a
+        # single finding: a stop that refused every action ends the run here,
+        # so the reloaded engine runs them (#988), and a finding that ended
+        # as its call was made is dropped with nothing held.
+        action_outcome: dict[str, Any] | None = None
+        if would_act and not canary_mode:
+            action_outcome = await self._run_actions(
+                best, exec_result.execution_id, now
+            )
+            if self._ended_in_the_call(best, action_outcome):
+                return await self._passive_dispatch(
+                    [],
+                    compound,
+                    snapshot,
+                    now,
+                    cooldown_type,
+                    trigger_source,
+                    reason=SUPPRESSION_REASON_NO_LONGER_DUE,
+                    constituent_reasons=reasons,
+                )
+
         # Always register cooldown for passing constituents, keeping the stamps
         # replaced, as for a single finding.
         held = [
@@ -3458,15 +3501,6 @@ class SentinelEngine:
         ]
         for constituent, _reason in passing:
             register_finding(self._suppression.state, constituent, now)
-
-        # Before the cooldown and prompt are saved, as for a single finding:
-        # a stop that refused every action ends the run here, so the reloaded
-        # engine runs them (#988).
-        action_outcome: dict[str, Any] | None = None
-        if would_act and not canary_mode:
-            action_outcome = await self._run_actions(
-                best, exec_result.execution_id, now
-            )
         recorded = await self._record_action(
             snapshot,
             compound,

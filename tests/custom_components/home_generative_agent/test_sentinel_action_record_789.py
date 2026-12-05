@@ -541,3 +541,26 @@ def test_the_line_names_a_few_devices_and_counts_the_rest() -> None:
     assert line is not None
     assert "+64 more" in line
     assert len(line.encode()) < 400
+
+
+@pytest.mark.asyncio
+async def test_a_finding_that_ended_as_its_call_was_made_is_dropped_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check before the action passed; the one in the call did not."""
+    engine, hass = _make_ae_engine(monkeypatch)
+    audit, notifier = _parts(engine)
+    answers = iter([None])
+    monkeypatch.setattr(
+        engine, "_no_longer_due", lambda _f: next(answers, "person.ann is unknown")
+    )
+
+    await engine._run_once()
+
+    hass.services.async_call.assert_not_called()
+    assert notifier.calls == []
+    assert [call["suppression_reason_code"] for call in audit.calls] == [
+        "no_longer_due"
+    ]
+    assert not engine._suppression.state.pending_prompts
+    assert not engine._suppression.state.last_by_type
