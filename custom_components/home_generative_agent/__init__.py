@@ -194,6 +194,7 @@ from .const import (
     HGA_CARD_STATIC_PATH,
     HGA_CARD_STATIC_PATH_LEGACY,
     HGA_FRONTEND_CARDS,
+    LOW_BATTERY_SENSORS_TEMPLATE,
     MODEL_CATEGORY_SPECS,
     NO_DATABASE_ENROLL_MESSAGE,
     NO_DATABASE_REMEDIATION,
@@ -293,8 +294,8 @@ from .core.database_guard import (
     async_clear_database_issue,
     async_ensure_pgvector,
     async_sync_database_issue,
-    database_unreachable,
-    is_connection_failure,
+    database_retry_error,
+    is_setup_retryable,
 )
 from .core.db_utils import db_client_keepalives, parse_postgres_uri
 from .core.embedding_model_guard import (
@@ -350,7 +351,7 @@ from .core.fallback import (
     _safe_err_summary,
 )
 from .core.lifecycle import (
-    async_watch_database_deletion,
+    async_watch_subentry_deletion,
     defer_start_until_hass_started,
 )
 from .core.llm_api_guard import (
@@ -370,6 +371,10 @@ from .core.provider_recheck import (
     endpoint_label,
 )
 from .core.provider_stall import ProviderStallTracker
+from .core.retired_model_guard import (
+    async_clear_retired_model_issue,
+    async_setup_retired_model_issue,
+)
 from .core.runtime import HGAConfigEntry, HGAData
 from .core.subentry_resolver import (
     KEYED_PROVIDER_TYPES,
@@ -397,6 +402,7 @@ from .core.utils import (
     gate_server_for_url,
     gemini_healthy,
     gemini_sampling_configurable,
+    gemini_served_model,
     generate_embeddings,
     is_edge_deployment,
     make_gated_probe_runner,
@@ -438,7 +444,7 @@ from .sentinel.discovery_semantic import (
 )
 from .sentinel.discovery_store import DiscoveryStore
 from .sentinel.dynamic_rules import evaluate_dynamic_rule
-from .sentinel.engine import SentinelEngine
+from .sentinel.engine import SentinelEngine, pending_prompt_ttl_from
 from .sentinel.evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     NETWORK_POSTURE_STATIC_RULES,
@@ -486,7 +492,7 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     hass.data.setdefault(DOMAIN, {})
     # Watches every entry of the domain, including one whose setup attempts
     # all fail and so never registers a listener of its own (#870, #883).
-    async_watch_database_deletion(hass)
+    async_watch_subentry_deletion(hass)
     # Here and not in entry setup, so the cards load when an entry's setup
     # fails early (database or provider unreachable). A dashboard would
     # otherwise show "Custom element doesn't exist" with nothing in the log
@@ -926,8 +932,9 @@ def _is_battery_like_state(entity_id: str, state: Any) -> bool:
     state (red-team review): a battery device_class or a percent unit
     (excluding percent sensors of another declared class, e.g. humidity),
     or a legacy English "battery" ID token. The state must also be numeric
-    or transiently unavailable — a text state would permanently deadlock
-    the all-of low_battery_sensors evaluator.
+    or transiently unavailable — the low_battery_sensors evaluator skips
+    a state it cannot read as a number, so a sensor with a text state
+    would be listed in the rule and never checked.
     """
     attributes = getattr(state, "attributes", {}) or {}
     device_class = attributes.get("device_class")
@@ -968,15 +975,15 @@ async def _validate_low_battery_params(
     Battery sensor IDs can come from the locale fallback, which promotes an
     unnamed sensor.* evidence ID on text signals alone — evidence paths are
     LLM output, so a hallucinated or paraphrased ID would register a
-    low_battery_sensors rule whose all-of numeric evaluator silently never
-    fires while its semantic key suppresses re-proposals (same
+    low_battery_sensors rule that never fires (the evaluator needs a state
+    for every listed sensor) while its semantic key suppresses re-proposals (same
     permanent-monitoring-gap class as the #518 motion validation). Resolves
     against live states, drops unknown IDs, and returns an error response
     (second element) when no usable battery sensor remains.
     """
     battery_sensor_ids = (
         normalized.params.get("sensor_entity_ids")
-        if normalized.template_id == "low_battery_sensors"
+        if normalized.template_id == LOW_BATTERY_SENSORS_TEMPLATE
         else None
     )
     if (
@@ -1013,7 +1020,7 @@ async def _validate_low_battery_params(
             # the locale fallback cannot recognize e.g. a Czech
             # voltage/temperature sensor, and registering one would
             # false-fire the percent-threshold evaluator every cycle
-            # (3.1 V <= 40) or deadlock it on a non-numeric state.
+            # (3.1 V <= 40), or sit in it unread with a non-numeric state.
             # This live-state gate is the authoritative filter.
             implausible_battery_ids.append(entity_id)
     if not resolved_battery_ids:
@@ -1814,8 +1821,9 @@ async def _async_rebuild_tables(
     A setup that fails is logged and the next one still runs, so a store that
     cannot be rebuilt (a vector size its index cannot hold) does not keep the
     checkpointer's tables from coming back, and the integration still loads:
-    a missing table only ever failed the writes to it. A lost connection is
-    raised, for setup's retry.
+    a missing table only ever failed the writes to it. A lost connection, or
+    a server that cannot open an extension library, is raised for setup's
+    retry.
     """
     names = tuple(name for record in records for name in MIGRATION_RECORDS[record])
     steps: tuple[Callable[[], Awaitable[None]], ...] = (
@@ -1826,7 +1834,7 @@ async def _async_rebuild_tables(
         try:
             await step()
         except psycopg.Error as err:
-            if is_connection_failure(err):
+            if is_setup_retryable(err):
                 raise
             LOGGER.error(  # noqa: TRY400
                 "Could not create memory store tables again, so writes to them "
@@ -2347,6 +2355,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     _utils_mod._uncontended = False  # noqa: SLF001
     _utils_mod._gate_generation += 1  # noqa: SLF001
     _utils_mod._sentinel_last_call_end = 0.0  # noqa: SLF001
+    _utils_mod.reset_reasoning_despite_off_warnings()
     _utils_mod._sentinel_last_defer = 0.0  # noqa: SLF001
     _utils_mod._video_active_count = 0  # noqa: SLF001
     _utils_mod._video_idle.set()  # noqa: SLF001
@@ -2362,6 +2371,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     register_memory_services(hass, entry, _register_entry_service)
     _ensure_default_feature_subentries(hass, entry)
     _assign_first_provider_if_needed(hass, entry)
+
+    # Setup saved the default model into each feature, so an install made
+    # before #1108 still runs gpt-5 / gpt-5-nano after OpenAI shuts them down;
+    # nothing else tells the user which feature to change (#1110). TTS
+    # providers get their own issue: every OpenAI speech model shuts down on
+    # 2027-01-06 with no replacement the TTS platform can call. Synced first,
+    # from saved settings alone (no network), so a reload whose setup fails
+    # later (database down) still drops a line for a model the user has
+    # changed. While the entry is up, a timer re-checks at each shutdown date
+    # and a deleted subentry (which reloads nothing) re-checks at once. It
+    # only reports, so a fault in it must never fail setup.
+    try:
+        async_setup_retired_model_issue(hass, entry)
+    except Exception:
+        LOGGER.exception("Could not check features for retired OpenAI models")
 
     db_uri = build_database_uri_from_entry(entry)
 
@@ -3675,9 +3699,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             try:
                 await migrate_person_gallery(pool)
             except Exception as err:
-                # A lost connection is retried below; logging it here would
-                # read as a migration bug.
-                if not is_connection_failure(err):
+                # A lost connection or a missing extension library is retried
+                # below; logging it here would read as a migration bug.
+                if not is_setup_retryable(err):
                     LOGGER.exception("Error migrating person_gallery database schema.")
                 raise
 
@@ -3722,9 +3746,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             if isinstance(err, ConfigEntryError):
                 raise
             # The database went away after the preflight connect (a restart
-            # mid-setup): retry, as for one that was down from the start.
-            if is_connection_failure(err):
-                raise database_unreachable(err) from err
+            # mid-setup), or the server cannot open an extension library
+            # (pgvector's library removed by an upgrade, #1071): retry, as
+            # for a database that was down from the start.
+            if is_setup_retryable(err):
+                raise database_retry_error(err) from err
             LOGGER.exception("Postgresql setup failed; pool closed.")
             return False
     else:
@@ -3862,7 +3888,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         chat_model = (_head_model("chat", gemini_provider) or NullChat()).with_config(
             config={
                 "configurable": {
-                    "model": gemini_chat_model,
+                    "model": gemini_served_model(gemini_chat_model),
                     **gemini_sampling_configurable(
                         model=gemini_chat_model,
                         temperature=chat_temp,
@@ -3945,7 +3971,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         vision_model = (_head_model("vlm", gemini_provider) or NullChat()).with_config(
             config={
                 "configurable": {
-                    "model": gemini_vlm,
+                    "model": gemini_served_model(gemini_vlm),
                     **gemini_sampling_configurable(
                         model=gemini_vlm,
                         temperature=vlm_temp,
@@ -4040,7 +4066,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         ).with_config(
             config={
                 "configurable": {
-                    "model": gemini_sum_model,
+                    "model": gemini_served_model(gemini_sum_model),
                     **gemini_sampling_configurable(
                         model=gemini_sum_model,
                         temperature=sum_temp,
@@ -4146,7 +4172,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         ).with_config(
             config={
                 "configurable": {
-                    "model": gemini_sentinel_model,
+                    "model": gemini_served_model(gemini_sentinel_model),
                     **gemini_sampling_configurable(
                         model=gemini_sentinel_model,
                         temperature=sentinel_temp,
@@ -4240,7 +4266,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             if provider.provider_type in ("openai", "openai_compatible")
             else "model"
         )
-        config = {model_key: model_name, "temperature": temperature}
+        # Google answers a deprecated Gemini ID with its replacement; send that
+        # name so the client applies the served model's handling (#1109).
+        sent_name = (
+            gemini_served_model(model_name)
+            if provider.provider_type == "gemini" and model_name
+            else model_name
+        )
+        config = {model_key: sent_name, "temperature": temperature}
         # An OpenAI-compatible server applies the model's own top_p default.
         top_p = _category_top_p(category)
         if provider.provider_type == "openai_compatible":
@@ -4724,6 +4757,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         audit_store,
         entry_id=entry.entry_id,
         notify_service=options.get(CONF_NOTIFY_SERVICE),
+        pending_prompt_ttl=pending_prompt_ttl_from(options),
     )
     action_handler.network_inventory = network_inventory
     notifier = SentinelNotifier(
@@ -5565,9 +5599,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         if s.subentry_type == SUBENTRY_TYPE_SENTINEL
     }
 
-    # A Database subentry deleted from the UI is reloaded for by the domain's
-    # own watcher (`async_watch_database_deletion`, #870, #883), which also
-    # covers an entry that never finished a setup; not here.
+    # A Database or Model Provider subentry deleted from the UI is reloaded for
+    # by the domain's own watcher (`async_watch_subentry_deletion`, #870, #883,
+    # #1115), which also covers an entry that never finished a setup; not here.
 
     # The diff lasts until the reload replaces this listener, and the
     # reload's own state changes (unload in progress) fire this signal too, so
@@ -5815,7 +5849,7 @@ async def _cancel_build_watch(rd: HGAData) -> None:
         await _cancel_and_wait(note, "embedding writer note")
 
 
-async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
+async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:  # noqa: PLR0915
     """Unload the config entry."""
     # Platforms come down FIRST, and a refusal aborts before anything is torn
     # down. Every teardown below is irreversible — the engines set a one-way
@@ -5914,9 +5948,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
-    # Same for the left-out and the held embedding fallbacks: setup re-syncs
-    # them, so a reload keeps the user's dismissal; a disable drops them.
+    # Same for the left-out and the held embedding fallbacks and the retired
+    # OpenAI model issues (#1110): setup re-syncs them, so a reload keeps the
+    # user's dismissal; a disable drops them.
     if entry.disabled_by is not None:
+        async_clear_retired_model_issue(hass, entry.entry_id)
         async_clear_other_model_fallback_issue(hass, entry.entry_id)
         async_clear_other_build_fallback_issue(hass, entry.entry_id)
         async_clear_held_fallback_issue(hass, entry.entry_id)
@@ -5940,6 +5976,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     """
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
+    async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
     async_clear_other_model_fallback_issue(hass, entry.entry_id)

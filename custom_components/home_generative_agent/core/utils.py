@@ -7,6 +7,7 @@ import contextlib
 import hashlib
 import hmac
 import ipaddress
+import json
 import logging
 import re
 import secrets
@@ -30,6 +31,7 @@ from ..const import (  # noqa: TID252
     CONF_OLLAMA_URL,
     EMBEDDING_MODEL_DIMS,
     GEMINI_3_RECOMMENDED_TEMPERATURE,
+    GEMINI_AUTO_ROUTED_MODELS,
     HTTP_STATUS_BAD_REQUEST,
     HTTP_STATUS_FORBIDDEN,
     HTTP_STATUS_METHOD_NOT_ALLOWED,
@@ -899,6 +901,144 @@ async def run_sentinel_llm_call_in_executor(  # noqa: PLR0913
     return await _await_sentinel_call(task, category, call_timeout_s)
 
 
+# Ollama models already warned about reasoning although reasoning is off,
+# keyed by (model, what was seen): each is logged once per setup of the entry
+# (async_setup_entry clears both), so a fix can be checked after a reload.
+_REASONING_DESPITE_OFF_WARNED: set[tuple[str, str]] = set()
+# Per Ollama model with reasoning off: timeouts since its last reply, and when
+# the last counted one happened (monotonic). Any reply resets it.
+_REASONING_OFF_TIMEOUTS: dict[str, tuple[int, float]] = {}
+# A single timeout is often a cold load or a busy GPU, not a model that
+# reasons anyway; the warning waits for this many.
+_REASONING_OFF_TIMEOUTS_BEFORE_WARNING = 3
+# Calls abandoned on a timeout keep running at the server, so the next calls
+# of the same run queue behind them and time out too: timeouts this close to
+# the last counted one are one slow moment, not more evidence.
+_REASONING_OFF_TIMEOUT_SPACING_S = 300.0
+# Reasoning text, not just the tags: a model that honors "off" may still
+# write an empty <think></think>.
+_THINK_TEXT = re.compile(
+    r"<think>\s*(?!</think>)\S.*?(?:</think>|$)", re.IGNORECASE | re.DOTALL
+)
+_ORPHAN_THINK_TEXT = re.compile(
+    r"\A\s*(?!</think>)(?:(?!<think>)\S)(?:(?!<think>).)*?</think>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+_REASONING_OFF_FIX = (
+    "Choose another model for Sentinel (the Sentinel Model, or the "
+    "Conversation model while Sentinel runs on it), or pull this model's "
+    "tag again."
+)
+
+
+def _reasoning_off_ollama_members(model: Any) -> tuple[set[str], int]:
+    """
+    Return the Ollama model names bound with reasoning off, and the chain size.
+
+    ``reasoning_field`` sets ``reasoning: False`` only for an Ollama model
+    that can think, so a member's bound config says both the provider and the
+    setting. A ``FallbackChatModel`` (which wraps even a single provider) is
+    looked through to its members.
+    """
+    chain = getattr(model, "chain", None)
+    members = [member for member, *_ in chain] if isinstance(chain, list) else []
+    names: set[str] = set()
+    ambiguous: set[str] = set()
+    for candidate in members or [model]:
+        config = getattr(candidate, "config", None)
+        configurable = config.get("configurable") if isinstance(config, dict) else None
+        if not isinstance(configurable, dict) or not configurable.get("model"):
+            continue
+        name = str(configurable["model"])
+        if configurable.get("reasoning") is False:
+            names.add(name)
+        else:
+            # The same tag with reasoning on elsewhere in the chain: a reply
+            # naming it cannot say which member wrote it.
+            ambiguous.add(name)
+    return names - ambiguous, max(len(members), 1)
+
+
+def _warn_reasoning_despite_off_once(name: str, kind: str, message: str) -> None:
+    key = (name, kind)
+    if key in _REASONING_DESPITE_OFF_WARNED:
+        return
+    _REASONING_DESPITE_OFF_WARNED.add(key)
+    LOGGER.warning(message)
+
+
+def _note_reasoning_despite_off(
+    model: Any, category: str, *, result: Any = None, timed_out: bool = False
+) -> None:
+    """
+    Log once when an Ollama Sentinel model seems to reason with reasoning off.
+
+    Some Ollama builds ignore ``reasoning: False`` and write a <think> block
+    into the reply, which makes Sentinel calls slow enough to time out with
+    nothing saying why (#1065). The fix is the user's: another model for
+    Sentinel, or the model's tag pulled again. A reply is blamed on the model
+    that wrote it (``response_metadata``); a timeout only on a chain of one
+    model, since a fallback chain does not say which member ran out of time.
+    """
+    names, size = _reasoning_off_ollama_members(model)
+    if not names:
+        return
+    if timed_out:
+        if size != 1:
+            return
+        (name,) = names
+        now = time.monotonic()
+        count, last = _REASONING_OFF_TIMEOUTS.get(name, (0, 0.0))
+        if count and now - last < _REASONING_OFF_TIMEOUT_SPACING_S:
+            return
+        count += 1
+        _REASONING_OFF_TIMEOUTS[name] = (count, now)
+        if count >= _REASONING_OFF_TIMEOUTS_BEFORE_WARNING:
+            _warn_reasoning_despite_off_once(
+                name,
+                "timeout",
+                f"Sentinel calls to Ollama model {name} timed out {count} times "
+                "since its last reply, with reasoning off. The model may be too "
+                "slow, or it may reason anyway, as some Ollama models and builds "
+                "do. If it reasons anyway: " + _REASONING_OFF_FIX,
+            )
+        return
+    metadata = getattr(result, "response_metadata", None)
+    answered = (
+        metadata.get("model") or metadata.get("model_name")
+        if isinstance(metadata, dict)
+        else None
+    )
+    if size == 1:
+        # One model: the reply is its own, whatever name the server echoes
+        # (``qwen3`` may come back as ``qwen3:latest``).
+        name = next(iter(names))
+    elif answered and str(answered) in names:
+        name = str(answered)
+    else:
+        return
+    _REASONING_OFF_TIMEOUTS.pop(name, None)
+    content = getattr(result, "content", None)
+    if not isinstance(content, str) or not (
+        _THINK_TEXT.search(content) or _ORPHAN_THINK_TEXT.search(content)
+    ):
+        return
+    _warn_reasoning_despite_off_once(
+        name,
+        "think",
+        f"Ollama model {name} reasoned in a Sentinel {category} reply although "
+        "reasoning is off. This model or build ignores the setting, which "
+        "makes Sentinel calls slow and can time them out. " + _REASONING_OFF_FIX,
+    )
+
+
+def reset_reasoning_despite_off_warnings() -> None:
+    """Forget the warnings and timeout counts (on entry setup)."""
+    _REASONING_DESPITE_OFF_WARNED.clear()
+    _REASONING_OFF_TIMEOUTS.clear()
+
+
 async def run_sentinel_model_call(  # noqa: PLR0913
     model: Any,
     messages: Any,
@@ -911,23 +1051,30 @@ async def run_sentinel_model_call(  # noqa: PLR0913
 ) -> Any:
     """Run a Sentinel model call, preferring sync ``invoke`` off the event loop."""
     invoke = getattr(model, "invoke", None)
-    if callable(invoke):
-        return await run_sentinel_llm_call_in_executor(
-            lambda: invoke_dropping_unsupported_params(model, messages),
-            deployment=deployment,
-            category=category,
-            admission_timeout_s=admission_timeout_s,
-            call_timeout_s=call_timeout_s,
-            health_stats=health_stats,
-        )
-    return await run_sentinel_llm_call(
-        lambda: ainvoke_dropping_unsupported_params(model, messages),
-        deployment=deployment,
-        category=category,
-        admission_timeout_s=admission_timeout_s,
-        call_timeout_s=call_timeout_s,
-        health_stats=health_stats,
-    )
+    try:
+        if callable(invoke):
+            result = await run_sentinel_llm_call_in_executor(
+                lambda: invoke_dropping_unsupported_params(model, messages),
+                deployment=deployment,
+                category=category,
+                admission_timeout_s=admission_timeout_s,
+                call_timeout_s=call_timeout_s,
+                health_stats=health_stats,
+            )
+        else:
+            result = await run_sentinel_llm_call(
+                lambda: ainvoke_dropping_unsupported_params(model, messages),
+                deployment=deployment,
+                category=category,
+                admission_timeout_s=admission_timeout_s,
+                call_timeout_s=call_timeout_s,
+                health_stats=health_stats,
+            )
+    except TimeoutError:
+        _note_reasoning_despite_off(model, category, timed_out=True)
+        raise
+    _note_reasoning_despite_off(model, category, result=result)
+    return result
 
 
 async def generate_embeddings(
@@ -2059,9 +2206,46 @@ def thinking_configurable(
     return builder(reasoning, effort, budget, model)
 
 
+_warned_gemini_routes: set[str] = set()
+
+
+def gemini_served_model(model: Any) -> str:
+    """
+    Return the Gemini model Google serves for ``model``.
+
+    A deprecated ID in GEMINI_AUTO_ROUTED_MODELS is answered by its
+    replacement, and that name is sent instead so the client library applies
+    the served model's handling (Gemini 3 thought signatures). Any other name
+    is returned unchanged.
+    """
+    name = str(model or "")
+    bare = name.lower().removeprefix("models/")
+    return GEMINI_AUTO_ROUTED_MODELS.get(bare, name)
+
+
 def is_gemini_3_or_later(model: Any) -> bool:
-    """Return True for Gemini 3-family (and later) model names."""
-    return "gemini-3" in str(model or "").lower()
+    """Return True when the served model is Gemini 3-family (or later)."""
+    return "gemini-3" in gemini_served_model(model).lower()
+
+
+def _warn_gemini_route_once(model: Any) -> None:
+    """Log once per name that a saved Gemini ID is served by another model."""
+    name = str(model or "").lower().removeprefix("models/")
+    served = GEMINI_AUTO_ROUTED_MODELS.get(name)
+    if served is None or name in _warned_gemini_routes:
+        return
+    _warned_gemini_routes.add(name)
+    LOGGER.warning(
+        (
+            "Gemini model %s is deprecated; Google answers its requests with "
+            "%s, so that model is used. Choose %s (or another listed model) "
+            "in each feature that uses %s to make that explicit."
+        ),
+        model,
+        served,
+        served,
+        model,
+    )
 
 
 def gemini_sampling_configurable(
@@ -2085,8 +2269,10 @@ def gemini_sampling_configurable(
     to the API default). An explicitly customized temperature is honored,
     with a warning pointing at Google's guidance.
 
-    Pre-Gemini-3 models keep the configured values unchanged.
+    Pre-Gemini-3 models keep the configured values unchanged. A deprecated
+    ID that Google routes to a Gemini 3 model counts as that model.
     """
+    _warn_gemini_route_once(model)
     if (
         not is_gemini_3_or_later(model)
         or temperature is None
@@ -2167,6 +2353,53 @@ def extract_final(
     if last_space is not None and last_space.start() > 0:
         segment = segment[: last_space.start()]
     return _TRAILING_PUNCT_OR_SPACE.sub("", segment)
+
+
+_CODE_FENCE = "```"
+# A fence's language tag, as in ```json.
+_FENCE_LANGUAGE = re.compile(r"[A-Za-z0-9_+-]*")
+
+
+def loads_model_json_object(text: str) -> dict[str, Any]:
+    """
+    Return the JSON object a model reply consists of, or raise ``ValueError``.
+
+    Told to answer in JSON only, Ollama in JSON mode returns the object bare,
+    while Claude and Gemini often wrap it in a Markdown fence (```json ... ```)
+    (#1114). Exactly two shapes are accepted: the whole reply is a JSON object,
+    or the whole reply is one fence around a JSON object.
+
+    Anything else raises, including an object with a sentence before or after
+    it. Hunting for the object inside prose was tried and dropped: whatever
+    the rule, an example or hypothetical object could be taken for the answer
+    ("I would return {"decision": "suppress"}, but my decision is notify"),
+    and in Sentinel triage that hides a real alert (#1114 review). The check
+    is linear, since this runs on Home Assistant's event loop.
+    """
+    body = text.strip()
+    if body.startswith(_CODE_FENCE):
+        inner = body[len(_CODE_FENCE) : -len(_CODE_FENCE)]
+        if (
+            len(body) < 2 * len(_CODE_FENCE)
+            or not body.endswith(_CODE_FENCE)
+            or _CODE_FENCE in inner
+        ):
+            msg = "the model reply is not one fenced JSON object"
+            raise ValueError(msg)
+        body = _FENCE_LANGUAGE.sub("", inner.lstrip(), count=1).strip()
+    try:
+        payload = json.loads(body)
+    # RecursionError: deep nesting. ValueError: bad JSON (a cut-off reply, or
+    # text around the object), or an integer past Python's digit limit
+    # (agent/helpers.loads_or_none, #1007).
+    except (ValueError, RecursionError) as err:
+        msg = "the model reply is not a JSON object"
+        raise ValueError(msg) from err
+    if not isinstance(payload, dict):
+        msg = "the model reply is JSON but not an object"
+        # ValueError, not TypeError: callers treat every unusable reply alike.
+        raise ValueError(msg)  # noqa: TRY004
+    return cast("dict[str, Any]", payload)
 
 
 def _close_pending_coroutines(tasks: list[Any]) -> None:

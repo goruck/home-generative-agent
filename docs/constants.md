@@ -31,7 +31,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_CHAT_MODEL_PROVIDER` | `ollama` | Default provider for conversation |
 | `RECOMMENDED_OLLAMA_CHAT_MODEL` | `gpt-oss` | Ollama chat model |
-| `RECOMMENDED_OPENAI_CHAT_MODEL` | `gpt-5` | OpenAI chat model |
+| `RECOMMENDED_OPENAI_CHAT_MODEL` | `gpt-6.1-terra` | OpenAI chat model |
 | `RECOMMENDED_GEMINI_CHAT_MODEL` | `gemini-3.5-flash-lite` | Gemini chat model |
 | `RECOMMENDED_ANTHROPIC_CHAT_MODEL` | `claude-sonnet-4-6` | Anthropic chat model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_CHAT_MODEL` | `gpt-4o` | OpenAI-compatible chat model |
@@ -44,7 +44,8 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | File | Value | Purpose |
 |---|---|---|---|
 | `CHAT_MODEL_TOP_P` | `const.py` | `1.0` | Top P for chat when the feature's **Top P** is empty, on OpenAI, Gemini and Ollama. An OpenAI-compatible server then gets none and keeps the model's own value |
-| `GEMINI_3_RECOMMENDED_TEMPERATURE` | `const.py` | `1.0` | Temperature bound to Gemini 3-family models (all features) when the feature temperature is still the recommended default; `top_p` is left unset in that case. An explicitly customized temperature is honored, with a logged warning |
+| `GEMINI_3_RECOMMENDED_TEMPERATURE` | `const.py` | `1.0` | Temperature bound to Gemini 3-family models (all features) when the feature temperature is still the recommended default; `top_p` is left unset in that case. An explicitly customized temperature is honored, with a logged warning. A deprecated ID in `GEMINI_AUTO_ROUTED_MODELS` counts as the model Google serves for it |
+| `GEMINI_AUTO_ROUTED_MODELS` | `const.py` | `gemini-2.5-pro` → `gemini-3.8-flash`, `gemini-2.5-flash` → `gemini-3.5-flash-lite`, `gemini-3.7-flash` → `gemini-3.8-flash`, `gemini-3.5-flash` → `gemini-3.6-flash` | Deprecated Gemini IDs Google answers with another model. A feature saved with one sends the served model's name and is sampled as that model; the route is logged once per name |
 | `CHAT_MODEL_MAX_TOKENS` | `const.py` | `None` | Ollama max tokens. `None` is dropped by langchain-ollama/ollama, so the server applies its own default (local: fill-context; Cloud: model default). Was `-2`, rejected by Ollama Cloud (issue #614). |
 | `CHAT_MODEL_REPEAT_PENALTY` | `const.py` | `1.05` | Ollama repeat penalty |
 | `OLLAMA_GPT_EFFORT` | `const.py` | `"low"` | Effort hint for `gpt-oss` reasoning tag |
@@ -55,8 +56,8 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `CHAT_MODEL_OLLAMA_SUPPORTED` | `gpt-oss`, `qwen2.5:32b`, `qwen3:32b`, `qwen3:8b` |
-| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-4o`, `gpt-4.1`, `o4-mini` |
-| `CHAT_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
+| `CHAT_MODEL_OPENAI_SUPPORTED` | `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-luna` |
+| `CHAT_MODEL_GEMINI_SUPPORTED` | `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` |
 | `CHAT_MODEL_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
 ---
@@ -69,7 +70,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_VLM_PROVIDER` | `ollama` | Default provider for image/camera analysis |
 | `RECOMMENDED_OLLAMA_VLM` | `qwen3-vl:8b` | Ollama VLM model |
-| `RECOMMENDED_OPENAI_VLM` | `gpt-5-nano` | OpenAI VLM model |
+| `RECOMMENDED_OPENAI_VLM` | `gpt-6-luna` | OpenAI VLM model |
 | `RECOMMENDED_GEMINI_VLM` | `gemini-3.5-flash-lite` | Gemini VLM model |
 | `RECOMMENDED_ANTHROPIC_VLM` | `claude-sonnet-4-6` | Anthropic VLM model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_VLM` | `gpt-4o` | OpenAI-compatible VLM model |
@@ -95,8 +96,8 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `VLM_OLLAMA_SUPPORTED` | `qwen2.5vl:7b`, `qwen3-vl:8b`, `gemma3:4b` |
-| `VLM_OPENAI_SUPPORTED` | `gpt-5-nano`, `gpt-4.1`, `gpt-4.1-nano` |
-| `VLM_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
+| `VLM_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra` |
+| `VLM_GEMINI_SUPPORTED` | `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` |
 | `VLM_ANTHROPIC_SUPPORTED` | `claude-opus-4-7`, `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
 ---
@@ -109,7 +110,7 @@ This document covers the named constants that affect integration behaviour, orga
 |---|---|---|
 | `RECOMMENDED_SUMMARIZATION_MODEL_PROVIDER` | `ollama` | Default provider for context summarization |
 | `RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL` | `qwen3:8b` | Ollama summarization model |
-| `RECOMMENDED_OPENAI_SUMMARIZATION_MODEL` | `gpt-5-nano` | OpenAI summarization model |
+| `RECOMMENDED_OPENAI_SUMMARIZATION_MODEL` | `gpt-6-luna` | OpenAI summarization model |
 | `RECOMMENDED_GEMINI_SUMMARIZATION_MODEL` | `gemini-3.5-flash-lite` | Gemini summarization model |
 | `RECOMMENDED_ANTHROPIC_SUMMARIZATION_MODEL` | `claude-haiku-4-5-20251001` | Anthropic summarization model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_SUMMARIZATION_MODEL` | `gpt-4o` | OpenAI-compatible summarization model |
@@ -131,8 +132,8 @@ This document covers the named constants that affect integration behaviour, orga
 | Constant | Allowed values |
 |---|---|
 | `SUMMARIZATION_MODEL_OLLAMA_SUPPORTED` | `qwen3:1.7b`, `qwen3:8b` |
-| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-5-nano`, `gpt-4.1`, `gpt-4.1-nano` |
-| `SUMMARIZATION_MODEL_GEMINI_SUPPORTED` | `gemini-3.7-flash`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-pro`, `gemini-2.5-flash`, `gemini-2.5-flash-lite` |
+| `SUMMARIZATION_MODEL_OPENAI_SUPPORTED` | `gpt-6-luna`, `gpt-6.1-terra` |
+| `SUMMARIZATION_MODEL_GEMINI_SUPPORTED` | `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite` |
 | `SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED` | `claude-sonnet-4-6`, `claude-haiku-4-5-20251001` |
 
 ---
@@ -145,7 +146,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 |---|---|---|---|
 | `RECOMMENDED_SENTINEL_MODEL_PROVIDER` | `sentinel_model_provider` | `ollama` | Provider type the feature resolved to; absent when the feature is off |
 | `RECOMMENDED_OLLAMA_SENTINEL_MODEL` | `ollama_sentinel_model` | `qwen3:4b` | Ollama model; `qwen3:1.7b`, `qwen3:8b`, `qwen3:32b` and `gpt-oss` are listed too |
-| `RECOMMENDED_OPENAI_SENTINEL_MODEL` | `openai_sentinel_model` | `gpt-5-nano` | OpenAI model (the chat list) |
+| `RECOMMENDED_OPENAI_SENTINEL_MODEL` | `openai_sentinel_model` | `gpt-6-luna` | OpenAI model (the chat list) |
 | `RECOMMENDED_OPENAI_COMPATIBLE_SENTINEL_MODEL` | `openai_compatible_sentinel_model` | `gpt-4o` | OpenAI-compatible model |
 | `RECOMMENDED_GEMINI_SENTINEL_MODEL` | `gemini_sentinel_model` | `gemini-3.5-flash-lite` | Gemini model (the chat list) |
 | `RECOMMENDED_ANTHROPIC_SENTINEL_MODEL` | `anthropic_sentinel_model` | `claude-haiku-4-5-20251001` | Anthropic model (the chat list) |
@@ -385,6 +386,8 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 | `RECOMMENDED_SENTINEL_TRIAGE_TIMEOUT_SECONDS` | `sentinel_triage_timeout_seconds` | `10` (s) | Max wait for triage LLM response. On timeout the decision defaults to `notify`. |
 | `RECOMMENDED_SENTINEL_TRIAGE_MAX_PER_RUN` | `sentinel_triage_max_per_run` | `5` | Most findings one Sentinel run sends to the triage model; the rest pass through untriaged (`triage_cap`). The same limit caps a run's explanation calls. Local shared models only (`sentinel_calls_gated`); bounds the burst a model shared with chat sees (#866). |
 | `SENTINEL_TRIAGE_CALL_GAP_S` | — | `1.0` (s) | Pause between two Sentinel model calls (triage, explanation or discovery, across runs) on a local shared model, so a chat turn arriving between them starts without cancelling anything (#866). |
+| `SENTINEL_TRIAGE_BATTERY_FLOOR_PCT` | — | `10.0` (%) | A low-battery finding whose lowest triggering reading is at or below this level skips LLM triage (`triage_battery_floor`), so a model cannot suppress a nearly empty battery; quiet hours, snooze and cooldowns still apply (#1085). |
+| `LOW_BATTERY_SENSORS_TEMPLATE` | — | `"low_battery_sensors"` | Template id of an approved low-battery rule. Its findings are typed by the rule's own id and carry this in `evidence["template_id"]`, which the notifier, explainer and triage read. |
 
 ---
 
@@ -554,7 +557,7 @@ The same rules screen two surfaces: direct tool calls from the conversation agen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-4o-mini-tts` | Default OpenAI speech model for the TTS provider. Supported values: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`. |
+| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-4o-mini-tts` | Default OpenAI speech model for the TTS provider. Supported values: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`, all shut down by OpenAI on 2027-01-06. |
 | `RECOMMENDED_OPENAI_TTS_VOICE` | `voice` | `alloy` | Default OpenAI voice; any of the 13 built-in voices in `OPENAI_TTS_VOICES` can be chosen, and the configured one leads the Assist pipeline's voice list. |
 | `RECOMMENDED_LOCAL_TTS_MODEL` | `model_name` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | Default model for a local OpenAI-compatible TTS server (Speaches). Any model ID the server serves can be typed in. |
 | `RECOMMENDED_LOCAL_TTS_VOICE` | `voice` | `af_heart` | Default voice for the local model. |

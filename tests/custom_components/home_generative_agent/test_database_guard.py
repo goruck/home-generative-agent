@@ -51,10 +51,13 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_DB_PORT,
     RECOMMENDED_DB_USERNAME,
     SUBENTRY_TYPE_DATABASE,
+    SUBENTRY_TYPE_FEATURE,
+    SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_SENTINEL,
 )
 from custom_components.home_generative_agent.core import face_guard, pipeline_guard
 from custom_components.home_generative_agent.core.database_guard import (
+    DATABASE_FILE_MISSING,
     DATABASE_INVALID_SETTINGS,
     DATABASE_UNREACHABLE,
     ISSUE_DATABASE_NOT_CONFIGURED,
@@ -65,8 +68,10 @@ from custom_components.home_generative_agent.core.database_guard import (
     async_clear_database_issue,
     async_ensure_pgvector,
     async_sync_database_issue,
+    database_retry_error,
     database_unreachable,
     is_connection_failure,
+    is_setup_retryable,
 )
 from custom_components.home_generative_agent.core.db_utils import build_postgres_uri
 from custom_components.home_generative_agent.core.face_api import FaceServiceError
@@ -340,6 +345,36 @@ def test_server_side_operational_errors_are_not_retried(err: Exception) -> None:
     Retrying it would loop every 10 minutes behind a "cannot reach" message.
     """
     assert not is_connection_failure(err)
+
+
+def test_missing_server_file_is_retried_but_is_not_a_connection_failure() -> None:
+    """Pgvector's library removed by a server upgrade is retried (#1071)."""
+    err = pg_errors.UndefinedFile('could not access file "$libdir/vector"')
+    assert is_setup_retryable(err)
+    assert not is_connection_failure(err)
+    assert database_retry_error(err).translation_key == DATABASE_FILE_MISSING
+
+
+def test_setup_retry_keeps_the_unreachable_message_for_connection_failures() -> None:
+    """A connection failure still says the database cannot be reached."""
+    err = OperationalError("connection refused")
+    assert is_setup_retryable(err)
+    assert database_retry_error(err).translation_key == DATABASE_UNREACHABLE
+
+
+@pytest.mark.parametrize(
+    "err",
+    [
+        pg_errors.ProgramLimitExceeded("column cannot have more than 2000"),
+        pg_errors.UndefinedTable("no table"),
+        # A server data file, not a library: damage a retry cannot fix.
+        pg_errors.UndefinedFile('could not open file "base/16384/2619"'),
+        RuntimeError("bug"),
+    ],
+)
+def test_other_errors_are_not_setup_retryable(err: Exception) -> None:
+    """Only connection failures and a missing server file are retried."""
+    assert not is_setup_retryable(err)
 
 
 @pytest.mark.asyncio
@@ -734,6 +769,157 @@ async def test_deleting_one_entrys_database_leaves_another_down_entry_alone(
 
     reloads.assert_called_once_with(second.entry_id)
     assert first.entry_id not in [c.args[0] for c in reloads.call_args_list]
+
+
+def _add_model_provider(hass: Any, entry: MockConfigEntry) -> str:
+    """Add a Model Provider subentry the way its flow saves one; return its id."""
+    subentry = ConfigSubentry(
+        data=MappingProxyType({"provider_type": "ollama"}),
+        subentry_type=SUBENTRY_TYPE_MODEL_PROVIDER,
+        title="Primary Ollama",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(entry, subentry)
+    return subentry.subentry_id
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_model_provider_reloads_the_entry(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deleted provider's client, model and key must not stay in use (#1115)."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+    # Adding one is left to the provider flow's own reload.
+    reloads.assert_not_called()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    _signal_state_change(hass, entry)  # The reload's unload starting.
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_a_model_provider_edit_is_left_to_the_flows_own_reload(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reconfiguring a provider keeps its id; the flow reloads, not the watcher."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_update_subentry(
+        entry, entry.subentries[provider_id], data={"provider_type": "openai"}
+    )
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state", [ConfigEntryState.SETUP_RETRY, ConfigEntryState.SETUP_ERROR]
+)
+async def test_deleting_a_model_provider_of_a_down_entry_reloads_it(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, state: ConfigEntryState
+) -> None:
+    """A retrying or failed entry sets up again now, without the provider."""
+    entry, reloads = await _fail_setup_on_the_database(hass, monkeypatch, state=state)
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_a_model_provider_deleted_from_an_unloaded_entry_schedules_nothing(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not loaded and not retrying: the next setup reads the entry as it is."""
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, state=ConfigEntryState.NOT_LOADED
+    )
+    provider_id = _add_model_provider(hass, entry)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, provider_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("deleted", [1, 2])
+async def test_model_providers_deleted_during_a_setup_attempt_reload_once(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, deleted: int
+) -> None:
+    """
+    Deleted while an attempt runs: one reload when it ends, however many.
+
+    The attempt read the providers before the deletion, so it must not be the
+    setup that stands (#1115).
+    """
+
+    async def _delete_while_connecting() -> None:
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        provider_ids = [_add_model_provider(hass, entry) for _ in range(deleted)]
+        for provider_id in provider_ids:
+            hass.config_entries.async_remove_subentry(entry, provider_id)
+
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, while_connecting=_delete_while_connecting
+    )
+    _signal_state_change(hass, entry)
+    await hass.async_block_till_done()
+
+    reloads.assert_called_once_with(entry.entry_id)
+
+
+@pytest.mark.asyncio
+async def test_a_provider_replaced_during_a_setup_attempt_is_left_to_the_flow(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Deleted, then another added (its flow reloads) during an attempt: no reload."""
+
+    async def _replace_while_connecting() -> None:
+        entry = hass.config_entries.async_entries(DOMAIN)[0]
+        old_id = _add_model_provider(hass, entry)
+        hass.config_entries.async_remove_subentry(entry, old_id)
+        _add_model_provider(hass, entry)
+
+    entry, reloads = await _fail_setup_on_the_database(
+        hass, monkeypatch, while_connecting=_replace_while_connecting
+    )
+    _signal_state_change(hass, entry)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_deleting_a_feature_is_not_watched(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only Database and Model Provider deletions reload through the watcher."""
+    entry, reloads = await _setup_with_database_subentry(hass, monkeypatch)
+    feature = ConfigSubentry(
+        data=MappingProxyType({"feature_type": "conversation"}),
+        subentry_type=SUBENTRY_TYPE_FEATURE,
+        title="Conversation",
+        unique_id=None,
+    )
+    hass.config_entries.async_add_subentry(entry, feature)
+    await hass.async_block_till_done()
+
+    hass.config_entries.async_remove_subentry(entry, feature.subentry_id)
+    await hass.async_block_till_done()
+
+    reloads.assert_not_called()
 
 
 @pytest.mark.asyncio

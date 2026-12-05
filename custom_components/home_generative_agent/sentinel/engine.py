@@ -109,7 +109,7 @@ from .alarm_enrichment import async_enrich_alarm_last_changed
 from .autonomy import autonomy_level, override_minutes
 from .baseline import CYCLICAL_LOAD_HINTS
 from .correlator import SentinelCorrelator
-from .dynamic_rules import evaluate_dynamic_rules
+from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
 from .execution import (
     MIN_AUTO_EXECUTE_LEVEL,
     SentinelExecutionService,
@@ -200,6 +200,7 @@ from .suppression import (
     SuppressionManager,
     cooldown_stamps,
     false_alarm_cooldown,
+    prompt_is_dismissal,
     purge_expired_prompts,
     register_device_cooldown,
     register_finding,
@@ -215,6 +216,7 @@ from .triage import (
     TRIAGE_SUPPRESS,
     SentinelTriageService,
     TriageDecision,
+    battery_at_floor,
     triage_memo_key,
 )
 from .trigger_scheduler import SentinelTriggerScheduler, TriggerRecord
@@ -473,8 +475,8 @@ class SentinelEngine:
         self._audit_store = audit_store
         self._explainer = explainer
         self._rule_registry = rule_registry
-        # Dynamic rules last logged as listing a sensor with no state (#960).
-        self._unresolved_rule_sensors: dict[str, tuple[str, ...]] = {}
+        # Dynamic rules last logged as unable to check a sensor (#960, #1082).
+        self._rule_sensor_logs = RuleSensorLogs()
         self._entry_id = entry_id
         self._triage_service = triage_service
         # Explanations share the per-run model-call limit (#866): calls made
@@ -2269,12 +2271,7 @@ class SentinelEngine:
             )
         )
         explain_enabled = bool(self._options.get(CONF_EXPLAIN_ENABLED, False))
-        pending_prompt_ttl = timedelta(
-            minutes=_coerce_int(
-                self._options.get(CONF_SENTINEL_PENDING_PROMPT_TTL_MINUTES),
-                default=RECOMMENDED_SENTINEL_PENDING_PROMPT_TTL_MINUTES,
-            )
-        )
+        pending_prompt_ttl = pending_prompt_ttl_from(self._options)
 
         purged = purge_expired_prompts(
             self._suppression.state,
@@ -2304,7 +2301,7 @@ class SentinelEngine:
             dynamic_rules = self._rule_registry.list_rules()
             if not dynamic_rules:
                 # No rule is left to be reported as dead; see the call below.
-                self._unresolved_rule_sensors.clear()
+                self._rule_sensor_logs.clear()
             else:
                 baselines: dict[str, dict[str, float]] = {}
                 dow_data: dict[str, dict[str, tuple[float, int]]] | None = None
@@ -2340,7 +2337,8 @@ class SentinelEngine:
                     dow_data=dow_data,
                     dow_min_samples=dow_min_samples,
                     global_drift_pct=global_drift_pct,
-                    unresolved_log=self._unresolved_rule_sensors,
+                    unresolved_log=self._rule_sensor_logs.unresolved,
+                    unreadable_log=self._rule_sensor_logs.unreadable,
                 )
                 sustained_minutes = _coerce_int(
                     self._options.get(CONF_SENTINEL_BASELINE_SUSTAINED_MINUTES),
@@ -2844,7 +2842,9 @@ class SentinelEngine:
         trigger_source: str,
     ) -> TriageDecision | None:
         """Return triage's decision on a finding, or None when it stopped it."""
-        if self._triage_still_suppressed(finding, snapshot, now):
+        if not battery_at_floor(finding) and self._triage_still_suppressed(
+            finding, snapshot, now
+        ):
             # Audited when the model answered; every repeat of a standing
             # condition would crowd out the audit trail.
             self._last_dispatch_reason = SUPPRESSION_REASON_TRIAGE_SUPPRESSED
@@ -3238,6 +3238,9 @@ class SentinelEngine:
                     **suppress_kwargs,
                 ).reason_code
                 != SUPPRESSION_REASON_PENDING_PROMPT
+                # A False Alarm hold is not a reminder clock: the user said
+                # they have seen it, so it waits out the hold (#1084).
+                or prompt_is_dismissal(self._suppression.state, constituent.anomaly_id)
             ):
                 return False
             # The pending prompt is checked first: set it aside to see whether
@@ -3303,7 +3306,12 @@ class SentinelEngine:
         named = [] if sent is False else named
         if named:
             for constituent in named:
-                register_prompt(self._suppression.state, constituent, now)
+                # A False Alarm pressed on it while the push went out keeps
+                # the hold the press started (#1084).
+                if not prompt_is_dismissal(
+                    self._suppression.state, constituent.anomaly_id
+                ):
+                    register_prompt(self._suppression.state, constituent, now)
             await self._suppression.async_save()
         await _append_finding_audit(
             self._audit_store,
@@ -3724,6 +3732,16 @@ def _parse_rule_entity_exclusions(value: object | None) -> dict[str, _ExclusionS
     return exclusions
 
 
+def pending_prompt_ttl_from(options: Mapping[str, Any]) -> timedelta:
+    """Return the configured pending-prompt TTL (minutes option)."""
+    return timedelta(
+        minutes=_coerce_int(
+            options.get(CONF_SENTINEL_PENDING_PROMPT_TTL_MINUTES),
+            default=RECOMMENDED_SENTINEL_PENDING_PROMPT_TTL_MINUTES,
+        )
+    )
+
+
 def _coerce_int(value: object | None, default: int) -> int:
     """Coerce option values to int with a deterministic fallback."""
     if isinstance(value, bool):
@@ -3802,12 +3820,7 @@ def _build_suppress_kwargs(
     )
 
     return {
-        "pending_prompt_ttl": timedelta(
-            minutes=_coerce_int(
-                options.get(CONF_SENTINEL_PENDING_PROMPT_TTL_MINUTES),
-                default=RECOMMENDED_SENTINEL_PENDING_PROMPT_TTL_MINUTES,
-            )
-        ),
+        "pending_prompt_ttl": pending_prompt_ttl_from(options),
         "snapshot_timezone": timezone,
         "quiet_hours_start": quiet_start,
         "quiet_hours_end": quiet_end,

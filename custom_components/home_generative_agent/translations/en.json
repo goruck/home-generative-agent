@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "Model, voice & advanced options",
-          "description": "Select a model and voice, and optional advanced settings.",
+          "description": "Select a model and voice, and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down all of its speech models (gpt-4o-mini-tts, tts-1, tts-1-hd) on 2027-01-06, and a provider of type OpenAI stops speaking on that date. Local providers are not affected.",
           "data": {
             "model_name": "Model",
             "voice": "Voice",
@@ -477,6 +477,9 @@
     "database_unreachable": {
       "message": "Cannot reach the PostgreSQL database yet: {error}. Home Assistant will keep retrying; check that the database is running and that the Database settings (host, port, user, password, database name) are correct."
     },
+    "database_file_missing": {
+      "message": "The PostgreSQL server could not load an extension library: {error}. This usually means a PostgreSQL upgrade on the database server removed the pgvector library while the extension stayed enabled. Reinstall pgvector for the server's PostgreSQL version. Home Assistant will keep retrying, and the integration starts on its own once the server can load the library."
+    },
     "database_invalid_settings": {
       "message": "The Database settings were rejected before connecting: {error}. Fix the extra connection parameters (or other Database settings) in the Database subentry; the integration reloads when you save them."
     }
@@ -621,6 +624,34 @@
     "llm_api_admin_only_selection": {
       "title": "The agent's selected LLM APIs load for admin users only",
       "description": "The **Control Home Assistant** selection holds only {apis}, which Home Assistant loads only for a conversation started by an admin user. A voice satellite, an automation, or a user who is not an admin gets \"No LLM APIs could be loaded\".\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent → Configure** and also select **Assist** or another API under **Control Home Assistant**. This issue clears when the entry reloads with a selection every conversation can load."
+    },
+    "retired_openai_model": {
+      "title": "A feature runs an OpenAI model that OpenAI is shutting down",
+      "description": "On the date shown, OpenAI starts rejecting every request to these models, and the feature stops working:\n\n{features}\n\nEach line names the feature, the model it runs now, the model to pick instead, and OpenAI's shutdown date. Setup saved the default model of the time into each feature, so updating Home Generative Agent did not change it.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_model_shut_down": {
+      "title": "A feature's OpenAI model has been shut down: its requests are failing",
+      "description": "OpenAI has shut these models down and now rejects every request to them, so these features are not working:\n\n{features}\n\nEach line names the feature, the model it runs, the model to pick instead, and the date OpenAI shut it down.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_compatible_model": {
+      "title": "A feature on an OpenAI-compatible provider runs an OpenAI model that OpenAI is shutting down",
+      "description": "These features, or their fallbacks, reach OpenAI's own API through a provider of type **OpenAI Compatible**, with a model OpenAI stops serving on the date shown:\n\n{features}\n\nEach line names the feature and its provider (in parentheses, or after ↪ when the provider is the feature's fallback), the model it runs, the model to pick instead, and OpenAI's shutdown date. A provider of type OpenAI Compatible always uses Chat Completions, while the GPT-6 models need OpenAI's Responses API for tool calls with reasoning, and only a provider of type **OpenAI** uses it. So picking the new model on the same provider is not enough.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent** and add a Model Provider of type **OpenAI** with your API key, if you have none. Then open each feature listed (for example **Conversation**), choose that provider in place of the one in parentheses, and pick the model shown after the arrow. For a line with ↪, set the feature's fallbacks so the provider after ↪ is not among them, or delete that provider. A feature you turned off still runs its model on the provider setup picks for it, and a feature with no provider chosen falls back to any capable provider: add the feature back, or choose its provider and fallbacks, or delete the listed provider. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_compatible_model_shut_down": {
+      "title": "A feature on an OpenAI-compatible provider runs an OpenAI model that has been shut down: its requests are failing",
+      "description": "OpenAI has shut these models down and now rejects every request to them, so these features, or their fallbacks, are not working. They reach OpenAI's own API through a provider of type **OpenAI Compatible**:\n\n{features}\n\nEach line names the feature and its provider (in parentheses, or after ↪ when the provider is the feature's fallback), the model it runs, the model to pick instead, and the date OpenAI shut it down. A provider of type OpenAI Compatible always uses Chat Completions, while the GPT-6 models need OpenAI's Responses API for tool calls with reasoning, and only a provider of type **OpenAI** uses it. So picking the new model on the same provider is not enough.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent** and add a Model Provider of type **OpenAI** with your API key, if you have none. Then open each feature listed (for example **Conversation**), choose that provider in place of the one in parentheses, and pick the model shown after the arrow. For a line with ↪, set the feature's fallbacks so the provider after ↪ is not among them, or delete that provider. A feature you turned off still runs its model on the provider setup picks for it, and a feature with no provider chosen falls back to any capable provider: add the feature back, or choose its provider and fallbacks, or delete the listed provider. This issue clears when the entry reloads with no feature on these models."
+    },
+    "retired_openai_model_proxy": {
+      "title": "A feature may run an OpenAI model that OpenAI is shutting down",
+      "description": "These features run on an OpenAI-compatible server, under the name of a model that OpenAI shuts down, or has shut down, on the date shown:\n\n{features}\n\nIf that server forwards requests to OpenAI (for example LiteLLM or OpenRouter), its requests to these models fail from that date. Home Generative Agent cannot tell from here. A server that serves a model of its own under this name is not affected, and Azure OpenAI retires models on its own dates.\n\nEach line names the feature, the model it runs now, the OpenAI model to pick instead, and OpenAI's shutdown date. If the server forwards to OpenAI, open **Settings → Devices & services → Home Generative Agent**, open each feature listed (for example **Conversation**), and pick the model shown after the arrow, under the name your server gives it. A provider of type OpenAI Compatible always uses Chat Completions, and the GPT-6 models need OpenAI's Responses API for tool calls with reasoning, so for **Conversation** a provider of type **OpenAI** may be needed. If the server does not forward to OpenAI, choose **Ignore**. This issue clears when no feature runs these model names on a compatible server."
+    },
+    "retired_openai_tts_model": {
+      "title": "A text-to-speech provider uses an OpenAI speech model that OpenAI is shutting down",
+      "description": "On the date shown, OpenAI starts rejecting every request to these speech models, and these text-to-speech providers stop speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and OpenAI's shutdown date. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo keep speech working, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider that calls OpenAI uses these models."
+    },
+    "retired_openai_tts_model_shut_down": {
+      "title": "A text-to-speech provider's OpenAI speech model has been shut down: it is not speaking",
+      "description": "OpenAI has shut these speech models down and now rejects every request to them, so these text-to-speech providers are not speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and the date OpenAI shut it down. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo restore speech, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider that calls OpenAI uses these models."
     }
   }
 }

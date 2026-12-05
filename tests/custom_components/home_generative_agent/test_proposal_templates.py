@@ -3894,3 +3894,127 @@ def test_normalize_candidate_explicit_time_of_day_pattern_honored() -> None:
     assert normalized is not None
     assert normalized.template_id == "time_of_day_anomaly"
     assert normalized.params == {"entity_id": "sensor.attic_temperature"}
+
+
+_PLAYROOM_LOCK_MOTION_CANDIDATE = {
+    "candidate_id": "candidate_playroom_door_unlocked_with_motion",
+    "title": "Playroom Door Unlocked During External Motion",
+    "summary": (
+        "Flags when the playroom door lock is unlocked while motion is "
+        "detected near the playroom door, indicating a potential security "
+        "breach or unauthorized access."
+    ),
+    "evidence_paths": [
+        "entities[entity_ids contains lock.playroom_door_lock].state",
+        "entities[entity_ids contains binary_sensor.playroomdoor_vmd3_0].state",
+        "derived.anyone_home",
+    ],
+    "pattern": "state_correlation",
+    "confidence_hint": 0.8,
+}
+
+
+def test_find_entry_ids_skips_motion_sensor_on_door_named_camera() -> None:
+    """A camera named "...door" must not make its motion sensor an entry."""
+    assert _find_entry_entity_ids(
+        [
+            "entities[entity_id=binary_sensor.playroomdoor_vmd3_0].state",
+            "entities[entity_id=binary_sensor.frontdoor_motion].state",
+            "entities[entity_id=playroomdoor_vmd4_camera1profile1].state",
+            "entities[entity_id=binary_sensor.playroom_door_contact].state",
+        ]
+    ) == ["binary_sensor.playroom_door_contact"]
+
+
+def test_lock_and_motion_candidate_is_not_an_open_entry_rule() -> None:
+    """Field case: a lock+camera-motion candidate became "door open" on motion."""
+    normalized = explain_normalize_candidate(_PLAYROOM_LOCK_MOTION_CANDIDATE).normalized
+    assert normalized is not None
+    assert normalized.template_id == "unlocked_lock_when_home"
+    assert normalized.params == {"lock_entity_id": "lock.playroom_door_lock"}
+
+
+def _entry_probe_candidate(title: str, entity_ids: list[str]) -> dict:
+    return {
+        "candidate_id": "entry_probe",
+        "title": title,
+        "summary": title,
+        "evidence_paths": [
+            *(f"entities[entity_id={entity_id}].state" for entity_id in entity_ids),
+            "derived.anyone_home",
+        ],
+    }
+
+
+def test_entry_contacts_with_non_entry_words_stay_entries() -> None:
+    """Only motion names are excluded: a real contact keeps its entry rule."""
+    normalized = explain_normalize_candidate(
+        _entry_probe_candidate(
+            "Safety door open or front lock unlocked while home",
+            ["binary_sensor.safety_door_contact", "lock.front"],
+        )
+    ).normalized
+    assert normalized is not None
+    assert normalized.template_id == "open_entry_when_home"
+    assert normalized.params == {
+        "entry_entity_ids": ["binary_sensor.safety_door_contact"]
+    }
+
+    normalized = explain_normalize_candidate(
+        _entry_probe_candidate(
+            "Alarm disarmed with door open",
+            [
+                "alarm_control_panel.home",
+                "binary_sensor.front_door_contact",
+                "binary_sensor.front_door_tamper",
+            ],
+        )
+    ).normalized
+    assert normalized is not None
+    assert normalized.params["entry_entity_ids"] == [
+        "binary_sensor.front_door_contact",
+        "binary_sensor.front_door_tamper",
+    ]
+
+
+def test_excluded_door_motion_sensor_does_not_promote_another_entity() -> None:
+    """The text fallback must not pick a stand-in for the excluded sensor."""
+    result = explain_normalize_candidate(
+        _entry_probe_candidate(
+            "Door open while home with motion and network connectivity",
+            ["binary_sensor.frontdoor_motion", "binary_sensor.network_connected"],
+        )
+    )
+    normalized = result.normalized
+    assert normalized is None or "binary_sensor.network_connected" not in str(
+        normalized.params
+    )
+
+
+def test_excluded_window_motion_sensor_does_not_select_every_window() -> None:
+    result = explain_normalize_candidate(
+        _entry_probe_candidate(
+            "Window open at night while away",
+            ["binary_sensor.window_motion"],
+        )
+    )
+    normalized = result.normalized
+    assert (
+        normalized is None
+        or normalized.template_id != "open_any_window_at_night_while_away"
+    )
+
+
+def test_motion_named_covers_stay_entries() -> None:
+    """Motion Blinds covers (cover.motionblinds_*) are real entries."""
+    assert _find_entry_entity_ids(
+        [
+            "entities[entity_id=cover.motionblinds_window].state",
+            "entities[entity_id=cover.garage_door_motion].state",
+            "entities[entity_id=binary_sensor.kitchen_window].state",
+        ]
+    ) == [
+        "binary_sensor.kitchen_window",
+        "cover.garage_door_motion",
+        "cover.motionblinds_window",
+    ]

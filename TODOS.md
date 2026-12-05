@@ -2,6 +2,18 @@
 
 ## Agent
 
+### Naming this agent in the LLM context moves delayed commands onto it
+
+**What:** The delayed-command hold (#1087) assumes Home Assistant runs a timer's `conversation_command` (and 2026.12's `intent__schedule_command`) on its own agent, past this gate, because `LLMContext` (`conversation.py`, `_async_handle_message`) sets no `agent_id`. Setting one makes HA 2026.12 offer `intent__schedule_command` and run the command on this agent, in a new conversation with nobody to answer a second PIN prompt, so the approved command would be parked and never run. `command_sets_its_own_delay` (`agent/helpers.py`, #1099) reads the command on HA's own agent for the same reason.
+
+**Why:** Claude adversarial pass, pass 3 of the #1087 review (2026-11-26). The other half of that finding, that `HassDecreaseTimer`, `HassUnpauseTimer`, `HassCancelTimer` and `HassCancelAllTimers` could change an approved command without the PIN, does not happen: HA's timer matcher skips timers that carry a command (2026.8.0 to 2026.12.0b2, checked 2026-11-29). `test_timer_intents_cannot_reach_a_command_timer` (`test_timer_command_pin_gate.py`) pins that; if it ever fails, hold those intents in `_is_critical_action` when a targeted timer carries a command.
+
+**How to apply:** Before anyone sets `agent_id`, decide how a delayed command that comes back to this agent is handled (carry the approval with it, or refuse it), and update `command_sets_its_own_delay` to read the command as this agent will. `test_agent_llm_context_names_no_agent` trips on the change.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ### An always-included short name is not checked against exclusions after the lookup
 
 **What:** `_append_included_tools` (`agent/graph.py`) runs `is_tool_excluded` on the stored name only. A stored `HassTurnOff` with `intent__HassTurnOff` excluded skips that tool only because the live tool list and the fallback set were stripped of exclusions earlier; the fetched tool's own name is never checked. The other force-injection site checks the fetched name.
@@ -139,6 +151,34 @@
 **Why:** Fourth review pass of PR #769, third cycle (2026-10-15), security specialist.
 
 **How to apply:** Log the error type and a redacted message (strip query strings, `token=`, `Bearer`), with the traceback at DEBUG only.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+---
+
+### A failed PIN-confirmed MCP call hands the model the whole MCP wrapper
+
+**What:** When a tool reached over MCP fails after a PIN (the MCP error flag, or its own failure report, #1067), `_execute_pending_action` (`agent/tools.py`) puts `parse_tool_response`'s content into the `action_execute_failed` line. That content is the whole MCP result re-encoded: `{"content": [{"type": "text", "text": "{\"success\": false…"}], "isError": false}`. The model reads doubly escaped JSON with a literal `"isError": false` beside "failed", and the remote server's text sits unbounded inside a fixed instruction line.
+
+**Why:** PR for #1067, gstack review (2026-11-26), Claude adversarial pass. Not new with that PR: the `isError: true` branch has done the same since #1007.
+
+**How to apply:** Pass the text of the item that reported the failure, bounded and run through `sanitize_tool_text`, as `err`. Keep the full result out of the fixed line.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+---
+
+### MCP failure reports in other shapes still read as done
+
+**What:** `_mcp_reports_failure` (`agent/helpers.py`, #1067) reads a JSON object in a text item. A tool's failure still reads as done when it comes as `structuredContent` with non-JSON text, as doubly encoded JSON, inside a Markdown code fence, as a top-level list, nested under another key, as `"success": "false"`, or as `"errors": [...]`. So does text that starts with a byte order mark, a JSON object followed by prose, a failure inside a `resource` item, and a `status` of `"Error"` in another case. An action intent whose `response_type` is written with a JSON escape is not read as an intent either (#1007). In the other direction, a result whose items disagree (one says `success: true`, another reports an error) reads as wholly failed, though part of it acted. `loads_or_none` does not catch `MemoryError`, and `_run_ha_tool` calls `parse_tool_response` outside its `try`. A self-reported failure after a PIN also gets the same "can ask again" line as any failed call, though another server's `success: false` does not prove nothing acted.
+
+**Why:** PR for #1067, gstack review (2026-11-26), Claude adversarial pass and Codex, second and third cycles. None is a regression; each needs a server other than Home Assistant, whose own tools send a boolean `success`.
+
+**How to apply:** Read `structuredContent` first when it is an object (newer MCP servers send it). Leave the rest until a user reports a tool that uses one. For the PIN line, consider a reply without "ask again" for a self-reported failure.
 
 **Effort:** S
 **Priority:** P3
@@ -807,19 +847,6 @@ v3.41.1 rather than deferred; see the TODO above.
 **Effort:** S
 **Priority:** P3
 **Depends on:** None
-
----
-
-### A failed summarization request fails a turn that was already answered
-
-**What:** `_summarize_and_remove_messages` (`agent/graph.py`) does not catch the `HomeAssistantError` that `_invoke_model` raises on a timeout or provider error. The node runs after the chat model has answered, so the turn fails anyway, and every later turn past the context limit retries and fails the same way. An empty reply is handled (#1048: the earlier summary is kept); a raised error is not.
-
-**Why:** Found by the review of the #1048 fix. It was there before that change and is left out of it to keep the fix small.
-
-**How to apply:** Catch the error in the node, log it, and return the earlier summary. Decide whether the messages are removed (history stays bounded, those turns are lost) or kept for a bounded number of retries.
-
-**Effort:** S
-**Priority:** P2
 
 ---
 
@@ -1585,13 +1612,13 @@ That satisfies all three cases at once: different devices with identical prose s
 
 ---
 
-### Bucket volatile readings out of the low_battery_sensors anomaly-id hash
+### Reject out-of-range low_battery_sensors readings, and non-finite ones at approval
 
-**What:** `_eval_low_battery_sensors` (dynamic_rules.py) puts float `sensor_levels` into finding evidence, and `build_anomaly_id` hashes evidence — so every reading change mints a new anomaly_id, and the notifier's per-finding cooldown (keyed by anomaly_id) never suppresses repeats as a draining battery drifts through the threshold (39, 38, 37 → three distinct anomaly ids). The suppression layer's per-type cooldown limits real-world impact for slow percent drift, but a jittering promoted sensor would notify every cycle.
+**What:** The approval gate `_is_battery_like_state` (`__init__.py`) takes anything `float()` accepts as a battery reading, `nan` and `inf` included. The evaluator skips a non-finite reading and names it in the #1082 warning after a day, but still takes an out-of-range one: `1e3` reads as above the threshold, and negative readings fire. The rule's `threshold` has the same gap in `_coerce_float`: `nan` means the rule never fires, `inf` means every sensor always fires.
 
-**Why:** Red-team finding during the issue #522 ship (2026-08-01). NOT fixed in that PR deliberately: changing evidence hashing changes anomaly IDs for all existing low_battery rules, breaking snooze continuity and audit linkage on existing installs (the evidence-key-order-is-anomaly-id pitfall) — needs its own migration-aware PR. The #522 approval-time battery plausibility gate (`_is_battery_like_state`) removes the pathological wrongly-promoted-sensor case.
+**Why:** Adversarial review of the #1064 PR (#1081, 2026-11-26). Older than that change and not fixed there. No sensor is known to report these; the approval gate's battery plausibility check (#522) makes a wrongly promoted sensor unlikely.
 
-**How to apply:** Floor `sensor_levels` to 5% buckets (or exclude levels/states from the hashed evidence and carry them in a non-hashed field, mirroring the friendly_name exclusion in `_build_finding`), with a migration note that pre-existing anomaly ids for low-battery findings change once.
+**How to apply:** In the approval gate, require `math.isfinite`; in both, treat a reading outside 0-100 as unreadable, as for a non-numeric state. Clamp or reject a non-finite threshold when the rule is registered. (Non-finite readings in the evaluator: done in the #1082 PR.)
 
 **Effort:** S
 **Priority:** P3
@@ -2108,6 +2135,37 @@ label pair ("Server URL" vs "Base URL").
 
 ## Model Providers
 
+### Reasoning-off warning (#1065): edge cases left after review
+
+**What:** The once-per-model warning in `core/utils.py` (`_note_reasoning_despite_off`, PR #1102) has six known gaps, all a rare or misdirected log line, never a behavior change:
+1. Ambiguity only compares exact `configurable["model"]` names. A cloud member configured by `model_name`, or an alias (`qwen3` vs `qwen3:latest`), sharing a tag with a reasoning-off Ollama fallback can blame the unused fallback.
+2. `_note_reasoning_despite_off` runs unguarded after every Sentinel call; nothing can make it raise today, but a raise would turn a good reply into a failure or mask the `TimeoutError`.
+3. `_THINK_TEXT` matches `<think>` anywhere; a device name containing `<think>` quoted in an explanation would warn once. Anchoring the match to the start of the reply would close it.
+4. gpt-oss gets `reasoning: False` from `reasoning_field` but cannot turn reasoning off and returns it in Ollama's `thinking` field (dropped by ChatOllama), so only the timeout warning fires, and its "pull the tag again" advice cannot help.
+5. Any reply resets the timeout count across categories: triage (10 s) timing out while explanations (30 s) still answer never reaches 3. Only matters when the reasoning is invisible (the `thinking` field case).
+6. Thinking models `_guess_ollama_reasoning` does not recognize get no `reasoning` key, so they are never covered.
+
+**Why:** Third review cycle of PR #1102 (2026-11-28); both adversarial passes said ship as-is and Lindo chose to ship and record these.
+
+**How to apply:** (1) collect `model or model_name` and normalize (lowercase, `:latest` when untagged) in `_reasoning_off_ollama_members` and on the echoed name; (2) wrap both calls in `run_sentinel_model_call` in `try/except Exception` with a debug log; (3) anchor `_THINK_TEXT` at `\A\s*`; (4) give gpt-oss (`OLLAMA_GPT_EFFORT`) its own text or leave it out; (5) key the count by (model, category); (6) docs note or a broader name guess.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** PR #1102 merged
+
+
+### A deleted embedding provider can hand the store to a different embedding model
+
+**What:** When the Embedding feature's provider is deleted, the resolver (`_feature_chain` in `core/subentry_resolver.py`, #1118) promotes the feature's first ranked fallback, or with none, the first provider with the embedding capability. `split_embedding_chain` (#751) leaves a non-Ollama embedding fallback out of the chain because its vectors would mix with the store's, but the same provider becomes the head (and the store's only embedder) once the pin is gone. A different dimension raises the existing `embedding_dims_mismatch` Repairs issue; a same-size model mixes vectors silently and memory search degrades. Automatic selection had the same exposure before #1118.
+
+**Why:** Claude adversarial pass on the #1118 review (2026-12-02). Lindo chose to record it rather than widen a late 3.46.0 fix.
+
+**How to apply:** For the embedding category on a dangling pin, promote only a provider whose model matches the store's recorded model (or only an Ollama fallback), and otherwise raise a Repairs issue asking the user to choose; apply the same check to automatic selection. Test with a deleted Ollama pin, an OpenAI fallback and a same-size store.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ### Direct embedding callers with a short limit never fail over
 
 **What:** Two callers call the embedding chain directly, not through the store, and bound it with a limit no longer than a provider's in `FallbackEmbeddings` (30 s plus 0.25 s per text, #969): the camera caption scan (`_RECENT_CAPTION_SCAN_TIMEOUT_SEC`, 10 s, `core/video_analyzer.py`, its `embeddings.aembed_documents`) and the embedding-size probe (`_PROBE_TIMEOUT_S`, 15 s, `core/embedding_store.py`). With a frozen primary and a healthy fallback, the caller cancels the call before the primary's limit fires. A cancel is not a failure, so nothing is recorded, no hold starts and the fallback is never tried there; the caption scan's dedup then fails open. This was already true before #969; it is not a regression. Calls through the store (memory and tool search, the tool-index top-up, caption writes) are not affected: LangGraph's batched store runs them in its own task, so a caller's limit only stops it waiting and the chain carries on.
@@ -2313,6 +2371,30 @@ label pair ("Server URL" vs "Base URL").
 **Depends on:** None
 
 ## Config Entry Lifecycle
+
+### Retired-model issues are not re-checked while the entry is in a setup error
+
+**What:** `core/retired_model_guard.py` re-reads features, providers and TTS providers on every change to a loaded entry, because Home Assistant reloads nothing when a subentry is deleted. A failed setup runs the entry's unload callbacks, so that listener is gone while the entry sits in `SETUP_ERROR`; the issues stay by design. Deleting an OpenAI TTS provider or model provider then leaves its retired-model warning (or error) until a restart or a successful setup. `SETUP_RETRY` heals itself: the next attempt syncs first.
+
+**Why:** Codex structured review [P2] and Claude adversarial #4 on the retired-TTS branch (2026-11-30); deferred by Lindo as rare and behind a separate setup failure.
+
+**How to apply:** Watch subentry changes at domain scope, as `async_watch_subentry_deletion` (`core/lifecycle.py`) does for Database and Model Provider subentries, and call `async_sync_retired_model_issue` with `saved_inputs(entry)` for an entry that is not loaded. Test: entry in `SETUP_ERROR` with an OpenAI TTS subentry and its warning; remove the subentry; the warning is gone.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Retired-model check: a turned-off feature's head reads provider settings, not option keys
+
+**What:** For a category whose optional feature is off (Conversation Summary, Camera Image Analysis), `_runs` in `core/retired_model_guard.py` takes the head's model from the provider's stored `{category}_model` or the recommended model. Setup runs that head on `options.get(CONF_<TYPE>_<CATEGORY>_MODEL, RECOMMENDED_*)` instead (`__init__.py` ~4029-4053). They agree today, because the v6 migration trimmed subentry provider settings and popped the legacy OpenAI, Gemini and Ollama model keys from the options. They can disagree for a legacy key left in `entry.data`, and for the compatible and Sentinel model keys, which the migration never popped. Also deferred from the same review: provider and model names go into the Repairs markdown unescaped. Only an admin can set them, and the issue is cosmetic.
+
+**Why:** gstack review of #1113 item 3, cycle 3 (red team, confidence 4; Claude adversarial #1 and #4, Low). Not reachable from current flows, which write neither key.
+
+**How to apply:** Have the resolver expose the head model for a category, the same expression `resolve_runtime_options` and setup use (the options key from `_model_key_for(category, provider_type)`, else the recommended model), and call it from `_runs` for a featureless head. Keep `_stored_model` for fallbacks, where it matches `_fallback_model_name`. For the markdown, escape `*`, backticks, brackets and newlines in `_line`. Test: an entry whose options hold `openai_compatible_summarization_model: gpt-5` with Conversation Summary off and a compatible provider at OpenAI; the guard lists `gpt-5`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
 
 ### A Sentinel write already under way when its stop gives up still lands
 

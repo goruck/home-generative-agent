@@ -134,6 +134,7 @@ from .helpers import (
     drop_empty_args,
     intent_results,
     keep_pin_prompt,
+    loads_or_none,
     minimal_payload_for_domain,
     narrow_intent_args,
     normalize_intent_for_alarm,
@@ -168,6 +169,9 @@ if TYPE_CHECKING:
     from langchain_core.runnables.base import RunnableSerializable
 
 LOGGER = logging.getLogger(__name__)
+
+# How much of a failed tool's own text the PIN failure reply carries (#1078).
+PIN_FAILURE_TEXT_MAX_LEN = 300
 
 # Limit on a PIN confirmation, counted from the start of the tool call. Below
 # the graph's per-tool timeout (graph.py, 30 s), so an action that is slow
@@ -1604,6 +1608,45 @@ def _completed_reply(
     )
 
 
+def _tool_failure_reason(data: Any) -> str | None:
+    """
+    Return a failed tool's own error string, or None when it gives none.
+
+    Shown instead of the tool's whole answer, which is cut to fit and could
+    end before an error put last (#1078). Read from the shapes the failure
+    check reads: the result, a JSON string of it, and the JSON objects in an
+    MCP result's text items. A result that says ``success`` itself keeps its
+    own readable text, so None for it.
+    """
+    result = loads_or_none(data) if isinstance(data, str) else data
+    if not isinstance(result, dict) or isinstance(result.get("success"), bool):
+        return None
+    candidates = [result]
+    content = result.get("content")
+    for item in content if isinstance(content, list) else []:
+        text = item.get("text") if isinstance(item, dict) else None
+        inner = loads_or_none(text) if isinstance(text, str) else None
+        if isinstance(inner, dict):
+            candidates.append(inner)
+    for candidate in candidates:
+        reason = candidate.get("error")
+        if isinstance(reason, str) and reason:
+            return reason
+    return None
+
+
+def _quoted_tool_text(text: str) -> str:
+    """
+    Return a tool's text as one bounded, quoted line for fixed safety copy.
+
+    Cut to PIN_FAILURE_TEXT_MAX_LEN, then quoted, so the words read as the
+    tool's data, never as part of the copy they sit in (#1078).
+    """
+    return json.dumps(
+        sanitize_tool_text(text, limit=PIN_FAILURE_TEXT_MAX_LEN), ensure_ascii=False
+    )
+
+
 async def _execute_pending_action(  # noqa: PLR0911, PLR0912
     resolved_action_id: str,
     action: dict[str, Any],
@@ -1696,8 +1739,9 @@ async def _execute_pending_action(  # noqa: PLR0911, PLR0912
         tool_input = llm.ToolInput(tool_name=own_name, tool_args=tool_args)
         async with asyncio.timeout_at(deadline):
             response = tool_call_data(await target_api.async_call_tool(tool_input))
-        # A tool that reports failure in its payload (success: false, a
-        # warning) did not act, the same as the normal path reads it. Inside
+        # A tool that reports failure in its payload (success: false, an
+        # error or status "error" with no success, a warning) did not act,
+        # the same as the normal path reads it. Inside
         # the try: after the claim, even reading the reply must not raise.
         # What was done, so the reply cannot say the opposite (#797).
         data = with_action_performed(tool_name, response.data)
@@ -1715,11 +1759,11 @@ async def _execute_pending_action(  # noqa: PLR0911, PLR0912
         if not response.error and status != "error":
             return _completed_reply(cfg, action, resolved_action_id, data, status), None
         # HA 2026.10's error flag gets the same reply as a raised error.
-        failure = (
+        failure = _tool_failure_reason(data) or (
             content if status == "error" else json.dumps(response.data, default=str)
         )
     _record_confirmed(cfg, action, outcome)
-    reply = pin_msg(cfg.get("hass"), reply_key, err=failure)
+    reply = pin_msg(cfg.get("hass"), reply_key, err=_quoted_tool_text(failure))
     # "May have run" is no failure to retry (#1023 review): only a call that
     # did not act is a ToolFailure.
     return None, reply if outcome == PIN_OUTCOME_UNKNOWN else ToolFailure(reply)
@@ -1853,36 +1897,55 @@ def _is_numeric_series(state_values: list[dict[str, str]]) -> bool:
 
 
 _SUMMARY_MAX_STATES = 10
+# A return to a state this soon after leaving it is flagged as a possible
+# sensor bounce. Duration alone cannot tell a bounce from a real event: on the
+# box's front door (#1103) a 0-4 s "closed" read inside one opening sat next
+# to real 4 s openings, so a quick return is still counted, only flagged.
+_QUICK_REENTRY = timedelta(seconds=10)
 
 
-def _summarize_state_changes(
+def _summarize_state_changes(  # noqa: PLR0912
     data: list[dict[str, str]],
     period: tuple[datetime, datetime] | None = None,
     limit: int = HISTORY_TOOL_CONTEXT_LIMIT,
 ) -> dict[str, Any]:
     """
-    Return a discrete history, or its latest changes and a summary of all.
+    Return a discrete history's changes and a summary of each state.
 
     Sampling every Nth entry of a history that alternates (off, on, off, ...)
     with an even N kept one state only, so a light that toggled 100 times
     read as never on (#715). Rows that repeat the previous state (a
     thermostat records one per attribute update) are dropped first, so the
-    limit counts changes. Over `limit` changes, the latest `limit` are kept
-    whole, and each state gets, over the whole period: how many times it was
-    entered, when first and last, and the minutes spent in it. A blip to
-    unavailable or unknown and back does not count as entering the state
-    again.
+    limit counts changes. Over `limit` changes, only the latest `limit` are
+    listed.
+
+    Each state also gets, over the whole period: how many times it was
+    entered, when first and last, and the minutes spent in it. The model used
+    to count a short list itself, and qwen3.8 gave 9, 10 and 13 for the same
+    14 door openings (#1103). A short history with more distinct states than
+    the summary keeps (a timestamp sensor, a media player's sources) is
+    returned as the list alone, since a summary capped at
+    `_SUMMARY_MAX_STATES` would leave some out. The state at the start of the
+    period is marked ``in_state_at_start``: it was not entered in the period,
+    so its ``times_entered`` does not count it. A blip to unavailable or
+    unknown and back does not count as entering the state again. A return to
+    a state within `_QUICK_REENTRY` of leaving it is counted and also tallied
+    in ``quick_reentries``, so the answer can mention a possible bounce.
     """
     changes: list[dict[str, str]] = []
     for value in _state_values(data):
         if not changes or value["state"] != changes[-1]["state"]:
             changes.append(value)
-    if len(changes) <= limit:
+    truncated = len(changes) > limit
+    if not changes or (
+        not truncated and len({c["state"] for c in changes}) > _SUMMARY_MAX_STATES
+    ):
         return {"values": changes}
 
     times = [dt_util.parse_datetime(c["last_changed"]) for c in changes]
     start, end = period or (times[0], times[-1])
     stats: dict[str, dict[str, Any]] = {}
+    left_at: dict[str, datetime] = {}
     previous_known: str | None = None
     for i, change in enumerate(changes):
         state = change["state"]
@@ -1896,26 +1959,46 @@ def _summarize_state_changes(
             entry["times_entered"] += 1
             entry.setdefault("first_entered", change["last_changed"])
             entry["last_entered"] = change["last_changed"]
+            left = left_at.get(state)
+            if (
+                not unavailable
+                and left is not None
+                and began is not None
+                and began - left <= _QUICK_REENTRY
+            ):
+                entry["quick_reentries"] = entry.get("quick_reentries", 0) + 1
+        if i and began is not None:
+            left_at[changes[i - 1]["state"]] = began
         if not unavailable:
             previous_known = state
+    stats[changes[0]["state"]]["in_state_at_start"] = True
     ranked = sorted(stats.items(), key=lambda kv: -kv[1]["minutes_in_state"])
     states = {
         state: {**entry, "minutes_in_state": round(entry["minutes_in_state"], 1)}
         for state, entry in ranked[:_SUMMARY_MAX_STATES]
     }
-    note = (
-        f"{len(changes)} state changes in this period; values lists only the "
-        f"latest {limit}. states covers the whole period: times_entered, "
-        "first_entered, last_entered and minutes_in_state per state."
-    )
+    notes: list[str] = []
+    if truncated:
+        notes.append(
+            f"{len(changes)} state changes in this period; values lists only "
+            f"the latest {limit}. states covers the whole period: times_entered, "
+            "first_entered, last_entered and minutes_in_state per state."
+        )
+    if any("quick_reentries" in entry for entry in states.values()):
+        notes.append(
+            "times_entered is the count. quick_reentries is how many of those "
+            f"came within {int(_QUICK_REENTRY.total_seconds())} s of leaving "
+            "the state; mention them as possible sensor bounces, do not "
+            "subtract them."
+        )
     if start is not None and times[0] is not None and times[0] > start:
-        note += f" No history before {changes[0]['last_changed']}."
-    return {
-        "state_at_start": changes[0],
-        "states": states,
-        "values": changes[-limit:],
-        "note": note,
-    }
+        notes.append(f"No history before {changes[0]['last_changed']}.")
+    result: dict[str, Any] = {"states": states, "values": changes[-limit:]}
+    if truncated:
+        result = {"state_at_start": changes[0], **result}
+    if notes:
+        result["note"] = " ".join(notes)
+    return result
 
 
 def _gen_dict_extract(key: str, var: dict) -> Generator[str]:
@@ -2055,7 +2138,7 @@ async def _fetch_data_from_long_term_stats(
     return parsed_result
 
 
-def _as_utc(dattim: str, default: datetime, error_message: str) -> datetime:
+def _as_utc(dattim: str | None, default: datetime, error_message: str) -> datetime:
     """
     Convert a local wall-clock datetime string into a UTC datetime.datetime.
 
@@ -2163,8 +2246,8 @@ async def _get_existing_entity_id(
 async def get_entity_history(  # noqa: D417
     friendly_names: list[str],
     domains: list[str],
-    local_start_time: str,
-    local_end_time: str,
+    local_start_time: str | None = None,
+    local_end_time: str | None = None,
     *,
     # Hide these arguments from the model.
     config: Annotated[RunnableConfig, InjectedToolArg()],
@@ -2183,9 +2266,13 @@ async def get_entity_history(  # noqa: D417
             for example, ["binary_sensor", "light"]. These must be in the same order as
             friendly_names.
         local_start_time: Start of the period in "%Y-%m-%dT%H:%M:%S" local time.
-            Use the home's local wall-clock time and no UTC offset.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            both times when the user names no period: the last 24 hours is
+            used, and the result says so. Leave out only this one for a
+            period ending at a time: the 24 hours before it is used.
         local_end_time: End of the period in "%Y-%m-%dT%H:%M:%S" local time.
-            Use the home's local wall-clock time and no UTC offset.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            only this one for "since" a time: the period runs up to now.
 
     Returns:
         Entity histories in local time format, for example:
@@ -2195,11 +2282,18 @@ async def get_entity_history(  # noqa: D417
                     {"state": "on", "last_changed": "2025-07-24T04:47:28-0700"},
                     ...]}
             }.
-        When a device changed state more times than can be listed, its entry
-        lists only the latest changes in "values" and adds "state_at_start",
-        "states" (for each state over the whole period: times_entered,
-        first_entered, last_entered, minutes_in_state) and a "note". Answer
-        counts, first times and durations from "states".
+        A device whose states are not numbers usually also gets "states": for
+        each state over the whole period, times_entered, first_entered,
+        last_entered, minutes_in_state, in_state_at_start for the state it
+        was already in when the period began (not counted in times_entered),
+        and quick_reentries when it came back within seconds. A "note" may
+        explain more. When "states" is present, answer counts, first times
+        and durations from it, not by counting "values". When a device
+        changed state more times than can be listed, "values" lists only the
+        latest changes and "state_at_start" gives the state the period began
+        in.
+        When a time was left out, "period_used" says which period was used;
+        state it in the answer.
         On error, returns {"error": "<description>"} so the model can report the
         problem to the user (e.g. ambiguous entity name) and request clarification.
 
@@ -2229,22 +2323,31 @@ async def get_entity_history(  # noqa: D417
         LOGGER.debug("get_entity_history: %s", e)
         return {"error": str(e)}
 
+    # gpt-oss fills a time it was told to leave out with "" (#1120).
+    local_start_time = _given_time(local_start_time)
+    local_end_time = _given_time(local_end_time)
     now = dt_util.utcnow()
     one_day = timedelta(days=1)
     try:
+        # Only an end: the day before it. Only a start: up to now.
+        end_time = _as_utc(
+            dattim=local_end_time, default=now, error_message="end_time not valid"
+        )
         start_time = _as_utc(
             dattim=local_start_time,
-            default=now - one_day,
+            default=end_time - one_day,
             error_message="start_time not valid",
         )
-        end_time = _as_utc(
-            dattim=local_end_time,
-            default=start_time + one_day,
-            error_message="end_time not valid",
-        )
-    except HomeAssistantError:
-        LOGGER.exception("Error parsing start or end time.")
-        return {}
+    except HomeAssistantError as err:
+        # Told to the model so it can correct the call; an empty result read
+        # as "no recorded changes".
+        LOGGER.debug("get_entity_history: %s", err)
+        return {
+            "error": (
+                f"{err}: give times as %Y-%m-%dT%H:%M:%S local time, or leave "
+                "both out for the last 24 hours"
+            )
+        }
 
     threshold = dt_util.now() - timedelta(days=HISTORY_TOOL_PURGE_KEEP_DAYS)
 
@@ -2270,8 +2373,10 @@ async def get_entity_history(  # noqa: D417
             hass=hass, start_time=start_time, end_time=end_time, entity_ids=entity_ids
         )
 
+    period = (start_time, min(end_time, now))
+    note = _default_period_note(local_start_time, local_end_time, period)
     if not data:
-        return {}
+        return note
 
     for lst in data.values():
         for d in lst:
@@ -2283,8 +2388,41 @@ async def get_entity_history(  # noqa: D417
                 except (ValueError, TypeError):
                     pass
 
-    period = (start_time, min(end_time, now))
-    return {k: _filter_data(k, v, hass, period) for k, v in data.items()}
+    return {
+        **{k: _filter_data(k, v, hass, period) for k, v in data.items()},
+        **note,
+    }
+
+
+def _given_time(value: str | None) -> str | None:
+    """Return None for a time the model left blank or wrote as null."""
+    if value is None or value.strip().lower() in {"", "null", "none"}:
+        return None
+    return value
+
+
+def _default_period_note(
+    local_start_time: str | None,
+    local_end_time: str | None,
+    period: tuple[datetime, datetime],
+) -> dict[str, str]:
+    """
+    Return the note for a history call that named no period.
+
+    A question with no period ("how many times has the front door been
+    opened?") is answered for the last 24 hours, and the answer says so
+    (#1120): both times used to be required, and qwen3.8 skipped the tool.
+    """
+    if local_start_time is not None and local_end_time is not None:
+        return {}
+    start, end = (dt_util.as_local(t).strftime("%Y-%m-%d %H:%M") for t in period)
+    if local_start_time is None and local_end_time is None:
+        said = "No period was given, so this covers the last 24 hours"
+    elif local_start_time is None:
+        said = "No start time was given, so this covers the 24 hours before the end"
+    else:
+        said = "No end time was given, so this covers up to now"
+    return {"period_used": f"{said}: {start} to {end}."}
 
 
 ###

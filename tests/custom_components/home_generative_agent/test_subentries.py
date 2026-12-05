@@ -56,6 +56,7 @@ from custom_components.home_generative_agent.const import (
     CONF_OLLAMA_SUMMARIZATION_URL,
     CONF_OLLAMA_URL,
     CONF_OLLAMA_VLM_URL,
+    CONF_OPENAI_CHAT_MODEL,
     CONF_OPENAI_COMPATIBLE_API_KEY,
     CONF_OPENAI_COMPATIBLE_BASE_URL,
     CONF_OPENAI_COMPATIBLE_EMBEDDING_API_KEY,
@@ -63,6 +64,7 @@ from custom_components.home_generative_agent.const import (
     CONF_OPENAI_COMPATIBLE_EMBEDDING_MODEL,
     CONF_OPENAI_COMPATIBLE_EMBEDDING_URL,
     CONF_OPENAI_EMBEDDING_MODEL,
+    CONF_OPENAI_SENTINEL_MODEL,
     CONF_PROMPT,
     CONF_SENTINEL_APPLIANCE_DURATION_MIN,
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
@@ -74,6 +76,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_INTERVAL_SECONDS,
     CONF_SENTINEL_LEVEL_INCREASE_PIN_HASH,
     CONF_SENTINEL_LEVEL_INCREASE_PIN_SALT,
+    CONF_SENTINEL_MODEL_PROVIDER,
     CONF_SENTINEL_QUIET_HOURS_END,
     CONF_SENTINEL_QUIET_HOURS_SEVERITIES,
     CONF_SENTINEL_QUIET_HOURS_START,
@@ -89,6 +92,7 @@ from custom_components.home_generative_agent.const import (
     FEATURE_DEFS,
     MODEL_CATEGORY_SPECS,
     RECOMMENDED_OLLAMA_URL,
+    RECOMMENDED_OPENAI_CHAT_MODEL,
     RECOMMENDED_OPENAI_COMPATIBLE_EMBEDDING_DIMS,
     RECOMMENDED_OPENAI_EMBEDDING_MODEL,
     RECOMMENDED_SENTINEL_QUIET_HOURS_SEVERITIES,
@@ -101,9 +105,11 @@ from custom_components.home_generative_agent.const import (
 )
 from custom_components.home_generative_agent.core.db_utils import db_client_keepalives
 from custom_components.home_generative_agent.core.subentry_resolver import (
+    _model_name_fits,
     build_model_deployments,
     legacy_model_provider_configs,
     resolve_fallback_chains,
+    resolve_model_provider_configs,
     resolve_runtime_options,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
@@ -4761,6 +4767,334 @@ def test_dangling_pin_keeps_the_users_model_name() -> None:
 
     options = resolve_runtime_options(entry)  # type: ignore[arg-type]
     assert options[CONF_OLLAMA_EMBEDDING_MODEL] == "my-custom-embed"
+
+
+def _dangling_conversation_entry() -> DummyEntry:
+    """Conversation pinned to a deleted provider; an OpenAI provider remains."""
+    openai = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["chat", "vlm", "summarization", "embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    conversation = DummySubentry(
+        "conv_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Conversation",
+        {
+            "feature_type": "conversation",
+            "model_provider_id": "deleted-ollama",
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: "qwen3.8:latest"},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {s.subentry_id: s for s in (openai, conversation)}
+    return entry
+
+
+def test_dangling_pin_warns_where_the_feature_moved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A feature whose provider was deleted must not move without a word (#1115).
+
+    Deleting the provider now reloads at once, and the resolver hands the
+    feature to the first provider that can serve it - possibly a cloud one
+    when a local server was deleted. The log says where it went.
+    """
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(_dangling_conversation_entry())  # type: ignore[arg-type]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    moved = [m for m in warnings if "no longer exists" in m]
+    assert len(moved) == 1
+    assert "'conversation'" in moved[0]
+    assert "using 'Primary OpenAI' (openai, cloud) instead" in moved[0]
+
+
+def test_dangling_pin_warning_without_a_replacement(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    With no remaining provider able to serve it, the warning says so.
+
+    The remaining provider serves embeddings only. Deleting the last provider
+    of all is a different case: the legacy Ollama default stands in (#1118).
+    """
+    entry = _dangling_conversation_entry()
+    embed_only = DummySubentry(
+        "prov_openai",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Primary OpenAI",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["embedding"],
+            "settings": {"api_key": "sk-test"},
+        },
+    )
+    entry.subentries["prov_openai"] = embed_only
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    moved = [
+        r.getMessage() for r in caplog.records if "no longer exists" in r.getMessage()
+    ]
+    assert len(moved) == 1
+    assert "no configured provider can serve it" in moved[0]
+
+
+def test_dangling_sentinel_pin_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    """
+    A Sentinel Model pinned to a deleted provider gets one warning, not two.
+
+    The opt-in notice already says it runs on the Conversation model.
+    """
+    entry = _dangling_conversation_entry()
+    sentinel = DummySubentry(
+        "sentinel_feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Sentinel Model",
+        {"feature_type": "sentinel_model", "model_provider_id": "deleted-ollama"},
+    )
+    entry.subentries[sentinel.subentry_id] = sentinel
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    about_sentinel = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "sentinel" in r.getMessage().lower()
+    ]
+    assert len(about_sentinel) == 1, about_sentinel
+    assert "Conversation model" in about_sentinel[0]
+
+
+def test_dangling_pin_warning_only_on_the_reload_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The other resolvers run the same decision and must not repeat the line."""
+    entry = _dangling_conversation_entry()
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+
+    with caplog.at_level("WARNING"):
+        build_model_deployments(entry, providers, {})  # type: ignore[arg-type]
+        resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
+
+
+def _provider(sid: str, name: str, ptype: str, key: str) -> DummySubentry:
+    """Return a cloud provider subentry serving chat and Sentinel."""
+    return DummySubentry(
+        sid,
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        name,
+        {
+            "provider_type": ptype,
+            "deployment": "cloud",
+            "capabilities": ["chat", "vlm", "summarization", "sentinel"],
+            "settings": {"api_key": key},
+        },
+    )
+
+
+def _fallback_entry(
+    feature_type: str, model_name: str, fallbacks: list[str]
+) -> DummyEntry:
+    """
+    Feature pinned to deleted provider A, with ranked fallbacks.
+
+    C comes before B in subentry order, so automatic selection would pick C.
+    """
+    feature = DummySubentry(
+        "feat",
+        SUBENTRY_TYPE_FEATURE,
+        feature_type,
+        {
+            "feature_type": feature_type,
+            "model_provider_id": "deleted-a",
+            "fallback_provider_ids": fallbacks,
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: model_name},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {
+        s.subentry_id: s
+        for s in (
+            _provider("prov_c", "Account C", "openai", "sk-c"),
+            _provider("prov_b", "Account B", "openai", "sk-b"),
+            feature,
+        )
+    }
+    return entry
+
+
+def test_dangling_pin_promotes_the_features_own_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A deleted pin hands the feature to its ranked fallback, not the first provider.
+
+    _feature_chain returned nothing once the pin was gone, so the fallbacks
+    the user ranked were ignored and automatic selection picked C (#1118).
+    Every resolver must agree on B, and the warning must name it.
+    """
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["prov_b"])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert chains["chat"][0].entry_id == "prov_b"
+    assert options[CONF_CHAT_MODEL_PROVIDER] == "openai"
+    assert options[CONF_OPENAI_CHAT_MODEL] == "gpt-6-luna"
+    moved = [
+        r.getMessage() for r in caplog.records if "no longer exists" in r.getMessage()
+    ]
+    assert len(moved) == 1
+    assert "using 'Account B'" in moved[0]
+
+
+def test_dangling_pin_skips_deleted_fallbacks_too() -> None:
+    """A fallback that was deleted as well is skipped; the next one is used."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["deleted-x", "prov_b"])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_b"
+
+
+def test_dangling_pin_without_fallbacks_still_selects_automatically() -> None:
+    """With no ranked fallback left, the first capable provider serves it."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", [])
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_c"
+
+
+def test_dangling_sentinel_pin_runs_on_its_fallback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A Sentinel Model whose provider was deleted uses its ranked fallback.
+
+    It is not filled automatically, so before #1118 it ran on the
+    Conversation model; with a fallback it now runs there, and says so.
+    """
+    entry = _fallback_entry("sentinel_model", "gpt-6-luna", ["prov_b"])
+
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    assert options[CONF_SENTINEL_MODEL_PROVIDER] == "openai"
+    assert options[CONF_OPENAI_SENTINEL_MODEL] == "gpt-6-luna"
+    about = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelname == "WARNING" and "sentinel" in r.getMessage().lower()
+    ]
+    assert len(about) == 1, about
+    assert "using 'Account B'" in about[0]
+
+
+def test_dangling_pin_drops_a_model_name_of_another_type() -> None:
+    """
+    A Gemini model name is not sent to the OpenAI provider the feature moved to.
+
+    The name was kept for any dangling pin, so every request asked OpenAI for
+    a Gemini model and failed (#1118). The recommended model stands in.
+    """
+    entry = _fallback_entry("conversation", "gemini-3.5-flash-lite", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == RECOMMENDED_OPENAI_CHAT_MODEL
+
+
+def test_dangling_pin_keeps_a_custom_name_of_the_same_family() -> None:
+    """An unlisted OpenAI name moving to another OpenAI account is kept."""
+    entry = _fallback_entry("conversation", "gpt-6.2-astra", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == "gpt-6.2-astra"
+
+
+def test_dangling_pin_skips_a_fallback_without_the_capability() -> None:
+    """A ranked fallback that cannot serve the category is passed over."""
+    entry = _fallback_entry("conversation", "gpt-6-luna", ["prov_e", "prov_b"])
+    entry.subentries["prov_e"] = DummySubentry(
+        "prov_e",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "Embed only",
+        {
+            "provider_type": "openai",
+            "deployment": "cloud",
+            "capabilities": ["embedding"],
+            "settings": {"api_key": "sk-e"},
+        },
+    )
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+    assert chains["chat"][0].entry_id == "prov_b"
+
+
+def test_dangling_sentinel_pin_without_fallback_is_not_moved(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With no fallback, Sentinel runs on the Conversation model, not provider C."""
+    entry = _fallback_entry("sentinel_model", "gpt-6-luna", [])
+    with caplog.at_level("WARNING"):
+        options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert CONF_SENTINEL_MODEL_PROVIDER not in options
+    assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
+
+
+def test_dangling_ollama_default_is_not_sent_to_openai() -> None:
+    """Ollama's default gpt-oss looks like an OpenAI name but must not move there."""
+    entry = _fallback_entry("conversation", "gpt-oss", ["prov_b"])
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_OPENAI_CHAT_MODEL] == RECOMMENDED_OPENAI_CHAT_MODEL
+
+
+@pytest.mark.parametrize(
+    ("name", "provider_type", "fits"),
+    [
+        ("gpt-6-luna", "openai", True),
+        ("ft:gpt-6-luna:org::abc", "openai", False),
+        ("gpt-oss", "openai", False),
+        ("gpt-oss:20b", "openai", False),
+        ("GPT-6-LUNA", "openai", True),
+        ("gemini-3.5-flash-lite", "openai", False),
+        ("qwen3.8:latest", "openai", False),
+        ("gemini-3.6-flash", "gemini", True),
+        ("gpt-6-luna", "gemini", False),
+        ("claude-sonnet-4-6", "anthropic", True),
+        ("gemini-3.6-flash", "anthropic", False),
+        ("qwen3.8:latest", "ollama", True),
+        ("gpt-oss", "ollama", True),
+        ("gpt-6-luna", "ollama", False),
+        ("claude-sonnet-4-6", "ollama", False),
+        ("gpt-4o", "ollama", False),
+        ("claude-local:latest", "ollama", True),
+        ("qwen3.8", "ollama", True),
+        ("gpt-6-luna", "openai_compatible", True),
+        ("gpt-oss", "openai_compatible", False),
+        ("qwen3.8:latest", "openai_compatible", False),
+        ("claude-sonnet-4-6", "openai_compatible", True),
+        ("Qwen/Qwen3-32B", "openai_compatible", True),
+        ("gemini-3.6-flash", "openai_compatible", True),
+        ("", "ollama", False),
+        (None, "openai", False),
+    ],
+)
+def test_model_name_fits(name: object, provider_type: str, fits: bool) -> None:  # noqa: FBT001
+    """A dangling pin's model name is judged against the new provider's type."""
+    assert _model_name_fits(name, provider_type) is fits
 
 
 def test_dropped_pin_warning_names_the_provider_actually_used(

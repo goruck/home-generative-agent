@@ -44,12 +44,16 @@ from custom_components.home_generative_agent.sentinel.suppression import (
     SUPPRESSION_REASON_TRIAGE_SUPPRESSED,
     SuppressionManager,
     SuppressionState,
+    prompt_is_dismissal,
     register_snooze,
+    renew_prompt,
     resolve_prompt,
 )
 from custom_components.home_generative_agent.sentinel.triage import (
     TRIAGE_NOTIFY,
+    TRIAGE_REASON_BATTERY_FLOOR,
     TRIAGE_SUPPRESS,
+    SentinelTriageService,
     TriageDecision,
 )
 from custom_components.home_generative_agent.snapshot.schema import (
@@ -1973,8 +1977,11 @@ async def test_grouped_push_sees_a_false_alarm_pressed_while_it_was_built(
     disarmed = _disarmed()
     assert await _dispatch_group(engine, disarmed, at=t0)
 
+    pressed = t0 + timedelta(minutes=50)
+
     async def _pressed_meanwhile() -> None:
-        resolve_prompt(suppression.state, "disarmed-id")
+        # What a False Alarm tap does (notify/actions.py, #1084).
+        renew_prompt(suppression.state, "disarmed-id", pressed)
         suppression.state.learned_cooldown_multipliers[
             "alarm_disarmed_open_entry:binary_sensor.front_door"
         ] = 8
@@ -1988,7 +1995,43 @@ async def test_grouped_push_sees_a_false_alarm_pressed_while_it_was_built(
     )
 
     assert notifier.calls[1]["also_line"] is None
-    assert "disarmed-id" not in suppression.state.pending_prompts
+    assert suppression.state.pending_prompts["disarmed-id"] == pressed.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_grouped_push_does_not_name_a_condition_held_by_a_false_alarm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A False Alarm hold is not a reminder clock a grouped push may restart.
+
+    Issue #1084: the press keeps the condition's prompt for the full TTL. Once
+    the cooldown the press lengthened (15 min entity cooldown, doubled) ran
+    out, a push about the same door named the dismissed condition on its
+    "Also" line inside that hold and restarted it.
+    """
+    engine, notifier, audit = _make_engine(monkeypatch, _make_snapshot())
+    suppression = cast("DummySuppression", cast("Any", engine)._suppression)
+    t0 = datetime(2025, 1, 1, 20, 0, tzinfo=UTC)
+    disarmed = _disarmed()
+    assert await _dispatch_group(engine, disarmed, at=t0)
+    pressed = t0 + timedelta(minutes=10)
+    renew_prompt(suppression.state, "disarmed-id", pressed)
+    suppression.state.learned_cooldown_multipliers[
+        "alarm_disarmed_open_entry:binary_sensor.front_door"
+    ] = 2
+
+    assert await _dispatch_group(
+        engine,
+        _open_door("door-id", "binary_sensor.front_door"),
+        disarmed,
+        at=t0 + timedelta(hours=1),
+    )
+
+    assert notifier.calls[1]["also_line"] is None
+    assert audit.calls[-1]["named_anomaly_ids"] == []
+    assert suppression.state.pending_prompts["disarmed-id"] == pressed.isoformat()
+    assert prompt_is_dismissal(suppression.state, "disarmed-id")
 
 
 @pytest.mark.asyncio
@@ -2012,6 +2055,41 @@ async def test_grouped_push_leaves_a_condition_marked_false_alarm_alone(
 
     assert notifier.calls[1]["also_line"] is None
     assert suppression.state.pending_prompts["disarmed-id"] == t0.isoformat()
+
+
+@pytest.mark.asyncio
+async def test_grouped_push_keeps_a_false_alarm_pressed_while_it_was_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A press on a named partner while the push goes out keeps its own hold.
+
+    The partners' prompts are restarted after delivery; restarting one the
+    user just dismissed would put back the push time and drop the mark, so a
+    later grouped push could name it inside the hold (#1084).
+    """
+    engine, notifier, _audit = _make_engine(monkeypatch, _make_snapshot())
+    suppression = cast("DummySuppression", cast("Any", engine)._suppression)
+    t0 = datetime(2025, 1, 1, 20, 0, tzinfo=UTC)
+    disarmed = _disarmed()
+    assert await _dispatch_group(engine, disarmed, at=t0)
+    t1 = t0 + timedelta(hours=1)
+    pressed = t1 + timedelta(seconds=1)
+    send = notifier.async_notify
+
+    async def _pressed_while_sent(*args: Any, **kwargs: Any) -> bool | None:
+        result = await send(*args, **kwargs)
+        renew_prompt(suppression.state, "disarmed-id", pressed)
+        return result
+
+    monkeypatch.setattr(notifier, "async_notify", _pressed_while_sent)
+    assert await _dispatch_group(
+        engine, _open_door("door-id", "binary_sensor.front_door"), disarmed, at=t1
+    )
+
+    assert notifier.calls[1]["also_line"] == "Also: Front Door (alarm disarmed)"
+    assert suppression.state.pending_prompts["disarmed-id"] == pressed.isoformat()
+    assert prompt_is_dismissal(suppression.state, "disarmed-id")
 
 
 @pytest.mark.asyncio
@@ -2239,7 +2317,8 @@ async def test_a_level_zero_override_silences_a_notifying_setup(
 ) -> None:
     """An override of 0 over a configured level 1, end to end, sends nothing."""
     engine, hass = _make_ae_engine(monkeypatch, autonomy_level=1)
-    del cast("Any", engine).get_autonomy_level  # the real level lookup
+    # The real level lookup. Through monkeypatch, so its undo stays consistent.
+    monkeypatch.delattr(engine, "get_autonomy_level")
     engine._options["sentinel_autonomy_level"] = 1
     engine_module._AUTONOMY_OVERRIDES["test_entry"] = (
         0,
@@ -2645,3 +2724,74 @@ async def test_power_enrichment_gets_the_same_memory_every_run(
     assert len(seen) == 2
     assert isinstance(seen[0], dict)
     assert seen[0] is seen[1]
+
+
+class _SuppressingModel:
+    """Chat model stub that always answers suppress."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def ainvoke(self, _messages: list[Any]) -> Any:
+        self.calls += 1
+        return type(
+            "Result",
+            (),
+            {
+                "content": (
+                    '{"decision": "suppress", "reason_code": "routine",'
+                    ' "triage_confidence": 0.9, "summary": "routine"}'
+                )
+            },
+        )()
+
+
+def _battery_at(level: float) -> AnomalyFinding:
+    """Return a low-battery finding shaped as an approved rule builds it."""
+    return AnomalyFinding(
+        anomaly_id="low-battery-lock",
+        type="low_battery_lock_v1",
+        severity="medium",
+        confidence=0.7,
+        triggering_entities=["sensor.lock_battery"],
+        evidence={
+            "rule_id": "low_battery_lock_v1",
+            "template_id": "low_battery_sensors",
+            "sensor_entity_ids": ["sensor.lock_battery"],
+            "sensor_states": {"sensor.lock_battery": str(level)},
+            "sensor_levels": {"sensor.lock_battery": level},
+            "threshold": 40.0,
+        },
+        suggested_actions=[],
+        is_sensitive=False,
+    )
+
+
+async def test_a_remembered_suppression_does_not_hold_a_battery_at_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    A suppression at 12% does not silence the same battery at 10% (#1085).
+
+    Both show the model ``battery_level_pct: 10``, so the remembered answer
+    matches; the floor must still announce the nearly empty battery.
+    """
+    engine, _notifier, audit = _make_engine(
+        monkeypatch, _make_snapshot(), cooldown_minutes=0
+    )
+    model = _SuppressingModel()
+    cast("Any", engine)._triage_service = SentinelTriageService(
+        model, deployment="cloud", call_gap_s=0.0
+    )
+    now = datetime.now(UTC)
+
+    assert await _dispatch_triaged(engine, _battery_at(12.0), now) is False
+    assert model.calls == 1
+
+    delivered = await _dispatch_triaged(
+        engine, _battery_at(10.0), now + timedelta(minutes=5)
+    )
+
+    assert delivered is True
+    assert model.calls == 1
+    assert audit.calls[-1]["triage_reason_code"] == TRIAGE_REASON_BATTERY_FLOOR

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from functools import cache
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.const import (
@@ -291,15 +292,18 @@ def _feature_chain(
     only then is anything that cannot serve *category* dropped, so an incapable
     pin promotes their next ranked choice rather than discarding the list.
 
+    A pin naming a deleted provider (#1118) is skipped like an incapable one,
+    so the user's ranked fallbacks still come before automatic selection.
+
     An empty result means nothing the user ranked can serve the category, and
     the caller falls back to automatic selection. Callers must not do that
     themselves - see _resolve_category_providers, which owns the whole
     decision so the three resolvers cannot disagree.
     """
-    pinned = providers_by_id.get(feature.model_provider_id or "")
-    if not pinned:
+    if not feature.model_provider_id:
         return []
-    candidates = [pinned]
+    pinned = providers_by_id.get(feature.model_provider_id)
+    candidates = [pinned] if pinned else []
     for fb_id in feature.fallback_provider_ids or []:
         fb = providers_by_id.get(fb_id)
         if (
@@ -1090,6 +1094,49 @@ def _warn_unserved_opt_in(
             )
 
 
+def _warn_moved_features(
+    demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]],
+    dangling: list[tuple[FeatureConfig, str]],
+    category_provider: Mapping[str, ModelProviderConfig],
+) -> None:
+    """Log each feature that does not run on the provider it is assigned."""
+    for feature, cat, pinned in demoted:
+        replacement = category_provider.get(cat)
+        LOGGER.warning(
+            "Feature '%s' is assigned model provider '%s' (%s), which has "
+            "no %s support; %s. Reassign the feature to a provider that "
+            "supports %s to silence this.",
+            feature.feature_type,
+            pinned.name,
+            pinned.provider_type,
+            cat,
+            f"using '{replacement.name}' instead"
+            if replacement
+            else "it runs on the Conversation model instead"
+            if cat in OPT_IN_CATEGORIES
+            else "no configured provider can serve it either",
+            cat,
+        )
+    # Deleting a provider reloads at once (#1115), and the feature moves to
+    # the first provider that can serve it, which may be a cloud one when a
+    # local server was deleted: say where it went. An opt-in category with
+    # no ranked fallback left is not filled from other providers, and
+    # _warn_unserved_opt_in already says it runs on the Conversation model.
+    for feature, cat in dangling:
+        replacement = category_provider.get(cat)
+        if cat in OPT_IN_CATEGORIES and replacement is None:
+            continue
+        LOGGER.warning(
+            "Feature '%s' is assigned a model provider that no longer exists; "
+            "%s. Reconfigure the feature to choose its provider.",
+            feature.feature_type,
+            f"using '{replacement.name}' ({replacement.provider_type}, "
+            f"{replacement.deployment}) instead"
+            if replacement
+            else "no configured provider can serve it",
+        )
+
+
 def _resolve_category_providers(
     features: Mapping[str, FeatureConfig],
     providers_by_id: Mapping[str, ModelProviderConfig],
@@ -1107,11 +1154,15 @@ def _resolve_category_providers(
     never built, the other one built twice, and no fallback notification
     because the ids appeared to match.
 
-    *warn* logs a dropped pin. Only the caller that runs on every reload sets
-    it, so one reconfigure does not print the same line three times.
+    *warn* logs each feature that does not run on its assigned provider: a
+    dropped pin (the provider cannot serve the category) or a deleted one.
+    Only the caller that runs on every reload sets it, so one reconfigure does
+    not print the same line three times.
     """
     category_provider: dict[str, ModelProviderConfig] = {}
     demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]] = []
+    # Pinned to a provider that no longer exists (deleted, #1115).
+    dangling: list[tuple[FeatureConfig, str]] = []
 
     for feature in features.values():
         cat = FEATURE_CATEGORY_MAP.get(feature.feature_type)
@@ -1123,6 +1174,8 @@ def _resolve_category_providers(
         pinned = providers_by_id.get(feature.model_provider_id or "")
         if pinned and (not chain or chain[0].entry_id != pinned.entry_id):
             demoted.append((feature, cat, pinned))
+        elif feature.model_provider_id and not pinned:
+            dangling.append((feature, cat))
 
     for cat in MODEL_CATEGORIES:
         if cat in category_provider or cat in OPT_IN_CATEGORIES:
@@ -1145,23 +1198,7 @@ def _resolve_category_providers(
 
     if warn:
         _warn_unserved_opt_in(features, category_provider, providers_by_id)
-        for feature, cat, pinned in demoted:
-            replacement = category_provider.get(cat)
-            LOGGER.warning(
-                "Feature '%s' is assigned model provider '%s' (%s), which has "
-                "no %s support; %s. Reassign the feature to a provider that "
-                "supports %s to silence this.",
-                feature.feature_type,
-                pinned.name,
-                pinned.provider_type,
-                cat,
-                f"using '{replacement.name}' instead"
-                if replacement
-                else "it runs on the Conversation model instead"
-                if cat in OPT_IN_CATEGORIES
-                else "no configured provider can serve it either",
-                cat,
-            )
+        _warn_moved_features(demoted, dangling, category_provider)
 
     return category_provider
 
@@ -1182,6 +1219,68 @@ def build_model_deployments(
     return {cat: p.deployment for cat, p in category_provider.items()}
 
 
+# Model-name families of the cloud types, whose model names are their own.
+# Ollama and OpenAI-compatible servers may serve any name, so they have none.
+_CLOUD_MODEL_PREFIXES: dict[str, tuple[str, ...]] = {
+    "openai": ("gpt-", "chatgpt-", "o1", "o3", "o4"),
+    "gemini": ("gemini-", "models/gemini-"),
+    "anthropic": ("claude-",),
+}
+
+
+@cache
+def _offered_models(provider_type: str) -> frozenset[str]:
+    """Return every model name offered for *provider_type*, lowercased."""
+    offered: set[str] = set()
+    for spec in MODEL_CATEGORY_SPECS.values():
+        providers = spec.get("providers", {})
+        if isinstance(providers, Mapping):
+            offered.update(str(m).lower() for m in providers.get(provider_type) or [])
+    return frozenset(offered)
+
+
+def _is_ollama_style(name: str) -> bool:
+    """
+    Return True for a name that reads as an Ollama model.
+
+    Ollama's model picker saves names with their tag ("qwen3.8:latest"), and
+    the Ollama lists offer the rest ("gpt-oss"). A colon also marks an OpenAI
+    fine-tune ("ft:..."), which is caught here on purpose: a fine-tune belongs
+    to one account, and a dangling pin cannot say which (#1022).
+    """
+    return ":" in name or name in _offered_models("ollama")
+
+
+def _model_name_fits(name: object, provider_type: str) -> bool:
+    """
+    Return True when *name* can be a model of *provider_type* (#1118).
+
+    Used only for a pin whose provider was deleted, whose type is unknown:
+    - a name offered for the type always fits;
+    - a cloud type takes a name of its own family, never an Ollama-style one;
+    - Ollama takes a tagged name, or any name no cloud type offers or names;
+    - an OpenAI-compatible server (or another open type) takes any name but
+      an Ollama-style one, so two proxies serving one custom name keep it.
+    A missing or empty name fits nothing, and the recommended model is used.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return False
+    lowered = name.strip().lower()
+    if lowered in _offered_models(provider_type):
+        return True
+    own = _CLOUD_MODEL_PREFIXES.get(provider_type)
+    if own is not None:
+        return lowered.startswith(own) and not _is_ollama_style(lowered)
+    if provider_type == "ollama":
+        if ":" in lowered:
+            return True
+        cloud_prefixes = tuple(p for ps in _CLOUD_MODEL_PREFIXES.values() for p in ps)
+        return not lowered.startswith(cloud_prefixes) and not any(
+            lowered in _offered_models(other) for other in _CLOUD_MODEL_PREFIXES
+        )
+    return not _is_ollama_style(lowered)
+
+
 def _model_for_resolved_provider(
     feature: FeatureConfig,
     provider: ModelProviderConfig,
@@ -1196,19 +1295,49 @@ def _model_for_resolved_provider(
     does not exist (a Gemini embedding name handed to OpenAI, which then 404s
     on every call while setup still reports healthy). Dropping it lets the
     recommended model for this provider type stand in. Temperature and the
-    Ollama tuning keys are provider-agnostic and stay.
+    Ollama tuning keys are provider-agnostic and stay. When the pinned
+    provider was deleted, the name is kept only if _model_name_fits says it
+    can be a model of the provider the feature moved to.
     """
     pin = feature.model_provider_id
-    # A pin naming a provider that no longer exists is not evidence the model
-    # name belongs to someone else - nothing repairs a dangling pin, so
-    # dropping the name there would quietly replace a model the user chose.
-    if not pin or pin == provider.entry_id or pin not in providers_by_id:
+    if not pin or pin == provider.entry_id:
+        return feature.model
+    # A pin naming a provider that no longer exists does not say what type it
+    # was, so the name is judged by itself (#1118): kept when it can be this
+    # provider's model, so a user's custom name survives, and dropped when it
+    # plainly belongs to another type (a Gemini name sent to OpenAI fails
+    # every request).
+    if pin not in providers_by_id and _model_name_fits(
+        feature.model.get(CONF_FEATURE_MODEL_NAME), provider.provider_type
+    ):
         return feature.model
     return {
         key: value
         for key, value in feature.model.items()
         if key != CONF_FEATURE_MODEL_NAME
     }
+
+
+def resolved_feature_models(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> list[tuple[FeatureConfig, str, ModelProviderConfig, object]]:
+    """
+    Return (feature, category, provider, model name) as the runtime pairs them.
+
+    The same resolution resolve_runtime_options applies, so a check of what a
+    feature runs (#1110) follows a dropped or dangling pin the way the model
+    calls do. The model name is None when the recommended model stands in.
+    """
+    providers_by_id = dict(providers)
+    paired: list[tuple[FeatureConfig, str, ModelProviderConfig, object]] = []
+    for cat, provider in _resolve_category_providers(features, providers_by_id).items():
+        for feature in features.values():
+            if FEATURE_CATEGORY_MAP.get(feature.feature_type) != cat:
+                continue
+            model = _model_for_resolved_provider(feature, provider, providers_by_id)
+            paired.append((feature, cat, provider, model.get(CONF_FEATURE_MODEL_NAME)))
+    return paired
 
 
 def resolve_runtime_options(entry: ConfigEntry) -> dict[str, Any]:
@@ -1305,6 +1434,19 @@ def resolve_fallback_chains(
     leaving out another account or server of the head's type (#970).
     """
     features = resolve_feature_configs(entry, providers, options)
+    return fallback_chains_for(features, providers)
+
+
+def fallback_chains_for(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> dict[str, list[ModelProviderConfig]]:
+    """
+    Return the chains resolve_fallback_chains builds, from resolved configs.
+
+    For a caller that already holds features and providers, such as the
+    retired-model check (#1113), which must see the fallbacks setup builds.
+    """
     providers_by_id = dict(providers)
     category_provider = _resolve_category_providers(features, providers_by_id)
 

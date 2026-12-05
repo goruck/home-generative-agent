@@ -59,6 +59,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SCHEMA_FIRST_YAML,
     CONF_TOOL_RELEVANCE_THRESHOLD,
     CONF_TOOL_RETRIEVAL_LIMIT,
+    DELAYED_COMMAND_REGEX,
     EMBEDDING_MODEL_PROMPT_TEMPLATE,
     MAX_AFFIRMATIVE_FOLLOW_UP_WORDS,
     MAX_REFERENTIAL_FOLLOW_UP_WORDS,
@@ -86,7 +87,9 @@ from ..core.fallback import (  # noqa: TID252
     DROPPABLE_SAMPLING_PARAMS,
     EmbeddingsUnavailableError,
     FallbackChatModel,
+    ProviderRefusedError,
     ainvoke_dropping_unsupported_params,
+    echoes_request_headers,
     unsupported_sampling_param_in_chain,
 )
 from ..core.memories import memory_namespace  # noqa: TID252
@@ -112,10 +115,14 @@ from .helpers import (
     PIN_AWAITING_USER_REPLY,
     PIN_REFUSAL_ENDS_TURN,
     REMOTE_TOOL,
+    START_TIMER_INTENT,
+    START_TIMER_TOOL,
     active_llm_api_ids,
     base_tool_name,
+    command_sets_its_own_delay,
     declared_domains,
     declared_intent_service_calls,
+    delayed_command_text,
     drop_empty_args,
     entity_domain,
     format_tool,
@@ -123,6 +130,7 @@ from .helpers import (
     intent_target_states,
     is_actuating_intent,
     is_actuation_tool,
+    is_builtin_timer_tool,
     is_device_intent,
     is_intent_tool,
     is_on_off_intent,
@@ -144,6 +152,7 @@ from .helpers import (
     remote_tool_label,
     remote_tool_name,
     resolve_critical_action_policy,
+    runs_a_command_later,
     sanitize_tool_args,
     sanitize_tool_text,
     thread_has_pending_action,
@@ -244,6 +253,10 @@ class State(MessagesState):
     # and pays for one embedding, not one per call. Reset per turn by the
     # conversation entity; keyed so a stale entry can never be reused.
     turn_memories: NotRequired[dict[str, str]]
+    # Turns in a row whose summary request failed in transport, its trimmed
+    # messages kept for the next turn to try again (#1131). Not given in a
+    # turn's input, so the checkpoint's count carries over.
+    summary_failed_turns: NotRequired[int]
 
 
 def _determine_model_name(provider: str, opts: dict[str, Any]) -> str:
@@ -637,6 +650,70 @@ def _critical_action_guard(  # noqa: PLR0913
     )
 
 
+_NESTED_DELAY_REFUSAL = (
+    "The command {command!r} still names its own delay. When the timer ends, "
+    "Home Assistant would start another timer and act only after twice the "
+    "wait. Call {tool} again with only the action in conversation_command "
+    "(for example 'Unlock the front door'), and the delay in hours, minutes "
+    "or seconds."
+)
+
+
+def _request_language_and_device(
+    ha_llm_api: Any, tool_name: str
+) -> tuple[str | None, str | None]:
+    """Return the language and device of the API the tool is routed to."""
+    apis = getattr(ha_llm_api, "apis", None) or {}
+    routed = (getattr(ha_llm_api, "routing_map", None) or {}).get(tool_name)
+    for api in ([apis[routed]] if routed in apis else []) + list(apis.values()):
+        llm_context = getattr(api, "llm_context", None)
+        if llm_context is not None:
+            return llm_context.language, llm_context.device_id
+    return None, None
+
+
+async def _nested_delay_refusal(
+    tool_name: str,
+    tool_args: dict[str, Any],
+    ctx: ToolExecutionContext,
+    tool_call: dict[str, Any],
+) -> ToolMessage | None:
+    """
+    Refuse a delayed command whose command names its delay again.
+
+    Before the PIN is asked for, so the user never approves a line that would
+    run late, and the model can call again at once with the delay taken out.
+    A remote Home Assistant's command runs on its own agent, which cannot be
+    read from here, so it is left to the PIN gate. Only the timer: the reply
+    names its arguments, and Home Assistant 2026.12's scheduled command takes
+    others.
+    """
+    if (
+        not is_builtin_timer_tool(tool_name)
+        or not runs_a_command_later(tool_name, tool_args)
+        or ctx.hass is None
+    ):
+        return None
+    origin = tool_origin(getattr(ctx, "ha_llm_api", None), tool_name)
+    if origin.remote or origin.ambiguous:
+        return None
+    command = delayed_command_text(tool_name, tool_args)
+    language, device_id = _request_language_and_device(ctx.ha_llm_api, tool_name)
+    if not await command_sets_its_own_delay(
+        ctx.hass, command, language=language, device_id=device_id
+    ):
+        return None
+    LOGGER.info("Refused %s: its command names its own delay", tool_name)
+    return _make_tool_error(
+        _NESTED_DELAY_REFUSAL.format(
+            command=sanitize_tool_text(command, limit=200),
+            tool=tool_name,
+        ),
+        tool_name,
+        tool_call.get("id") or "",
+    )
+
+
 async def _run_ha_tool(
     tool_name: str,
     tool_args: dict[str, Any],
@@ -644,6 +721,9 @@ async def _run_ha_tool(
     tool_call: dict[str, Any],
 ) -> ToolMessage:
     """Normalize arguments and execute an HA tool call."""
+    nested = await _nested_delay_refusal(tool_name, tool_args, ctx, tool_call)
+    if nested is not None:
+        return nested
     redirect, prepared_args = _prepare_tool_args(tool_name, tool_args, ctx, tool_call)
     if redirect:
         return redirect
@@ -779,9 +859,6 @@ _REMOTE_READ_ONLY_INTENTS = frozenset(
         "HassRespond",
     }
 )
-# A timer's slot holding a command the timer runs when it finishes.
-_START_TIMER_INTENT = "HassStartTimer"
-_TIMER_COMMAND_SLOT = "conversation_command"
 
 # ----- Alarm helpers -----
 
@@ -1785,6 +1862,56 @@ async def _append_turn_on_tool(  # noqa: PLR0913
     if fetched is None:
         return candidates
     return [*candidates, fetched]
+
+
+def _query_wants_delayed_command(query: str) -> bool:
+    """Return True when the query asks for something to happen after a delay."""
+    return bool(re.search(DELAYED_COMMAND_REGEX, query[:_MAX_INTENT_SCAN_CHARS]))
+
+
+async def _append_timer_tool(
+    candidates: list[RawTool],
+    store: BaseStore,
+    config: RunnableConfig,
+    query: str,
+    live_tool_ids: set[tuple[str, str]] | None,
+) -> list[RawTool]:
+    """
+    Bind HassStartTimer on a request to act after a delay.
+
+    Home Assistant runs "lock the garage door in 30 seconds" as a timer given
+    the command. The timer's description ("Starts a new timer") shares no
+    words with the command, so the device tools took every actuation slot.
+    Field test 2026-11-27: the model called the timer tool it remembered from
+    an earlier turn, the call was rejected as not retrieved, and it offered to
+    lock the door at once instead. Appended outside the limit like
+    ``add_automation``. Only this house's, and only when it is live: Home
+    Assistant offers it to timer-capable satellites alone. The PIN gate holds
+    the call whatever its command (`runs_a_command_later`).
+    """
+    remote_ids = _remote_ids(config)
+    if not _query_wants_delayed_command(query) or _has_local_tool(
+        candidates, remote_ids, is_builtin_timer_tool
+    ):
+        return candidates
+    # Only the timer's own spelling counts: an intent script named
+    # HassStartTimer is another tool, and excluding it leaves the timer.
+    excluded_names = tool_exclusions(config.get("configurable", {}).get("options", {}))
+    excluded_apis = {
+        api_id
+        for api_id, names in excluded_names.items()
+        if any(is_builtin_timer_tool(n) for n in names)
+    }
+    allowed = _get_allowed_api_ids(config) - excluded_apis - remote_ids
+    fetched = None
+    # The namespaced name first: a bare lookup also matches an intent script's
+    # tool of that base name. The bare one is the timer before 2026.9.
+    for name in (START_TIMER_TOOL, START_TIMER_INTENT):
+        fetched = await _get_tool_by_name(store, config, name, allowed, live_tool_ids)
+        if fetched is not None and is_builtin_timer_tool(fetched["name"]):
+            break
+        fetched = None
+    return candidates if fetched is None else [*candidates, fetched]
 
 
 # At most this many of the previous turn's tools are kept bound (#920).
@@ -3560,6 +3687,11 @@ async def _retrieve_tools(  # noqa: PLR0915
         live_tool_ids,
     )
 
+    # 3h2. Bind the timer tool on a request to act after a delay.
+    all_candidates = await _append_timer_tool(
+        all_candidates, store, config, query, live_tool_ids
+    )
+
     # 3i. Bind HassTurnOn and HassTurnOff together. After 3e, so an
     # always-included one gets its partner too; it dedupes by (api, name).
     all_candidates = await _append_on_off_partners(
@@ -4359,8 +4491,13 @@ async def _compact_summary(config: RunnableConfig, summary: str) -> str:
             config,
             SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
         )
-    except HomeAssistantError as err:
-        LOGGER.warning("Shortening the conversation summary failed: %s", err)
+    except Exception as err:
+        # Runs after the turn was answered: no failure here may fail it.
+        LOGGER.warning(
+            "Shortening the conversation summary failed: %s",
+            _summary_error_text(err),
+            exc_info=err if _is_a_bug(err) else None,
+        )
         shorter = ""
     if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
         summary = shorter
@@ -4374,6 +4511,80 @@ async def _compact_summary(config: RunnableConfig, summary: str) -> str:
     return _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS)
 
 
+# A failed summary request is tried again on the next turn, its trimmed
+# messages kept in state meanwhile (#1131), while both limits hold: they
+# bound the history and the request that finally goes through. Past them the
+# messages go without notes.
+_SUMMARY_RETRY_MAX_TURNS = 10
+_SUMMARY_RETRY_MAX_MESSAGES = 40
+
+
+def _summary_error_text(err: BaseException) -> str:
+    """Return the error's text, or its type alone if it may quote an API key."""
+    if echoes_request_headers(err):
+        return type(err).__name__
+    return str(err).rstrip(".") or type(err).__name__
+
+
+def _is_a_bug(err: BaseException) -> bool:
+    """
+    Return True for an error that is not the model's: a bug in this code.
+
+    _invoke_model raises every model failure as a HomeAssistantError. A
+    header-echoing error is never a bug and must not reach a traceback.
+    """
+    return not isinstance(err, HomeAssistantError) and not echoes_request_headers(err)
+
+
+def _after_failed_summary(
+    err: Exception,
+    summary: str,
+    msgs_to_remove: list[AnyMessage],
+    failed_turns: int,
+) -> dict[str, Any]:
+    """Return the state update after the request for notes raised *err*."""
+    removals = [RemoveMessage(id=m.id) for m in msgs_to_remove if m.id is not None]
+    dropped = {"summary": summary, "messages": removals, "summary_failed_turns": 0}
+    if _is_a_bug(err):
+        # Trying again would fail the same way.
+        LOGGER.error(
+            "Summarizing the conversation failed; the %d trimmed messages are "
+            "dropped without notes.",
+            len(msgs_to_remove),
+            exc_info=err,
+        )
+        return dropped
+    reason = _summary_error_text(err)
+    if (
+        failed_turns < _SUMMARY_RETRY_MAX_TURNS
+        and len(msgs_to_remove) <= _SUMMARY_RETRY_MAX_MESSAGES
+    ):
+        # Which failures pass cannot be told from the error: a fallback chain
+        # whose members all failed raises one without its cause. The messages
+        # stay, and the next turn trims them again and asks once more. A
+        # chain that refused at once (its providers stalled or held out by
+        # their breakers) uses no turn: quick turns in an outage would spend
+        # them all in a minute, and the message limit still holds.
+        refused = isinstance(err, ProviderRefusedError)
+        LOGGER.warning(
+            "Summarizing the conversation failed: %s; the %d trimmed messages "
+            "are kept to summarize on the next turn.",
+            reason,
+            len(msgs_to_remove),
+        )
+        return {
+            "summary": summary,
+            "summary_failed_turns": failed_turns + (0 if refused else 1),
+        }
+    LOGGER.warning(
+        "Summarizing the conversation failed: %s; the %d trimmed messages are "
+        "dropped without notes.",
+        reason,
+        len(msgs_to_remove),
+    )
+    return dropped
+
+
 async def _summarize_and_remove_messages(
     state: State, config: RunnableConfig
 ) -> dict[str, Any]:
@@ -4385,19 +4596,28 @@ async def _summarize_and_remove_messages(
     summary = state.get("summary", "")
     msgs_to_remove = state.get("messages_to_remove", [])
     if not msgs_to_remove:
-        return {"summary": summary}
+        # Nothing waits from a failed request either: its messages would be
+        # trimmed again.
+        return {"summary": summary, "summary_failed_turns": 0}
 
     transcript = _summary_transcript(msgs_to_remove)
     removals = [RemoveMessage(id=m.id) for m in msgs_to_remove if m.id is not None]
     if not transcript:
         # Nothing to add (messages with no text): no reason to ask a model.
-        return {"summary": summary, "messages": removals}
+        return {"summary": summary, "messages": removals, "summary_failed_turns": 0}
 
     # The model writes notes for these messages only. They are added after
     # the summary so far, which no reply can then leave out (#1048).
-    notes = await _ask_summarization_model(
-        config, SUMMARIZATION_PROMPT.format(transcript=transcript)
-    )
+    try:
+        notes = await _ask_summarization_model(
+            config, SUMMARIZATION_PROMPT.format(transcript=transcript)
+        )
+    except Exception as err:  # noqa: BLE001
+        # This runs after the turn was answered: no failure here may fail it
+        # (#1131). A cancel is not an Exception and still ends the turn.
+        return _after_failed_summary(
+            err, summary, msgs_to_remove, state.get("summary_failed_turns", 0)
+        )
     if not notes:
         # The messages still go, or the history would grow with every turn.
         LOGGER.warning(
@@ -4405,12 +4625,13 @@ async def _summarize_and_remove_messages(
             "summary without the %d messages it was asked to add.",
             len(msgs_to_remove),
         )
-        return {"summary": summary, "messages": removals}
+        return {"summary": summary, "messages": removals, "summary_failed_turns": 0}
 
     combined = f"{summary.rstrip()}\n{notes}" if summary.strip() else notes
     return {
         "summary": await _compact_summary(config, combined),
         "messages": removals,
+        "summary_failed_turns": 0,
     }
 
 
@@ -4472,6 +4693,11 @@ def _is_critical_action(  # noqa: PLR0911, PLR0912
         return not _remote_call_is_read_only(
             origin.tool_name or tool_name, tool_args, read_only_hint=origin.read_only
         )
+
+    # A timer given a command, or a scheduled command: what it runs later
+    # goes past this gate, so the PIN is asked for now.
+    if runs_a_command_later(tool_name, tool_args):
+        return True
 
     # Home Assistant's admin-only API (#918). A tool it marks read-only only
     # reads. Its call-action tool runs the service its arguments name, so it
@@ -4579,16 +4805,11 @@ def _remote_call_is_read_only(
     agent. Otherwise one of Home Assistant's read-only intents, or a tool the
     remote server marks read-only, only reads.
     """
-    if is_script_like_tool(tool_name):
-        return False
-    base = base_tool_name(tool_name)
-    if (
-        base == _START_TIMER_INTENT
-        and str(tool_args.get(_TIMER_COMMAND_SLOT) or "").strip()
-    ):
+    if is_script_like_tool(tool_name) or runs_a_command_later(tool_name, tool_args):
         return False
     return read_only_hint or (
-        is_intent_tool(tool_name) and base in _REMOTE_READ_ONLY_INTENTS
+        is_intent_tool(tool_name)
+        and base_tool_name(tool_name) in _REMOTE_READ_ONLY_INTENTS
     )
 
 
