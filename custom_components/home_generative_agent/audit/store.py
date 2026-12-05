@@ -85,7 +85,7 @@ _ACTED_STATUSES = frozenset(
 
 
 # An automatic action's outcome when no call was made.
-_NOT_TRIED_STATUSES = frozenset({"stopped", "no_actions"})
+NOT_TRIED_STATUSES = frozenset({"stopped", "no_actions"})
 
 
 def _acted(record: dict[str, Any]) -> bool:
@@ -112,7 +112,7 @@ def _automatic(record: dict[str, Any]) -> bool:
     return (
         isinstance(outcome, dict)
         and isinstance(outcome.get("actions"), list)
-        and outcome.get("status") not in _NOT_TRIED_STATUSES
+        and outcome.get("status") not in NOT_TRIED_STATUSES
         and record.get("execution_id") is not None
         and outcome.get("execution_id") == record.get("execution_id")
     )

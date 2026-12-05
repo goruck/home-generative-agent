@@ -375,10 +375,11 @@ class SentinelNotifier:
         # High-severity always bypasses so security events are never silenced,
         # and so does a push saying what Sentinel did: an action is never
         # taken with nothing said (#789).
-        if severity != "high" and not action_line:
+        if severity != "high":
             last_fired = self._cooldown_times.get(finding.anomaly_id)
             if (
-                last_fired is not None
+                not action_line
+                and last_fired is not None
                 and (now_dt - last_fired).total_seconds() < _FINDING_COOLDOWN_SECS
             ):
                 LOGGER.debug(
@@ -2627,6 +2628,9 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
 
 # How the engine words the error of a call it never made: a target gone
 # since the gate, a condition that no longer holds, a malformed action.
+# Devices the action line names per service; the rest are counted. A push
+# payload is small, and the audit record lists every target.
+_ACTION_LINE_MAX_NAMES = 6
 _NEVER_CALLED_PREFIXES = ("not called", "not a targeted service call")
 
 
@@ -2653,16 +2657,22 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
                     result["entity_ids"]
                 )
         lines.extend(
-            notif_msg(
-                hass,
-                key,
-                actions=service,
-                targets=", ".join(_canary_names(dict.fromkeys(entity_ids), states))
-                or notif_msg(hass, "fallback_unknown_entity"),
-            )
-            for service, entity_ids in by_service.items()
+            notif_msg(hass, key, actions=service, targets=_targets(ids, states, hass))
+            for service, ids in by_service.items()
         )
     return " ".join(lines) or None
+
+
+def _targets(entity_ids: list[str], states: Any, hass: HomeAssistant | None) -> str:
+    """Return the action line's device names: the first few and a count."""
+    names = _canary_names(dict.fromkeys(entity_ids), states)
+    if not names:
+        return notif_msg(hass, "fallback_unknown_entity")
+    text = ", ".join(names[:_ACTION_LINE_MAX_NAMES])
+    more = len(names) - _ACTION_LINE_MAX_NAMES
+    if more > 0:
+        text = f"{text}, {notif_msg(hass, 'also_more', count=more)}"
+    return text
 
 
 def _canary_names(entity_ids: Iterable[str], states: Any) -> list[str]:

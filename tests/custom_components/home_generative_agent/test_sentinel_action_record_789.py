@@ -501,3 +501,43 @@ def test_a_malformed_action_that_was_never_called_is_not_said_to_be_tried() -> N
         "execution_id": "exec-1",
     }
     assert action_line(outcome, None) is None
+
+
+@pytest.mark.asyncio
+async def test_a_finding_that_ended_before_its_action_is_dropped_for_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No call, no alert, no cooldown or prompt: the next run decides again."""
+    engine, hass = _make_ae_engine(monkeypatch)
+    audit, notifier = _parts(engine)
+    monkeypatch.setattr(engine, "_no_longer_due", lambda _f: "person.ann is home")
+    before = dict(engine._suppression.state.pending_prompts)
+
+    await engine._run_once()
+
+    hass.services.async_call.assert_not_called()
+    assert notifier.calls == []
+    assert [call["suppression_reason_code"] for call in audit.calls] == [
+        "no_longer_due"
+    ]
+    assert audit.calls[0]["action_outcome"] is None
+    assert engine._suppression.state.pending_prompts == before
+    assert not engine._suppression.state.last_by_type
+
+
+def test_the_line_names_a_few_devices_and_counts_the_rest() -> None:
+    """A push is small; the audit record lists every target."""
+    outcome = {
+        "status": "success",
+        "actions": [
+            {
+                "service": "switch.turn_off",
+                "entity_ids": [f"switch.plug_{n}" for n in range(70)],
+                "status": "ok",
+            }
+        ],
+    }
+    line = action_line(outcome, None)
+    assert line is not None
+    assert "+64 more" in line
+    assert len(line.encode()) < 400

@@ -23,6 +23,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.util import dt as dt_util
 
+from custom_components.home_generative_agent.audit.store import NOT_TRIED_STATUSES
 from custom_components.home_generative_agent.const import (
     ACTION_POLICY_AUTO_EXECUTE,
     CONF_EXPLAIN_ENABLED,
@@ -200,6 +201,7 @@ from .suppression import (
     SUPPRESSION_REASON_ACTION_BEFORE_NOTICE,
     SUPPRESSION_REASON_AUTONOMY_PASSIVE,
     SUPPRESSION_REASON_ENTITY_COOLDOWN,
+    SUPPRESSION_REASON_NO_LONGER_DUE,
     SUPPRESSION_REASON_NOT_SUPPRESSED,
     SUPPRESSION_REASON_NOTIFIER_DUPLICATE,
     SUPPRESSION_REASON_PENDING_PROMPT,
@@ -1399,6 +1401,26 @@ class SentinelEngine:
                 return f"{person.entity_id} is home"
         return None
 
+    def _ended(self, finding: AnomalyFinding) -> bool:
+        """
+        Return True when *finding*, about to be acted on, is no longer true.
+
+        Its dispatch then stops with nothing run, sent or held: an alert
+        saying everyone is away as someone walks in would be wrong, and its
+        cooldown and pending prompt would keep the action from running once
+        the condition holds again (a tracker that lost a person for a
+        moment). The next run builds the finding again if it still applies.
+        A dry run does the same, so it says only what live would do.
+        """
+        reason = self._no_longer_due(finding)
+        if reason is not None:
+            LOGGER.info(
+                "Sentinel dropped finding %s before its action: %s.",
+                finding.anomaly_id,
+                reason,
+            )
+        return reason is not None
+
     async def _run_actions(
         self, finding: AnomalyFinding, execution_id: str | None, now: datetime
     ) -> dict[str, Any]:
@@ -1452,7 +1474,7 @@ class SentinelEngine:
         if (
             action_outcome is None
             or exec_result.execution_id is None
-            or action_outcome["status"] in {"stopped", "no_actions"}
+            or action_outcome["status"] in NOT_TRIED_STATUSES
         ):
             return False
         await _append_finding_audit(
@@ -1640,9 +1662,17 @@ class SentinelEngine:
         def refuses(effect: str) -> bool:
             # Asked again right before each call is made: a person coming
             # home in between is seen (#789).
-            return self._action_refused(effect) or (
-                self._no_longer_due(finding) is not None
-            )
+            if self._action_refused(effect):
+                return True
+            reason = self._no_longer_due(finding)
+            if reason is not None:
+                LOGGER.info(
+                    "Sentinel did not run a %s of finding %s: %s.",
+                    effect,
+                    finding.anomaly_id,
+                    reason,
+                )
+            return reason is not None
 
         outcome = await _auto_execute_finding(
             self._hass, finding, execution_id, refuses=refuses
@@ -3074,7 +3104,7 @@ class SentinelEngine:
         self._last_dispatch_reason = SUPPRESSION_REASON_TRIAGE_SUPPRESSED
         return None
 
-    async def _dispatch_item(  # noqa: PLR0913
+    async def _dispatch_item(  # noqa: PLR0911, PLR0913
         self,
         item: AnomalyFinding | CompoundFinding,
         snapshot: FullStateSnapshot,
@@ -3218,6 +3248,18 @@ class SentinelEngine:
             triage_result.triage_confidence if triage_result else None
         )
 
+        # Dry run or live: a finding that is no longer true is dropped.
+        if will_act and self._ended(finding):
+            return await self._passive_dispatch(
+                [],
+                finding,
+                snapshot,
+                now,
+                cooldown_type,
+                trigger_source,
+                reason=SUPPRESSION_REASON_NO_LONGER_DUE,
+            )
+
         # Canary: record would_auto_execute without acting.
         canary_would_execute: bool | None = will_act if canary_mode else None
 
@@ -3300,7 +3342,7 @@ class SentinelEngine:
         )
         return True
 
-    async def _dispatch_compound(  # noqa: PLR0913
+    async def _dispatch_compound(  # noqa: PLR0912, PLR0913
         self,
         compound: CompoundFinding,
         snapshot: FullStateSnapshot,
@@ -3395,6 +3437,19 @@ class SentinelEngine:
             best, snapshot, effective_autonomy, now
         )
 
+        would_act = exec_result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+        if would_act and self._ended(best):
+            return await self._passive_dispatch(
+                [],
+                compound,
+                snapshot,
+                now,
+                cooldown_type,
+                trigger_source,
+                reason=SUPPRESSION_REASON_NO_LONGER_DUE,
+                constituent_reasons=reasons,
+            )
+
         # Always register cooldown for passing constituents, keeping the stamps
         # replaced, as for a single finding.
         held = [
@@ -3408,10 +3463,7 @@ class SentinelEngine:
         # a stop that refused every action ends the run here, so the reloaded
         # engine runs them (#988).
         action_outcome: dict[str, Any] | None = None
-        if (
-            exec_result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
-            and not canary_mode
-        ):
+        if would_act and not canary_mode:
             action_outcome = await self._run_actions(
                 best, exec_result.execution_id, now
             )

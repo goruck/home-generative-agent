@@ -68,6 +68,9 @@ SUPPRESSION_REASON_NOTIFIER_DUPLICATE = "notifier_duplicate"
 # An automatic action ran and its alert has not gone out yet: the record is
 # written at once, and given its final reason when the alert is sent (#789).
 SUPPRESSION_REASON_ACTION_BEFORE_NOTICE = "action_before_notice"
+# A finding whose action was due, and whose condition had ended by the time
+# the action was to run: neither run nor sent, and left for the next run.
+SUPPRESSION_REASON_NO_LONGER_DUE = "no_longer_due"
 PENDING_PROMPT_DEFAULT_TTL = timedelta(hours=4)
 
 # Finding types considered presence-sensitive.  These are suppressed when a
