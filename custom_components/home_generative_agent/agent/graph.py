@@ -91,6 +91,7 @@ from ..core.fallback import (  # noqa: TID252
     ainvoke_dropping_unsupported_params,
     echoes_request_headers,
     unsupported_sampling_param_in_chain,
+    with_member_configurable,
 )
 from ..core.memories import memory_namespace  # noqa: TID252
 from ..core.prompt_cache import (  # noqa: TID252
@@ -3862,8 +3863,6 @@ async def _invoke_chat_model_with_sampling_rebind(  # noqa: PLR0913
     messages: list[AnyMessage],
     config: RunnableConfig,
     selected_tools: list[Any],
-    *,
-    disable_reasoning: bool,
 ) -> Any:
     """
     Invoke the (possibly tool-bound) chat model, rebinding on sampling 400s.
@@ -3897,7 +3896,6 @@ async def _invoke_chat_model_with_sampling_rebind(  # noqa: PLR0913
                     _bind_model_tools,
                     stripped,
                     selected_tools,
-                    disable_reasoning=disable_reasoning,
                 )
             )
         return await _invoke_model(stripped, messages, config, drop_unsupported=False)
@@ -3963,8 +3961,6 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
     messages: list[AnyMessage],
     config: RunnableConfig,
     selected_tools: list[Any],
-    *,
-    disable_reasoning: bool,
 ) -> Any:
     """
     Invoke the chat model, dropping tools whose schema the provider rejects.
@@ -3993,7 +3989,6 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
                 messages,
                 config,
                 tools,
-                disable_reasoning=disable_reasoning,
             )
         except HomeAssistantError as err:
             index = _rejected_tool_index(err)
@@ -4023,7 +4018,6 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
                         _bind_model_tools,
                         base_model,
                         tools,
-                        disable_reasoning=disable_reasoning,
                     )
                 )
                 if tools
@@ -4031,12 +4025,35 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
             )
 
 
-def _bind_model_tools(
-    model: Any, selected_tools: list[Any], *, disable_reasoning: bool
-) -> Any:
-    """Bind tools to a model in a worker thread."""
-    if disable_reasoning:
-        model = model.with_config(config={"configurable": {"reasoning": False}})
+def _thinking_on(model: Any) -> bool:
+    """Return whether a model's bound config turns thinking on."""
+    config = getattr(model, "config", None)
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    return isinstance(configurable, dict) and bool(configurable.get("reasoning"))
+
+
+def _reasoning_off_if_set(model: Any, _deployment: str) -> dict[str, Any]:
+    """Return reasoning off for a model whose bound config turns thinking on."""
+    return {"reasoning": False} if _thinking_on(model) else {}
+
+
+def _bind_model_tools(model: Any, selected_tools: list[Any]) -> Any:
+    """
+    Bind tools to a model in a worker thread, with thinking off.
+
+    Qwen3's <think> tokens interleave with tool-call JSON and break Ollama's
+    qwen3.go parser ("invalid character 'g' looking for beginning of value"),
+    so every member that thinks gets thinking off for the turn, whatever the
+    primary's own setting. A member without a thinking setting gets none:
+    some Ollama builds reject one on a model that cannot think (#473).
+    """
+    members = (
+        [member for member, *_ in model.chain]
+        if isinstance(model, FallbackChatModel)
+        else [model]
+    )
+    if any(_thinking_on(member) for member in members):
+        model = with_member_configurable(model, _reasoning_off_if_set, "")
     if isinstance(model, FallbackChatModel):
         return model.bind_tools(
             selected_tools, tools_for_member=_tools_for_chain_member
@@ -4266,17 +4283,12 @@ async def _call_model(
     # Bind retrieved tools
     base_model = model
     selected_tools = state.get("selected_tools", [])
-    disable_reasoning = bool(chat_model_options.get("reasoning"))
     if selected_tools:
-        # Disable reasoning/thinking before binding tools: Qwen3's <think> tokens
-        # interleave with tool call JSON output and break Ollama's qwen3.go parser
-        # (ResponseError: "invalid character 'g' looking for beginning of value").
         model = await hass.async_add_executor_job(
             partial(
                 _bind_model_tools,
                 model,
                 selected_tools,
-                disable_reasoning=disable_reasoning,
             )
         )
 
@@ -4293,7 +4305,6 @@ async def _call_model(
         trimmed_messages,
         config,
         selected_tools,
-        disable_reasoning=disable_reasoning,
     )
     LOGGER.debug("Raw chat model response: %s", raw_response)
 

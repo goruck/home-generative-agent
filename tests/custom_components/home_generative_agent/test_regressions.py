@@ -662,7 +662,10 @@ async def test_call_model_binds_tools_in_executor(
 
     class FakeModel:
         bound_tools: list[object] | None = None
-        config: dict[str, object] | None = None
+
+        def __init__(self) -> None:
+            # As setup binds it for a model that can think (reasoning_field).
+            self.config: dict[str, object] = {"configurable": {"reasoning": True}}
 
         def with_config(self, *, config: dict[str, object]) -> FakeModel:
             self.config = config
@@ -935,9 +938,7 @@ async def test_sampling_rebind_recovers_tool_bound_chat_model(
     hass = MagicMock()
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
 
-    bound = agent_graph._bind_model_tools(
-        base_model, selected_tools, disable_reasoning=False
-    )
+    bound = agent_graph._bind_model_tools(base_model, selected_tools)
 
     result = await agent_graph._invoke_chat_model_with_sampling_rebind(
         hass,
@@ -946,7 +947,6 @@ async def test_sampling_rebind_recovers_tool_bound_chat_model(
         [HumanMessage(content="hi")],
         {},
         selected_tools,
-        disable_reasoning=False,
     )
 
     assert result.content == "ok"
@@ -1013,9 +1013,7 @@ async def test_schema_recovery_drops_tool_rejected_by_provider(
     hass = MagicMock()
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
 
-    bound = agent_graph._bind_model_tools(
-        base_model, selected_tools, disable_reasoning=False
-    )
+    bound = agent_graph._bind_model_tools(base_model, selected_tools)
 
     with caplog.at_level(logging.WARNING):
         result = await agent_graph._invoke_chat_model_with_schema_recovery(
@@ -1025,7 +1023,6 @@ async def test_schema_recovery_drops_tool_rejected_by_provider(
             [HumanMessage(content="hi")],
             {},
             selected_tools,
-            disable_reasoning=False,
         )
 
     assert result.content == "ok"
@@ -1081,9 +1078,7 @@ async def test_schema_recovery_names_the_tool_when_retries_run_out(
     base_model = _AlwaysRejects()
     hass = MagicMock()
     hass.async_add_executor_job = AsyncMock(side_effect=lambda fn: fn())
-    bound = agent_graph._bind_model_tools(
-        base_model, selected_tools, disable_reasoning=False
-    )
+    bound = agent_graph._bind_model_tools(base_model, selected_tools)
 
     with pytest.raises(HomeAssistantError, match="Tool3"):
         await agent_graph._invoke_chat_model_with_schema_recovery(
@@ -1093,7 +1088,6 @@ async def test_schema_recovery_names_the_tool_when_retries_run_out(
             [HumanMessage(content="hi")],
             {},
             selected_tools,
-            disable_reasoning=False,
         )
 
 
@@ -1134,7 +1128,6 @@ async def test_schema_recovery_passes_through_unrelated_errors(
             [HumanMessage(content="hi")],
             {},
             selected_tools,
-            disable_reasoning=False,
         )
     assert hass.async_add_executor_job.await_count == 0, "no rebind on a non-schema 400"
 

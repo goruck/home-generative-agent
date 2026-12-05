@@ -1972,10 +1972,148 @@ def _guess_ollama_reasoning(model: str) -> tuple[bool, ReasoningValue]:
     return False, False
 
 
+# Whether each Ollama model can think, as its server reported at setup, keyed
+# by (server, ollama_model_key) (#1141). Per server: another server may hold
+# an older build of a tag, or another model under it. A model is left out when
+# its server did not report capabilities (unreachable at setup, or an older
+# Ollama build that lists none); the name heuristic then decides.
+_OLLAMA_THINKING: dict[tuple[str, str], bool] = {}
+_OLLAMA_SHOW_CONCURRENCY = 4
+
+
+def _ollama_server_key(url: str) -> str:
+    """Spell an Ollama server URL the way setup keys its clients."""
+    return normalized_ollama_url(url) or url
+
+
+def _ollama_thinks(caps: Any) -> bool | None:
+    """
+    Return whether a capabilities list says the model thinks, or None.
+
+    Only a non-empty list says anything: a proxy or an older build may send an
+    empty one, and reading that as "cannot think" would stop think=false
+    reaching a model that thinks.
+    """
+    if not isinstance(caps, list) or not caps:
+        return None
+    return "thinking" in caps
+
+
+def _ollama_thinking_from_tags(
+    payload: Mapping[str, Any] | None,
+) -> tuple[dict[str, bool], list[str]]:
+    """
+    Read /api/tags: what each model's capabilities say, and the names they don't.
+
+    Returns the thinking map, keyed by model, and the names /api/tags lists
+    without usable capabilities, for /api/show to answer.
+    """
+    models = payload.get("models") if payload is not None else None
+    found: dict[str, bool] = {}
+    unknown: list[str] = []
+    for item in models if isinstance(models, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or item.get("model")
+        if not isinstance(name, str) or not name:
+            continue
+        thinks = _ollama_thinks(item.get("capabilities"))
+        if thinks is None:
+            unknown.append(name)
+        else:
+            found[ollama_model_key(name)] = thinks
+    return found, unknown
+
+
+async def async_load_ollama_thinking(
+    hass: HomeAssistant, urls: Sequence[str], *, timeout_s: float = 2.0
+) -> None:
+    """
+    Learn which models on these Ollama servers can think (#1141).
+
+    Replaces what an earlier setup learned. ``reasoning_field`` then sends
+    ``reasoning: False`` to every model its server reports as thinking,
+    whatever its name, and never to one it reports as not thinking (some
+    builds reject it there, #473). Newer builds list capabilities in
+    /api/tags; for a model listed without them, /api/show is asked, all in
+    parallel. The timeout matches the health check's, since these servers
+    just answered it.
+    """
+
+    async def _ask(url: str, path: str, body: dict[str, Any] | None) -> Any:
+        # Optional knowledge: nothing here may fail setup, so any error is
+        # "the server did not say" and the name heuristic covers the model.
+        try:
+            return await _ollama_json(hass, url, path, body=body, timeout_s=timeout_s)
+        except Exception as err:  # noqa: BLE001
+            LOGGER.debug(
+                "Could not read Ollama model capabilities from %s: %s",
+                redact_url(url),
+                type(err).__name__,
+            )
+            return None
+
+    payloads = await asyncio.gather(*(_ask(url, "api/tags", None) for url in urls))
+    listed = [_ollama_thinking_from_tags(payload) for payload in payloads]
+    to_show = [
+        (url, name)
+        for url, (_, unknown) in zip(urls, listed, strict=True)
+        for name in unknown
+    ]
+    # A few at a time: a server may hold dozens of models.
+    limit = asyncio.Semaphore(_OLLAMA_SHOW_CONCURRENCY)
+
+    async def _show(url: str, name: str) -> Any:
+        async with limit:
+            return await _ask(url, "api/show", {"model": name})
+
+    shown = await asyncio.gather(*(_show(url, name) for url, name in to_show))
+    _OLLAMA_THINKING.clear()
+    for url, (found, _) in zip(urls, listed, strict=True):
+        server = _ollama_server_key(url)
+        _OLLAMA_THINKING.update({(server, key): v for key, v in found.items()})
+    for (url, name), payload in zip(to_show, shown, strict=True):
+        thinks = _ollama_thinks(payload.get("capabilities") if payload else None)
+        if thinks is not None:
+            _OLLAMA_THINKING[(_ollama_server_key(url), ollama_model_key(name))] = thinks
+    for url in urls:
+        server = _ollama_server_key(url)
+        if not any(key[0] == server for key in _OLLAMA_THINKING):
+            LOGGER.debug(
+                "Ollama at %s reported no model capabilities; whether its models "
+                "can think is judged by their names.",
+                redact_url(url),
+            )
+
+
+def _ollama_reasoning_support(
+    model: str, base_url: str | None
+) -> tuple[bool, ReasoningValue]:
+    """
+    Return whether ``model`` can think and the value that turns thinking on.
+
+    Its server's report wins over the name heuristic, which covers a model
+    that server did not report on, or a call that names no server. gpt-oss
+    keeps its effort value.
+    """
+    guessed = _guess_ollama_reasoning(model)
+    thinks = (
+        _OLLAMA_THINKING.get((_ollama_server_key(base_url), ollama_model_key(model)))
+        if base_url
+        else None
+    )
+    if thinks is None:
+        return guessed
+    if not thinks:
+        return False, False
+    return True, guessed[1] if guessed[0] else True
+
+
 def reasoning_field(
     *,
     model: str,
     enabled: Any,
+    base_url: str | None = None,
 ) -> dict[str, ReasoningValue]:
     """
     Return {'reasoning': value} for models that support thinking.
@@ -1983,9 +2121,11 @@ def reasoning_field(
     Explicitly passes False when disabled so ChatOllama does not fall back to
     the model's default (which for Qwen3-family is thinking-on). For gpt-oss
     models a configured effort string passes through verbatim; boolean-style
-    models treat any truthy value as on.
+    models treat any truthy value as on. Whether a model can think comes from
+    the capabilities its server (``base_url``) reported at setup, else from
+    its name.
     """
-    supported, value = _guess_ollama_reasoning(model)
+    supported, value = _ollama_reasoning_support(model, base_url)
     if not supported:
         return {}
     if not enabled:
@@ -2195,7 +2335,7 @@ def thinking_configurable(
     API has one; ``model`` steers model-family mappings (Gemini 3 levels).
 
     Ollama is handled separately via :func:`reasoning_field` (its value depends
-    on model-name heuristics); this helper returns ``{}`` for it.
+    on whether the model can think); this helper returns ``{}`` for it.
     """
     if reasoning is None:
         return {}

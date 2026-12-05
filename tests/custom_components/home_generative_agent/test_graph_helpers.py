@@ -7,6 +7,7 @@ import copy
 import json
 from typing import TYPE_CHECKING, Any
 
+from langchain_core.runnables import ConfigurableField
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
@@ -1213,7 +1214,7 @@ def test_bind_model_tools_shapes_tools_per_chain_member() -> None:
     fallback = _Recorder(ChatGoogleGenerativeAI(model="gemini-x", api_key="k"))
     chain = FallbackChatModel([(primary, "edge", "p1"), (fallback, "cloud", "p2")])
 
-    _bind_model_tools(chain, _target_union_tools(), disable_reasoning=False)
+    _bind_model_tools(chain, _target_union_tools())
 
     assert primary.bound_tools is not None
     assert fallback.bound_tools is not None
@@ -1240,7 +1241,7 @@ def test_bind_model_tools_shapes_tools_for_setup_selected_fallback() -> None:
             return self
 
     gemini = _Recorder(ChatGoogleGenerativeAI(model="gemini-x", api_key="k"))
-    _bind_model_tools(gemini, _target_union_tools(), disable_reasoning=False)
+    _bind_model_tools(gemini, _target_union_tools())
 
     params = gemini.bound_tools[0]["function"]["parameters"]
     assert "anyOf" not in params
@@ -1279,3 +1280,106 @@ def test_rejected_tool_name_resolves_and_guards() -> None:
     assert _rejected_tool_name(["not_a_dict"], 0) is None
     assert _rejected_tool_name([{"function": "not_a_dict"}], 0) is None
     assert _rejected_tool_name([{"function": {"name": 7}}], 0) is None
+
+
+class _ConfigMember:
+    """A chain member that records its bound config and the tools it gets."""
+
+    def __init__(self, configurable: dict[str, Any]) -> None:
+        self.config: dict[str, Any] = {"configurable": dict(configurable)}
+        self.default = ChatOllama(model=str(configurable.get("model", "x")))
+        self.bound_tools: list[Any] | None = None
+
+    def with_config(self, config: Any = None, **_kwargs: Any) -> _ConfigMember:
+        merged = dict(self.config["configurable"])
+        merged.update((config or {}).get("configurable", {}))
+        return _ConfigMember(merged)
+
+    def bind_tools(self, tools: list[Any], **_kwargs: Any) -> Any:
+        self.bound_tools = tools
+        return self
+
+
+def test_tool_turn_turns_thinking_off_only_where_a_member_has_it() -> None:
+    """
+    A tool turn turns thinking off on members that carry a thinking setting only.
+
+    A fallback whose model cannot think has no reasoning key, and must not get
+    one: some Ollama builds reject think on such a model (#473), so the
+    fallback would fail exactly when the primary is down (#1141 review).
+    """
+    primary = _ConfigMember({"model": "qwen4:latest", "reasoning": True})
+    fallback = _ConfigMember({"model": "gemma3:4b"})
+    chain = FallbackChatModel([(primary, "edge", "p1"), (fallback, "edge", "p2")])
+
+    bound = _bind_model_tools(chain, _target_union_tools())
+
+    members = [member for member, *_ in bound.chain]
+    assert members[0].config["configurable"]["reasoning"] is False
+    assert "reasoning" not in members[1].config["configurable"]
+    assert all(member.bound_tools for member in members)
+
+
+def test_tool_turn_turns_thinking_off_on_a_fallback_that_thinks() -> None:
+    """
+    A fallback that thinks gets thinking off on a tool turn, primary aside.
+
+    The primary here cannot think (or has thinking off), which once skipped the
+    switch for the whole chain, leaving a Qwen3 fallback's <think> tokens to
+    break Ollama's tool-call parser (#1141 review, cycle 3).
+    """
+    primary = _ConfigMember({"model": "gemma3:4b"})
+    fallback = _ConfigMember({"model": "qwen3:8b", "reasoning": True})
+    chain = FallbackChatModel([(primary, "edge", "p1"), (fallback, "edge", "p2")])
+
+    bound = _bind_model_tools(chain, _target_union_tools())
+
+    first, second = (member.config["configurable"] for member, *_ in bound.chain)
+    assert "reasoning" not in first
+    assert second["reasoning"] is False
+
+
+def test_tool_turn_turns_thinking_off_on_a_bare_model() -> None:
+    """With no chain (primary down at setup), the bare model is handled the same."""
+    bare = _ConfigMember({"model": "qwen4:latest", "reasoning": True})
+    bound = _bind_model_tools(bare, _target_union_tools())
+    assert bound.config["configurable"]["reasoning"] is False
+
+    plain = _ConfigMember({"model": "gemma3:4b"})
+    bound = _bind_model_tools(plain, _target_union_tools())
+    assert "reasoning" not in bound.config["configurable"]
+
+
+def _real_ollama(**configurable: Any) -> Any:
+    """Return a ChatOllama bound the way setup binds one (configurable fields)."""
+    fields = {key: ConfigurableField(id=key) for key in configurable}
+    return (
+        ChatOllama(model="x")
+        .configurable_fields(**fields)
+        .with_config(config={"configurable": configurable})
+    )
+
+
+def test_tool_turn_keeps_every_member_setting() -> None:
+    """
+    Turning thinking off on a tool turn keeps each member's other settings.
+
+    LangChain's with_config replaces a configurable model's config, so the
+    override must merge: otherwise the member runs ChatOllama's default model
+    and context (#1141 review, cycle 3).
+    """
+    primary = _real_ollama(model="qwen4:latest", num_ctx=32768, reasoning=True)
+    fallback = _real_ollama(model="gemma3:4b", num_ctx=8192)
+    chain = FallbackChatModel([(primary, "edge", "p1"), (fallback, "edge", "p2")])
+
+    bound = graph_module.with_member_configurable(
+        chain, graph_module._reasoning_off_if_set, ""
+    )
+
+    first, second = (member.config["configurable"] for member, *_ in bound.chain)
+    assert first == {"model": "qwen4:latest", "num_ctx": 32768, "reasoning": False}
+    assert second == {"model": "gemma3:4b", "num_ctx": 8192}
+    bare = graph_module.with_member_configurable(
+        primary, graph_module._reasoning_off_if_set, ""
+    )
+    assert bare.config["configurable"] == first

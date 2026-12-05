@@ -1578,13 +1578,18 @@ def with_member_configurable(
     model. A chain wrapper's own ``config`` is empty, so values read from it
     would miss each member's settings (its model name, whether it has a
     ``reasoning`` field); this reads and binds each member's own instead.
-    A bare model uses *deployment*.
+    A bare model uses *deployment*. The values merge into each model's own
+    config: LangChain's ``with_config`` on a configurable model replaces it,
+    which would drop its model name and context.
     """
     if isinstance(model, (FallbackChatModel, FallbackVLM)):
         chain = [
             (
                 member.with_config(
-                    config={"configurable": configurable_for(member, member_deployment)}
+                    config=_merge_model_config(
+                        member,
+                        {"configurable": configurable_for(member, member_deployment)},
+                    )
                 ),
                 member_deployment,
                 provider_id,
@@ -1613,11 +1618,14 @@ def with_member_configurable(
             if source is None
             else (
                 source[0].with_config(
-                    config={
-                        "configurable": configurable_for(
-                            source[0], model.chain[index][1]
-                        )
-                    }
+                    config=_merge_model_config(
+                        source[0],
+                        {
+                            "configurable": configurable_for(
+                                source[0], model.chain[index][1]
+                            )
+                        },
+                    )
                 ),
                 source[1],
                 source[2],
@@ -1626,7 +1634,9 @@ def with_member_configurable(
         ]
         return wrapped
     return model.with_config(
-        config={"configurable": configurable_for(model, deployment)}
+        config=_merge_model_config(
+            model, {"configurable": configurable_for(model, deployment)}
+        )
     )
 
 

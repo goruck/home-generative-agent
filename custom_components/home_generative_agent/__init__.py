@@ -394,6 +394,7 @@ from .core.utils import (
     CANCEL_ATTEMPTS,
     CANCEL_WAIT_S,
     anthropic_healthy,
+    async_load_ollama_thinking,
     builds_differ,
     cancel_and_wait,
     configured_ollama_urls,
@@ -2800,6 +2801,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             )
         )
         ollama_health = dict(zip(ollama_urls, ollama_results, strict=False))
+    # Before any model is configured: reasoning_field reads what this learns.
+    await async_load_ollama_thinking(
+        hass, [url for url, healthy in ollama_health.items() if healthy]
+    )
 
     # One client per credential (#970). The type's client is built from the
     # flat option key, which holds whichever provider of that type the
@@ -3918,7 +3923,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         ollama_chat_model = options.get(
             CONF_OLLAMA_CHAT_MODEL, RECOMMENDED_OLLAMA_CHAT_MODEL
         )
-        rf_chat = reasoning_field(model=ollama_chat_model, enabled=ollama_reasoning)
+        rf_chat = reasoning_field(
+            model=ollama_chat_model, enabled=ollama_reasoning, base_url=ollama_chat_url
+        )
         ollama_chat_model_options = {**ollama_chat_model_options, **rf_chat}
         chat_model = (chat_ollama_provider or NullChat()).with_config(
             config={
@@ -3994,7 +4001,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         )
     else:
         ollama_vlm = options.get(CONF_OLLAMA_VLM, RECOMMENDED_OLLAMA_VLM)
-        rf_vlm = reasoning_field(model=ollama_vlm, enabled=ollama_reasoning)
+        rf_vlm = reasoning_field(
+            model=ollama_vlm, enabled=ollama_reasoning, base_url=ollama_vlm_url
+        )
         vision_model = (vlm_ollama_provider or NullChat()).with_config(
             config={
                 "configurable": {
@@ -4098,7 +4107,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL,
         )
         rf_summarization = reasoning_field(
-            model=ollama_summarization_model, enabled=ollama_reasoning
+            model=ollama_summarization_model,
+            enabled=ollama_reasoning,
+            base_url=ollama_sum_url,
         )
         summarization_model = (summarization_ollama_provider or NullChat()).with_config(
             config={
@@ -4218,7 +4229,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
                         RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
                     ),
                     **reasoning_field(
-                        model=ollama_sentinel_model, enabled=ollama_reasoning
+                        model=ollama_sentinel_model,
+                        enabled=ollama_reasoning,
+                        base_url=ollama_sentinel_url,
                     ),
                 }
             }
@@ -4314,7 +4327,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             remembered = chat_reasoning_by_model.get(str(model_name))
             if isinstance(remembered, Mapping) and "reasoning" in remembered:
                 reasoning_enabled = remembered["reasoning"]
-        rf_fallback = reasoning_field(model=str(model_name), enabled=reasoning_enabled)
+        rf_fallback = reasoning_field(
+            model=str(model_name),
+            enabled=reasoning_enabled,
+            base_url=_ollama_provider_url(provider),
+        )
         config = {
             "model": model_name,
             "temperature": temperature,

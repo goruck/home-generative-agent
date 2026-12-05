@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
@@ -833,6 +834,298 @@ def test_reasoning_field_qwen3_disabled_returns_false_registry_url() -> None:
         model="registry.ollama.ai/library/qwen3.5:35b", enabled=False
     )
     assert result == {"reasoning": False}
+
+
+class _TagsResp:
+    def __init__(self, payload: Any, status: int = 200) -> None:
+        self.status_code = status
+        self._payload = payload
+
+    def json(self) -> Any:
+        return self._payload
+
+
+def _tags_client(
+    by_url: dict[str, Any], shows: dict[tuple[str, str], Any] | None = None
+) -> Any:
+    """
+    Return a fake HTTP client for /api/tags per server (None: down).
+
+    ``shows`` answers /api/show per (server, model) with a capabilities list;
+    a pair it lacks is a 404. Every /api/show asked is recorded on the client.
+    """
+
+    class _Client:
+        def __init__(self) -> None:
+            self.shown: list[tuple[str, str]] = []
+
+        async def get(self, url: str, **_: Any) -> _TagsResp:
+            for base, payload in by_url.items():
+                if url.startswith(base):
+                    if payload is not None:
+                        return _TagsResp(payload)
+                    break
+            msg = f"unreachable: {url}"
+            raise httpx.ConnectError(msg)
+
+        async def post(self, url: str, *, json: Any, **_: Any) -> _TagsResp:
+            for base in by_url:
+                if url.startswith(base):
+                    key = (base, json["model"])
+                    self.shown.append(key)
+                    caps = (shows or {}).get(key)
+                    if caps is None:
+                        return _TagsResp({"error": "not found"}, status=404)
+                    return _TagsResp({"capabilities": caps})
+            msg = f"unreachable: {url}"
+            raise httpx.ConnectError(msg)
+
+    return _Client()
+
+
+def _tag(name: str, *caps: str) -> dict[str, Any]:
+    return {"name": name, "capabilities": list(caps)}
+
+
+@pytest.mark.asyncio
+async def test_reasoning_field_follows_reported_thinking_capability(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A model whose server reports thinking gets reasoning off by any name (#1141).
+
+    qwen4 is not a name the heuristic knows, so reasoning Off used to send
+    nothing and the model thought by default. gemma3 reports no thinking and
+    must still get no think field, which some builds reject (#473).
+    """
+    monkeypatch.setattr(
+        utils_mod,
+        "get_async_client",
+        lambda _hass: _tags_client(
+            {
+                "http://a:11434": {
+                    "models": [
+                        _tag("qwen4:latest", "completion", "tools", "thinking"),
+                        _tag("gemma3:4b", "completion", "vision"),
+                        _tag("qwen3-coder:30b", "completion", "tools"),
+                        _tag("gpt-oss:20b", "completion", "thinking"),
+                    ]
+                }
+            }
+        ),
+    )
+    a = "http://a:11434"
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
+
+    await utils_mod.async_load_ollama_thinking(hass, [a])
+
+    def rf(model: str, *, enabled: Any) -> dict[str, Any]:
+        return dict(reasoning_field(model=model, enabled=enabled, base_url=a))
+
+    assert rf("qwen4:latest", enabled=False) == {"reasoning": False}
+    # An untagged name is the :latest tag; a URL spelled without the scheme
+    # is the same server.
+    assert rf("qwen4", enabled=True) == {"reasoning": True}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url="a:11434") == {
+        "reasoning": False
+    }
+    assert rf("gemma3:4b", enabled=False) == {}
+    # The report also overrides a name the heuristic would have matched.
+    assert rf("qwen3-coder:30b", enabled=True) == {}
+    # gpt-oss keeps its effort value.
+    assert rf("gpt-oss:20b", enabled=True) == {"reasoning": "low"}
+    # Not listed anywhere: the name heuristic decides, as before.
+    assert rf("qwen3:8b", enabled=False) == {"reasoning": False}
+    assert rf("llama3:8b", enabled=False) == {}
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_falls_back_to_name_heuristic(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    No usable report leaves the name heuristic in charge.
+
+    An unreachable server and a build that lists no capabilities teach
+    nothing; a new load forgets what an earlier one learned.
+    """
+    a, b, down = "http://a:11434", "http://b:11434", "http://down:11434"
+    by_url: dict[str, Any] = {
+        a: {"models": [_tag("qwen4:latest", "completion", "thinking")]},
+        b: {"models": [{"name": "qwen4:latest"}, {"name": "mistral:latest"}]},
+        down: None,
+    }
+    monkeypatch.setattr(
+        utils_mod, "get_async_client", lambda _hass: _tags_client(by_url)
+    )
+
+    await utils_mod.async_load_ollama_thinking(hass, [a, b, down])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
+    # No capabilities listed, or server unreachable: the name decides.
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=b) == {}
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=down) == {}
+    assert reasoning_field(model="qwen3:8b", enabled=False, base_url=down) == {
+        "reasoning": False
+    }
+    assert reasoning_field(model="mistral:latest", enabled=False, base_url=b) == {}
+
+    await utils_mod.async_load_ollama_thinking(hass, [])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
+
+
+@pytest.mark.asyncio
+async def test_reported_thinking_applies_only_to_the_reporting_server(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    One server's report never decides a same-named model on another (#1141 review).
+
+    Server A reports a custom tag as thinking; server B, an older build, lists
+    the same name with no capabilities (another model may sit behind it).
+    B's copy must go by its name, which sends nothing for an unknown name:
+    think true is a 400 there and some builds reject false (#473). Two
+    servers that report differently each keep their own answer.
+    """
+    a, b = "http://a:11434", "http://b:11434"
+    by_url: dict[str, Any] = {
+        a: {
+            "models": [
+                _tag("assistant:latest", "completion", "thinking"),
+                _tag("qwen3-coder:30b", "completion", "thinking"),
+            ]
+        },
+        b: {
+            "models": [
+                {"name": "assistant:latest"},
+                _tag("qwen3-coder:30b", "completion"),
+            ]
+        },
+    }
+    monkeypatch.setattr(
+        utils_mod, "get_async_client", lambda _hass: _tags_client(by_url)
+    )
+
+    await utils_mod.async_load_ollama_thinking(hass, [a, b])
+
+    assert reasoning_field(model="assistant:latest", enabled=True, base_url=a) == {
+        "reasoning": True
+    }
+    assert reasoning_field(model="assistant:latest", enabled=True, base_url=b) == {}
+    assert reasoning_field(model="assistant:latest", enabled=False, base_url=b) == {}
+    assert reasoning_field(model="qwen3-coder:30b", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
+    assert reasoning_field(model="qwen3-coder:30b", enabled=True, base_url=b) == {}
+    # No server named: the name decides, as before the capability read.
+    assert reasoning_field(model="assistant:latest", enabled=True) == {}
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_asks_show_when_tags_lists_no_capabilities(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A build whose /api/tags lists no capabilities is asked /api/show (#1141 review).
+
+    Ollama documents capabilities on /api/show; only newer builds also list
+    them in /api/tags. An empty list says nothing (a proxy may send one), so
+    the name decides for that model.
+    """
+    a = "http://a:11434"
+    by_url: dict[str, Any] = {
+        a: {
+            "models": [
+                {"name": "qwen4:latest"},
+                {"name": "gemma3:4b"},
+                {"name": "custom:latest"},
+                _tag("listed:latest", "completion", "thinking"),
+                {"name": "qwen3:8b", "capabilities": []},
+            ]
+        }
+    }
+    shows = {
+        (a, "qwen4:latest"): ["completion", "tools", "thinking"],
+        (a, "gemma3:4b"): ["completion", "vision"],
+        (a, "qwen3:8b"): [],
+    }
+    client = _tags_client(by_url, shows)
+    monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: client)
+
+    await utils_mod.async_load_ollama_thinking(hass, [a])
+
+    def rf(model: str, *, enabled: Any) -> dict[str, Any]:
+        return dict(reasoning_field(model=model, enabled=enabled, base_url=a))
+
+    assert rf("qwen4:latest", enabled=False) == {"reasoning": False}
+    assert rf("gemma3:4b", enabled=True) == {}
+    # /api/show failed: the name decides.
+    assert rf("custom:latest", enabled=False) == {}
+    # Empty lists, from /api/tags or /api/show, say nothing: the name decides.
+    assert rf("qwen3:8b", enabled=False) == {"reasoning": False}
+    assert rf("listed:latest", enabled=False) == {"reasoning": False}
+    # /api/tags already said for listed:latest; only the others were asked.
+    assert (a, "listed:latest") not in client.shown
+    assert (a, "qwen4:latest") in client.shown
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_asks_show_a_few_at_a_time(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server listing many models without capabilities is not asked all at once."""
+    a = "http://a:11434"
+    names = [f"m{i}:latest" for i in range(12)]
+    in_flight = 0
+    peak = 0
+
+    class _Client:
+        async def get(self, _url: str, **_: Any) -> _TagsResp:
+            return _TagsResp({"models": [{"name": name} for name in names]})
+
+        async def post(self, _url: str, **_: Any) -> _TagsResp:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            in_flight -= 1
+            return _TagsResp({"capabilities": ["completion", "thinking"]})
+
+    monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: _Client())
+
+    await utils_mod.async_load_ollama_thinking(hass, [a])
+
+    assert peak == utils_mod._OLLAMA_SHOW_CONCURRENCY
+    assert all(
+        reasoning_field(model=name, enabled=False, base_url=a) == {"reasoning": False}
+        for name in names
+    )
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_never_fails_setup(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unexpected client error is "the server did not say", not a setup failure."""
+
+    class _Broken:
+        async def get(self, *_: Any, **__: Any) -> Any:
+            msg = "DNS resolution disabled"
+            raise RuntimeError(msg)
+
+    monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: _Broken())
+
+    a = "http://a:11434"
+    await utils_mod.async_load_ollama_thinking(hass, [a])
+
+    assert reasoning_field(model="qwen4:latest", enabled=False, base_url=a) == {}
+    assert reasoning_field(model="qwen3:8b", enabled=False, base_url=a) == {
+        "reasoning": False
+    }
 
 
 # ---------------------------------------------------------------------------
