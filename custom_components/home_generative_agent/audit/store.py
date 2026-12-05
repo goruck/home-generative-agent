@@ -90,6 +90,17 @@ def _acted(record: dict[str, Any]) -> bool:
     return isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
 
 
+def _automatic(record: dict[str, Any]) -> bool:
+    """Return True when the record's outcome is that of an automatic action."""
+    outcome = record.get("action_outcome")
+    return (
+        isinstance(outcome, dict)
+        and isinstance(outcome.get("actions"), list)
+        and record.get("execution_id") is not None
+        and outcome.get("execution_id") == record.get("execution_id")
+    )
+
+
 def _answers(record: dict[str, Any], anomaly_id: str) -> bool:
     """Return True when a response to *anomaly_id*'s push belongs to *record*."""
     finding = record.get("finding", {})
@@ -295,6 +306,35 @@ class AuditStore:
             self._evict_one()
         await self._async_persist(now=action_outcome is not None)
 
+    async def async_complete_action_record(
+        self,
+        execution_id: str,
+        explanation: str | None,
+        suppression_reason_code: str,
+        *,
+        named_anomaly_ids: list[str] | None = None,
+    ) -> bool:
+        """
+        Finish the record of an automatic action once its alert went out.
+
+        The record is written as soon as the action ran, before the
+        explanation and the push, so a stop in between cannot lose it (#789).
+        Returns False when no such record exists; the caller then appends.
+        """
+        if self._refuses("action record"):
+            return True
+        for record in reversed(self._records):
+            if record.get("execution_id") == execution_id and _automatic(record):
+                notification = record.setdefault("notification", {})
+                notification["explanation"] = explanation
+                notification["notified_at"] = _now_iso()
+                if named_anomaly_ids:
+                    notification["named_anomaly_ids"] = list(named_anomaly_ids)
+                record["suppression_reason_code"] = suppression_reason_code
+                await self._async_persist(now=True)
+                return True
+        return False
+
     def _evict_one(self) -> None:
         """
         Evict one record to keep the store within *_max_records*.
@@ -376,7 +416,12 @@ class AuditStore:
         if match is None:
             return
         match["user_response"] = response
-        match["action_outcome"] = outcome
+        if _automatic(match):
+            # What Sentinel did by itself stays on record; the tap's own
+            # outcome is kept beside it, not over it (#789).
+            match["response_outcome"] = outcome
+        else:
+            match["action_outcome"] = outcome
         match.setdefault("notification", {})["responded_at"] = _now_iso()
         await self._async_persist(now=True)
 

@@ -65,6 +65,9 @@ SUPPRESSION_REASON_AUTONOMY_PASSIVE = "autonomy_passive"
 # The notifier dropped the push as a repeat of the same anomaly within its own
 # cooldown, so this finding did not reach the user (the earlier push did).
 SUPPRESSION_REASON_NOTIFIER_DUPLICATE = "notifier_duplicate"
+# An automatic action ran and its alert has not gone out yet: the record is
+# written at once, and given its final reason when the alert is sent (#789).
+SUPPRESSION_REASON_ACTION_BEFORE_NOTICE = "action_before_notice"
 PENDING_PROMPT_DEFAULT_TTL = timedelta(hours=4)
 
 # Finding types considered presence-sensitive.  These are suppressed when a

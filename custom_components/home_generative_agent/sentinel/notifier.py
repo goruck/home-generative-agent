@@ -309,7 +309,7 @@ class SentinelNotifier:
     # Notification dispatch
     # ---------------------------------------------------------------------- #
 
-    async def async_notify(
+    async def async_notify(  # noqa: PLR0913
         self,
         finding: AnomalyFinding,
         snapshot: FullStateSnapshot,
@@ -317,6 +317,8 @@ class SentinelNotifier:
         *,
         also_line: str | None = None,
         canary_line: str | None = None,
+        action_line: str | None = None,
+        acted: bool = False,
     ) -> bool:
         """
         Send a proactive notification for *finding*.
@@ -331,6 +333,9 @@ class SentinelNotifier:
         * Appends *canary_line* (see ``canary_line``), what auto-execution
           would have run in canary mode. Such a push is not held either: a
           dry-run review relies on seeing every line.
+        * Appends *action_line* (see ``action_line``), what Sentinel did by
+          itself, and is not held either. With *acted*, every action ran, so
+          the push offers no Execute button to run them again (#789).
 
         Returns False when the push was dropped as a repeat of the same
         anomaly within the per-finding cooldown, so the audit does not count
@@ -354,11 +359,11 @@ class SentinelNotifier:
             self._hass,
         )
         persistent_msg = _persistent_message(clean_explanation, finding, self._hass)
-        for line in (also_line, canary_line):
+        for line in (also_line, canary_line, action_line):
             if line:
                 mobile_msg = f"{mobile_msg}\n{line}"
                 persistent_msg = f"{persistent_msg}\n\n{escape_markdown(line)}"
-        actions = _build_actions(finding)
+        actions = _build_actions(finding, acted=acted)
 
         # Per-area routing.
         target_service = _resolve_notify_service(finding, snapshot, self._options)
@@ -403,6 +408,7 @@ class SentinelNotifier:
                 and not self._stopped
                 and not also_line
                 and not canary_line
+                and not action_line
                 and finding.type not in CHANGE_ALERT_RULE_TYPES
                 # The batch goes to one recipient: a push for another one is
                 # sent now rather than to the wrong phone (per-area routing).
@@ -816,11 +822,15 @@ class SentinelNotifier:
 # ---------------------------------------------------------------------------
 
 
-def _build_actions(finding: AnomalyFinding) -> list[dict[str, Any]]:
+def _build_actions(
+    finding: AnomalyFinding, *, acted: bool = False
+) -> list[dict[str, Any]]:
     """
     Build mobile action buttons for *finding*.
 
     Primary action (execute or ask) is first, then False Alarm, then snooze.
+    With *acted*, Sentinel already ran the finding's actions, so Execute is
+    not offered: a tap would run them again, outside the hourly limit (#789).
     """
     actions: list[dict[str, Any]] = []
 
@@ -851,7 +861,7 @@ def _build_actions(finding: AnomalyFinding) -> list[dict[str, Any]]:
                     "title": "Arm Alarm",
                 }
             )
-        else:
+        elif not acted:
             actions.append(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
@@ -2611,6 +2621,41 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
         )
         for service, entity_ids in by_service.items()
     )
+
+
+def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str | None:
+    """
+    Return the line saying what Sentinel did by itself, or None (#789).
+
+    One sentence per service for the calls that ran, and one per service for
+    those that failed or got no answer, which may or may not have acted. A
+    call that was never made is not mentioned: the alert stands as it is.
+    """
+    states = getattr(hass, "states", None)
+    lines: list[str] = []
+    for key, statuses in (
+        ("action_ran", {"ok"}),
+        ("action_tried", {"error", "timeout"}),
+    ):
+        by_service: dict[str, list[str]] = {}
+        for result in outcome.get("actions", []):
+            if result.get("status") in statuses and not str(
+                result.get("error") or ""
+            ).startswith("not called"):
+                by_service.setdefault(result["service"], []).extend(
+                    result["entity_ids"]
+                )
+        lines.extend(
+            notif_msg(
+                hass,
+                key,
+                actions=service,
+                targets=", ".join(_canary_names(dict.fromkeys(entity_ids), states))
+                or notif_msg(hass, "fallback_unknown_entity"),
+            )
+            for service, entity_ids in by_service.items()
+        )
+    return " ".join(lines) or None
 
 
 def _canary_names(entity_ids: Iterable[str], states: Any) -> list[str]:

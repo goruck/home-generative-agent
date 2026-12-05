@@ -1279,16 +1279,16 @@ Since step 6 this also covers `radio_new_device_joined`, and since step 7 `netwo
 
 ---
 
-### An automatic action is judged on the run's snapshot, which can be minutes old
+### A new rule that builds an action must re-read its condition before the call
 
-**What:** A Sentinel run dispatches its findings one after another with one `snapshot` and one `now` (`sentinel/engine.py`, the dispatch loop in `_run_once`). Earlier findings in the run can each wait on triage, an explanation and the notifier. A later finding that carries an action is then approved by `evaluate_canary` on a condition, and a data-quality age, read when the run began. Only the action's targets are re-read live (`_unavailable_targets`, `_not_callable_now`). The autonomy level is no longer part of this: it is read with no wait before the gate and again before each call.
+**What:** A Sentinel run dispatches its findings one after another with one `snapshot` and one `now`, and earlier findings can each wait on triage, an explanation and the notifier. `SentinelEngine._no_longer_due` (`sentinel/engine.py`) therefore reads a finding's condition again from live state right before its action runs, and it knows one rule: `plug_on_while_away` (everyone still away, every person's location known). A finding of any other type is approved on the run's snapshot alone; only its targets are re-read live (`_unavailable_targets`, `_not_callable_now`).
 
-**Why:** Claude adversarial pass on the #789 gate rework, 2026-11-22. Latent: automatic actions are forced off and no rule builds an action. It replaces the entry "Autonomy level is captured before the triage await", whose level half that PR closed.
+**Why:** Claude adversarial pass on the #789 gate rework, 2026-11-22, closed for the plug rule in #789 step 4. Latent for other rules: none builds an action today.
 
-**How to apply:** Dispatch findings that carry actions before the others, or have the rule that builds an action re-check its condition against live state right before `_auto_execute` (the plug rule can re-read presence and the plug). Do this before live execution is offered (#789 step 4).
+**How to apply:** When a second rule gets an action (for example `lock.lock` on an unlocked door while away), add its live check to `_no_longer_due` in the same PR, with a test that the action is not run once the condition no longer holds.
 
 **Effort:** S
-**Priority:** P2
+**Priority:** P3
 **Depends on:** None
 
 ---

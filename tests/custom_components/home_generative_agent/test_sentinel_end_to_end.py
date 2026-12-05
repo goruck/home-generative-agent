@@ -106,7 +106,13 @@ class DummyNotifier:
         self.calls: list[dict[str, object]] = []
 
     async def async_notify(  # type: ignore[no-untyped-def]
-        self, finding, snapshot, explanation, also_line=None, canary_line=None
+        self,
+        finding,
+        snapshot,
+        explanation,
+        also_line=None,
+        canary_line=None,
+        **more: Any,
     ) -> bool | None:
         self.calls.append(
             {
@@ -114,6 +120,7 @@ class DummyNotifier:
                 "snapshot": snapshot,
                 "also_line": also_line,
                 "canary_line": canary_line,
+                **more,
             }
         )
         return None
@@ -146,8 +153,26 @@ class DummyAudit:
                 "action_policy_path": kwargs.get("action_policy_path"),
                 "action_outcome": kwargs.get("action_outcome"),
                 "trigger_source": kwargs.get("trigger_source"),
+                "execution_id": kwargs.get("execution_id"),
+                "explanation": explanation,
             }
         )
+
+    async def async_complete_action_record(
+        self,
+        execution_id: str,
+        explanation: Any,
+        suppression_reason_code: str,
+        **kwargs: Any,
+    ) -> bool:
+        """Finish the record the action wrote, as the real store does."""
+        for call in reversed(self.calls):
+            if call["execution_id"] == execution_id and call["action_outcome"]:
+                call["suppression_reason_code"] = suppression_reason_code
+                call["explanation"] = explanation
+                call.update(kwargs)
+                return True
+        return False
 
 
 @pytest.mark.asyncio

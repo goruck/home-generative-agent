@@ -10,7 +10,12 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
-from homeassistant.const import EVENT_STATE_CHANGED, STATE_HOME, STATE_UNAVAILABLE
+from homeassistant.const import (
+    EVENT_STATE_CHANGED,
+    STATE_HOME,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -134,6 +139,7 @@ from .network_inventory import (
 )
 from .notifier import (
     AlsoPartners,
+    action_line,
     canary_line,
     is_security_copy,
     related_findings_line,
@@ -191,6 +197,7 @@ from .rules.zigbee_permit_join_open import ZigbeePermitJoinOpenRule
 from .rules.zwave_inclusion_active import ZwaveInclusionActiveRule
 from .rules.zwave_insecure_security_class import ZwaveInsecureSecurityClassRule
 from .suppression import (
+    SUPPRESSION_REASON_ACTION_BEFORE_NOTICE,
     SUPPRESSION_REASON_AUTONOMY_PASSIVE,
     SUPPRESSION_REASON_ENTITY_COOLDOWN,
     SUPPRESSION_REASON_NOT_SUPPRESSED,
@@ -1340,6 +1347,115 @@ class SentinelEngine:
         if not canary_would_execute:
             return {}
         return {"canary_line": canary_line(executable_actions(finding), self._hass)}
+
+    def _notice_kwargs(
+        self,
+        finding: AnomalyFinding,
+        *,
+        canary_would_execute: bool | None,
+        action_outcome: dict[str, Any] | None,
+    ) -> dict[str, Any]:
+        """Return the lines saying what Sentinel would have done, or did (#789)."""
+        kwargs: dict[str, Any] = dict(
+            self._canary_kwargs(finding, canary_would_execute=canary_would_execute)
+        )
+        if action_outcome is not None:
+            if (line := action_line(action_outcome, self._hass)) is not None:
+                kwargs["action_line"] = line
+            if action_outcome["status"] == "success":
+                # Every action ran: the push offers no button to run them again.
+                kwargs["acted"] = True
+        return kwargs
+
+    def _no_longer_due(self, finding: AnomalyFinding) -> str | None:
+        """
+        Return why *finding*'s action must not run now, or None (#789).
+
+        The finding was built from the run's snapshot, and triage, an
+        explanation and the notifier of earlier findings may all have run
+        since. The plug rule's condition is read again from live state: with
+        someone home, or someone whose location is not known, no plug is
+        turned off, and the finding goes out as an alert.
+        """
+        if finding.type != PlugOnWhileAwayRule.rule_id:
+            return None
+        people = self._hass.states.async_all("person")
+        zones = zone_states(self._hass.states.async_all("zone"))
+        if not people:
+            return "no person to tell that everyone is away"
+        for person in people:
+            if person.state in (STATE_UNKNOWN, STATE_UNAVAILABLE):
+                return f"the location of {person.entity_id} is not known"
+            if person_at_home(person, zones):
+                return f"{person.entity_id} is home"
+        return None
+
+    async def _run_actions(
+        self, finding: AnomalyFinding, execution_id: str | None, now: datetime
+    ) -> dict[str, Any]:
+        """Run *finding*'s actions if they are still due, and count them."""
+        if (reason := self._no_longer_due(finding)) is not None:
+            LOGGER.info(
+                "Sentinel did not run the action of finding %s: %s.",
+                finding.anomaly_id,
+                reason,
+            )
+            return {
+                "status": "stopped",
+                "actions": [
+                    {
+                        "service": action.service,
+                        "entity_ids": list(action.entity_ids),
+                        "status": "stopped",
+                        "error": f"not called: {reason}",
+                    }
+                    for action in executable_actions(finding)
+                ],
+                "execution_id": execution_id,
+            }
+        outcome = await self._auto_execute(finding, execution_id)
+        if execution_id is not None and outcome_may_have_acted(outcome):
+            self._execution_service.commit_auto_execute(execution_id, now)
+        return outcome
+
+    async def _record_action(  # noqa: PLR0913
+        self,
+        snapshot: FullStateSnapshot,
+        audited: AnomalyFinding | CompoundFinding,
+        exec_result: Any,
+        action_outcome: dict[str, Any] | None,
+        autonomy: int,
+        trigger_source: str,
+        **notification: Any,
+    ) -> bool:
+        """
+        Write the record of an automatic action as soon as it was tried (#789).
+
+        Before the cooldown save, the explanation and the push: a stop, or
+        level 0 set meanwhile, then leaves the record of what was done. True
+        when it was written; the dispatch finishes it once the alert is out.
+        """
+        if (
+            action_outcome is None
+            or exec_result.execution_id is None
+            or action_outcome["status"] in {"stopped", "no_actions"}
+        ):
+            return False
+        await _append_finding_audit(
+            self._audit_store,
+            snapshot,
+            audited,
+            None,
+            SUPPRESSION_REASON_ACTION_BEFORE_NOTICE,
+            data_quality=exec_result.data_quality,
+            action_policy_path=exec_result.action_policy_path,
+            execution_id=exec_result.execution_id,
+            action_outcome=action_outcome,
+            autonomy_level_at_decision=autonomy,
+            trigger_source=trigger_source,
+            **notification,
+        )
+        return True
 
     # ---------------------------------------------------------------------- #
     # Lifecycle
@@ -3073,13 +3189,17 @@ class SentinelEngine:
         # Live auto-execute: call HA services when policy approves and canary is off.
         action_outcome: dict[str, Any] | None = None
         if will_act and not canary_mode:
-            action_outcome = await self._auto_execute(finding, exec_result.execution_id)
-            if exec_result.execution_id is not None and outcome_may_have_acted(
-                action_outcome
-            ):
-                self._execution_service.commit_auto_execute(
-                    exec_result.execution_id, now
-                )
+            action_outcome = await self._run_actions(
+                finding, exec_result.execution_id, now
+            )
+        recorded = await self._record_action(
+            snapshot,
+            finding,
+            exec_result,
+            action_outcome,
+            effective_autonomy,
+            trigger_source,
+        )
 
         # Always register the finding for cooldown tracking, regardless of policy.
         # The stamps it replaces are kept, to undo it if level 0 is set before
@@ -3111,8 +3231,18 @@ class SentinelEngine:
             finding,
             snapshot,
             explanation,
-            **self._canary_kwargs(finding, canary_would_execute=canary_would_execute),
+            **self._notice_kwargs(
+                finding,
+                canary_would_execute=canary_would_execute,
+                action_outcome=action_outcome,
+            ),
         )
+        if recorded and await self._audit_store.async_complete_action_record(
+            exec_result.execution_id or "",
+            explanation,
+            _delivered_reason(reason, sent=sent),
+        ):
+            return True
         await _append_finding_audit(
             self._audit_store,
             snapshot,
@@ -3244,13 +3374,19 @@ class SentinelEngine:
             exec_result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
             and not canary_mode
         ):
-            action_outcome = await self._auto_execute(best, exec_result.execution_id)
-            if exec_result.execution_id is not None and outcome_may_have_acted(
-                action_outcome
-            ):
-                self._execution_service.commit_auto_execute(
-                    exec_result.execution_id, now
-                )
+            action_outcome = await self._run_actions(
+                best, exec_result.execution_id, now
+            )
+        recorded = await self._record_action(
+            snapshot,
+            compound,
+            exec_result,
+            action_outcome,
+            effective_autonomy,
+            trigger_source,
+            shown_anomaly_id=best.anomaly_id,
+            constituent_reasons=reasons,
+        )
 
         register_prompt(self._suppression.state, best, now)
         await self._suppression.async_save()
@@ -3354,7 +3490,11 @@ class SentinelEngine:
             snapshot,
             explanation,
             also_line=also_line,
-            **self._canary_kwargs(best, canary_would_execute=canary_would_execute),
+            **self._notice_kwargs(
+                best,
+                canary_would_execute=canary_would_execute,
+                action_outcome=action_outcome,
+            ),
         )
         # A push the notifier dropped as a repeat named nothing, so its named
         # partners stay due.
@@ -3368,6 +3508,13 @@ class SentinelEngine:
                 ):
                     register_prompt(self._suppression.state, constituent, now)
             await self._suppression.async_save()
+        if recorded and await self._audit_store.async_complete_action_record(
+            exec_result.execution_id or "",
+            explanation,
+            _delivered_reason(SUPPRESSION_REASON_NOT_SUPPRESSED, sent=sent),
+            named_anomaly_ids=[constituent.anomaly_id for constituent in named],
+        ):
+            return True
         await _append_finding_audit(
             self._audit_store,
             snapshot,
