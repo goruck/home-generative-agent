@@ -49,6 +49,15 @@ _WORK = (52.5, 4.0)
 _NEAR = (52.01, 4.0)
 
 
+def _place(at: tuple[float, float], radius: float, name: str) -> dict[str, Any]:
+    return {
+        "latitude": at[0],
+        "longitude": at[1],
+        "radius": radius,
+        "friendly_name": name,
+    }
+
+
 def _zone(slug: str, at: tuple[float, float], radius: float) -> State:
     return State(
         f"zone.{slug}",
@@ -68,6 +77,13 @@ _ZONES = [
     _zone("work", _WORK, 200),
     # Centred on the house and far larger than the home zone.
     _zone("near_home", _HOME, 2000),
+    # A place the user named "Home", shown as the state "Home", and a second
+    # "Garage" far from the one at the house.
+    State("zone.parents", "0", _place(_WORK, 100, "Home")),
+    State("zone.garage", "0", _place(_GARDEN, 10, "Garage")),
+    State("zone.work_garage", "0", _place(_WORK, 10, "Garage")),
+    # Reaches into the home zone, centred outside it.
+    State("zone.street", "0", _place((52.0015, 4.0), 120, "Street")),
 ]
 
 
@@ -103,6 +119,10 @@ _IN_THE_GARDEN = [
     _person("Garden"),
     # A location name that is no zone: the fix itself, inside the home zone.
     _person("Driveway", **_fix(_GARDEN, in_zones=[])),
+    # Two zones share the name: the fix says it is the one at the house.
+    _person("Garage", **_fix(_GARDEN, in_zones=[])),
+    # A legacy tracker names a zone centred outside home; the fix is inside.
+    _person("Street", **_fix((52.0007, 4.0), in_zones=[])),
 ]
 _AWAY = [
     _person("not_home"),
@@ -114,6 +134,12 @@ _AWAY = [
     # A location name that is no zone, and a coarse fix that only overlaps.
     _person("Driveway", **_fix(_NEAR, gps_accuracy=1500, in_zones=[])),
     _person("Driveway", in_zones=[]),
+    # A zone named "Home" elsewhere is not Home Assistant's `home`.
+    _person("Home", **_fix(_WORK, in_zones=["zone.parents"])),
+    _person("Home", in_zones=[]),
+    # Two zones share the name: the one at work, or nothing to tell them apart.
+    _person("Garage", **_fix(_WORK, in_zones=[])),
+    _person("Garage", in_zones=[]),
     # not_home is away even when the fix is inside the home zone.
     _person("not_home", **_fix(_GARDEN, in_zones=[])),
     # A coarse fix that overlaps the home zone, which Home Assistant placed
@@ -330,3 +356,18 @@ def test_an_approved_home_rule_counts_a_person_in_the_garden() -> None:
     assert len(evaluate_dynamic_rules(in_garden, [_MOTION_RULE])) == 1
     at_work = _motion_rule_snapshot("Work", [])
     assert evaluate_dynamic_rules(at_work, [_MOTION_RULE]) == []
+
+
+def test_someone_already_away_changing_zone_does_not_date_the_trip() -> None:
+    """Ann leaves with no change of state after Bob, long gone, moved zones."""
+    rule = _rule(delay_min=10)
+    both = {"person.ann": "Garden", "person.bob": "Work"}
+    home = _snapshot(0, people=both, left=-60)
+    home["derived"]["people_home"] = ["person.ann"]
+    assert rule.evaluate(home) == []
+
+    # Bob changed zones at minute 1; Ann is still "Garden", no longer home.
+    away = _snapshot(15, people=both, left=-60)
+    away["entities"][1]["last_changed"] = (_START + timedelta(minutes=1)).isoformat()
+    assert rule.evaluate(away) == []
+    assert rule.due_at() == _START + timedelta(minutes=25)

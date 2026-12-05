@@ -1581,7 +1581,7 @@ class SentinelEngine:
             # and leaves again between two runs still ends the trip (#789).
             # When this was reported, not when the state last changed: a
             # person can come home with no change of state (#1140).
-            self._plug_rule.note_home(new_state.last_updated)
+            self._plug_rule.note_home(new_state.last_updated, entity_id)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id

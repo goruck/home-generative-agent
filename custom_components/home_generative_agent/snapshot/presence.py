@@ -187,16 +187,17 @@ def person_at_home(state: State, zones: Mapping[str, State]) -> bool:
     - A person lists every zone Home Assistant placed them in (``in_zones``):
       home when that names the home zone or a zone inside it, away otherwise.
     - With no zones listed (a legacy tracker, a tracker that reports only a
-      location name, an older Home Assistant), a state that names a zone is
-      judged by that zone; any other state by the fix itself, its accuracy
-      not counted, against the home zone.
+      location name, an older Home Assistant): home when the fix itself, its
+      accuracy not counted, is inside the home zone, or when the zone the
+      state names is inside it. Zones that share that name must all be, unless
+      the fix says which one it is.
     """
     reading = state.state.strip()
     if reading in _NO_READING:
         return False
-    folded = reading.casefold()
-    if folded in (STATE_HOME, STATE_NOT_HOME):
-        return folded == STATE_HOME
+    # Exactly: a zone the user named "Home" is another place, shown as "Home".
+    if reading in (STATE_HOME, STATE_NOT_HOME):
+        return reading == STATE_HOME
     home_zone = zones.get(_HOME_ZONE)
     in_zones = state.attributes.get(_ATTR_IN_ZONES)
     if isinstance(in_zones, list) and in_zones:
@@ -205,12 +206,15 @@ def person_at_home(state: State, zones: Mapping[str, State]) -> bool:
             for zone_id in in_zones
             if isinstance(zone_id, str)
         )
+    point = _point(state.attributes)
+    if point is not None and _inside(point, home_zone) is True:
+        return True
     named = [
         zone
         for zone in zones.values()
-        if str(zone.attributes.get(_ATTR_FRIENDLY_NAME, "")).casefold() == folded
+        if zone.attributes.get(_ATTR_FRIENDLY_NAME) == reading
     ]
-    if named:
-        return any(_zone_inside_home(zone, home_zone) for zone in named)
-    point = _point(state.attributes)
-    return point is not None and _inside(point, home_zone) is True
+    if point is not None:
+        # Two zones may share a name: the fix says which one this is.
+        named = [zone for zone in named if _inside(point, zone) is True] or named
+    return bool(named) and all(_zone_inside_home(zone, home_zone) for zone in named)

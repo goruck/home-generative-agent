@@ -91,12 +91,15 @@ class PlugOnWhileAwayRule:
         # The latest time someone was seen home, from the engine's state
         # events: a return between two snapshots still ends the trip.
         self._home_seen_at: datetime | None = None
+        # Who was seen home since the last trip started: the people whose
+        # leaving starts the next one.
+        self._seen_home: set[str] = set()
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
         self._warned_untracked: set[str] = set()
 
-    def note_home(self, at: datetime) -> None:
+    def note_home(self, at: datetime, entity_id: str | None = None) -> None:
         """
         Record that someone was home at *at*, ending a trip that began before.
 
@@ -107,6 +110,8 @@ class PlugOnWhileAwayRule:
         # Never ahead of the clock: a time in the future would hold off every
         # snapshot until the clock caught up, with nothing said.
         at = min(dt_util.as_utc(at), dt_util.utcnow())
+        if entity_id is not None:
+            self._seen_home.add(entity_id)
         if self._home_seen_at is None or at > self._home_seen_at:
             self._home_seen_at = at
         if self._away_since is not None and self._away_since <= at:
@@ -171,6 +176,11 @@ class PlugOnWhileAwayRule:
             or any(person["entity_id"] in home for person in people)
         ):
             self._away_since = None
+            self._seen_home.update(
+                person["entity_id"]
+                for person in people
+                if person["state"] == _HOME or person["entity_id"] in home
+            )
             if people and (self._home_seen_at is None or now > self._home_seen_at):
                 # Someone can stop being home with no change of state (a
                 # zone that reaches past the home zone), so the trip is
@@ -184,13 +194,20 @@ class PlugOnWhileAwayRule:
             # Taken before someone was seen home: it shows a trip that ended.
             return False
         if self._away_since is None:
-            start = min(now, _last_departure(people) or now)
-            if home_seen is not None and start <= home_seen:
-                # Nobody's state changed since someone was last seen home, so
-                # they left with no change of state, some time before now:
-                # counted from now, the time away stays a lower bound.
+            # The last to leave is among those seen home, when that is known:
+            # someone already away who moves between zones dates nothing.
+            leavers = [p for p in people if p["entity_id"] in self._seen_home]
+            changed = _changes(leavers or people)
+            start = min(now, max(changed, default=now))
+            if home_seen is not None and (
+                len(changed) < len(leavers or people) or min(changed) <= home_seen
+            ):
+                # Someone's state has not changed since they were last seen
+                # home, so they left with no change of state, some time before
+                # now: counted from now, the time away stays a lower bound.
                 start = now
             self._away_since = start
+            self._seen_home.clear()
         return True
 
     def _warn_untracked(self, people: list[SnapshotEntity]) -> None:
@@ -256,11 +273,10 @@ class PlugOnWhileAwayRule:
         )
 
 
-def _last_departure(people: list[SnapshotEntity]) -> datetime | None:
-    """Return the latest change among the person entities, if any parses."""
-    changed = [
+def _changes(people: list[SnapshotEntity]) -> list[datetime]:
+    """Return when each of these person entities last changed, where it parses."""
+    return [
         dt_util.as_utc(parsed)
         for person in people
         if (parsed := dt_util.parse_datetime(person["last_changed"] or "")) is not None
     ]
-    return max(changed) if changed else None
