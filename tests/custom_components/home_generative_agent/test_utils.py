@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 from typing import TYPE_CHECKING, Any
@@ -1069,6 +1070,40 @@ async def test_load_ollama_thinking_asks_show_when_tags_lists_no_capabilities(
     # /api/tags already said for listed:latest; only the others were asked.
     assert (a, "listed:latest") not in client.shown
     assert (a, "qwen4:latest") in client.shown
+
+
+@pytest.mark.asyncio
+async def test_load_ollama_thinking_asks_show_a_few_at_a_time(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server listing many models without capabilities is not asked all at once."""
+    a = "http://a:11434"
+    names = [f"m{i}:latest" for i in range(12)]
+    in_flight = 0
+    peak = 0
+
+    class _Client:
+        async def get(self, _url: str, **_: Any) -> _TagsResp:
+            return _TagsResp({"models": [{"name": name} for name in names]})
+
+        async def post(self, _url: str, **_: Any) -> _TagsResp:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            in_flight -= 1
+            return _TagsResp({"capabilities": ["completion", "thinking"]})
+
+    monkeypatch.setattr(utils_mod, "get_async_client", lambda _hass: _Client())
+
+    await utils_mod.async_load_ollama_thinking(hass, [a])
+
+    assert peak == utils_mod._OLLAMA_SHOW_CONCURRENCY
+    assert all(
+        reasoning_field(model=name, enabled=False, base_url=a) == {"reasoning": False}
+        for name in names
+    )
 
 
 @pytest.mark.asyncio

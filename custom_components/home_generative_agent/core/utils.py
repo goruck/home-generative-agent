@@ -1978,6 +1978,7 @@ def _guess_ollama_reasoning(model: str) -> tuple[bool, ReasoningValue]:
 # its server did not report capabilities (unreachable at setup, or an older
 # Ollama build that lists none); the name heuristic then decides.
 _OLLAMA_THINKING: dict[tuple[str, str], bool] = {}
+_OLLAMA_SHOW_CONCURRENCY = 4
 
 
 def _ollama_server_key(url: str) -> str:
@@ -2059,9 +2060,14 @@ async def async_load_ollama_thinking(
         for url, (_, unknown) in zip(urls, listed, strict=True)
         for name in unknown
     ]
-    shown = await asyncio.gather(
-        *(_ask(url, "api/show", {"model": name}) for url, name in to_show)
-    )
+    # A few at a time: a server may hold dozens of models.
+    limit = asyncio.Semaphore(_OLLAMA_SHOW_CONCURRENCY)
+
+    async def _show(url: str, name: str) -> Any:
+        async with limit:
+            return await _ask(url, "api/show", {"model": name})
+
+    shown = await asyncio.gather(*(_show(url, name) for url, name in to_show))
     _OLLAMA_THINKING.clear()
     for url, (found, _) in zip(urls, listed, strict=True):
         server = _ollama_server_key(url)
