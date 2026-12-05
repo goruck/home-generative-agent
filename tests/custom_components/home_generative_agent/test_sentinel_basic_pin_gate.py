@@ -11,6 +11,7 @@ The Basic form hashed and stored the PIN but left
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import patch
 
@@ -63,6 +64,9 @@ _BASIC_INPUT: dict[str, Any] = {
     CONF_SENTINEL_DAILY_DIGEST_TIME: "08:00:00",
 }
 
+# Saves nothing: a stop of automatic actions is saved through a task (#789).
+_HASS = SimpleNamespace(async_create_task=lambda coro: coro.close())
+
 
 @pytest.fixture(autouse=True)
 def _clear_overrides() -> Generator[None]:
@@ -79,7 +83,7 @@ def _engine_for(data: dict[str, Any]) -> SentinelEngine:
     sentinel = DummySubentry("sentinel1", SUBENTRY_TYPE_SENTINEL, "Sentinel", data)
     entry.subentries[sentinel.subentry_id] = sentinel
     return SentinelEngine(
-        hass=cast("HomeAssistant", object()),
+        hass=cast("HomeAssistant", _HASS),
         options=resolve_runtime_options(entry),  # type: ignore[arg-type]
         suppression=DummySuppression(),
         notifier=cast("SentinelNotifier", DummyNotifier()),

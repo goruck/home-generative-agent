@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock, patch
 
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
     from custom_components.home_generative_agent.sentinel.notifier import (
         SentinelNotifier,
     )
+
+# Saves nothing: a stop of automatic actions is saved through a task (#789).
+_HASS = SimpleNamespace(async_create_task=lambda coro: coro.close())
 
 
 # ---------------------------------------------------------------------------
@@ -91,7 +95,7 @@ class DummyAudit:
 def _make_engine(options: dict[str, object] | None = None) -> SentinelEngine:
     """Construct a SentinelEngine with optional options and stub dependencies."""
     return SentinelEngine(
-        hass=cast("HomeAssistant", object()),
+        hass=cast("HomeAssistant", _HASS),
         options=options or {},
         suppression=DummySuppression(),
         notifier=cast("SentinelNotifier", DummyNotifier()),
@@ -322,12 +326,13 @@ def test_the_status_shows_an_override_and_when_it_ends() -> None:
     assert engine.autonomy_status() == {
         "autonomy_level": 0,
         "autonomy_override_expires": expires.isoformat(),
+        "automatic_actions_stopped": False,
     }
 
 
 def test_an_engine_without_an_entry_has_no_status() -> None:
     engine = SentinelEngine(
-        hass=cast("HomeAssistant", object()),
+        hass=cast("HomeAssistant", _HASS),
         options={},
         suppression=DummySuppression(),
         notifier=cast("SentinelNotifier", DummyNotifier()),
@@ -337,6 +342,7 @@ def test_an_engine_without_an_entry_has_no_status() -> None:
     assert engine.autonomy_status() == {
         "autonomy_level": None,
         "autonomy_override_expires": None,
+        "automatic_actions_stopped": False,
     }
 
 
@@ -427,6 +433,7 @@ def test_the_status_shows_no_expiry_for_an_override_that_no_longer_applies() -> 
     assert old.autonomy_status() == {
         "autonomy_level": 1,
         "autonomy_override_expires": None,
+        "automatic_actions_stopped": False,
     }
 
 
@@ -443,7 +450,7 @@ def test_the_real_notifier_is_told_when_sentinel_is_silent() -> None:
         action_handler=cast("Any", MagicMock()),
     )
     SentinelEngine(
-        hass=cast("HomeAssistant", object()),
+        hass=cast("HomeAssistant", _HASS),
         options={CONF_SENTINEL_AUTONOMY_LEVEL: 0},
         suppression=DummySuppression(),
         notifier=notifier,
@@ -470,3 +477,102 @@ async def test_state_that_cannot_be_saved_stops_the_actions_still_to_run() -> No
     engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
     cast("Any", engine)._suppression._read_only = True
     assert cast("Any", engine)._action_refused("auto-execute action") is True
+
+
+# ---------------------------------------------------------------------------
+# The stop of automatic actions outlives the lowered level (#789)
+# ---------------------------------------------------------------------------
+
+
+def _stopped(engine: SentinelEngine) -> bool:
+    return engine.autonomy_status()["automatic_actions_stopped"]
+
+
+def test_lowering_the_level_stops_actions_past_the_overrides_duration() -> None:
+    """Alerts come back when the lowered level ends; actions do not."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 0)
+    assert _stopped(engine)
+
+    future = dt_util.utcnow() + timedelta(days=2)
+    with patch.object(engine_module.dt_util, "utcnow", return_value=future):
+        assert engine.get_autonomy_level("test-entry-1") == 3
+        assert _stopped(engine)
+        assert cast("Any", engine)._execution_service.is_stopped()
+
+
+def test_the_stop_is_saved_and_holds_for_the_next_engine() -> None:
+    """A restart builds a new engine on the saved state."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    engine.set_autonomy_level("test-entry-1", 1)
+    saved = cast("Any", engine)._suppression.state.as_dict()
+    _AUTONOMY_OVERRIDES.clear()
+    engine_module._OVERRIDE_BASES.clear()
+
+    restarted = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    cast("Any", restarted)._suppression._state = SuppressionState.from_dict(saved)
+
+    assert restarted.get_autonomy_level("test-entry-1") == 2
+    assert _stopped(restarted)
+
+
+def test_setting_a_level_that_acts_resumes_actions() -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 0)
+    engine.set_autonomy_level("test-entry-1", 1)
+    assert _stopped(engine)
+
+    engine.set_autonomy_level("test-entry-1", 2)
+
+    assert not _stopped(engine)
+    assert cast("Any", engine)._suppression.state.actions_stopped == {}
+
+
+def test_a_lowered_level_under_a_setting_that_never_acts_stops_nothing() -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 1})
+    engine.set_autonomy_level("test-entry-1", 0)
+    assert not _stopped(engine)
+
+
+def test_the_stop_ends_when_the_configured_level_changes() -> None:
+    """Setting the level in the options says what Sentinel may do."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 0)
+    saved = cast("Any", engine)._suppression.state
+
+    reloaded = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    cast("Any", reloaded)._suppression._state = saved
+    assert not _stopped(reloaded)
+
+    same = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    cast("Any", same)._suppression._state = saved
+    assert _stopped(same)
+
+
+def test_resuming_actions_needs_the_pin_when_increases_do() -> None:
+    """The level in force is the configured one by then; the stop still holds."""
+    pin_hash, pin_salt = hash_pin("1234")
+    engine = _make_engine(
+        {
+            CONF_SENTINEL_REQUIRE_PIN_FOR_LEVEL_INCREASE: True,
+            CONF_SENTINEL_AUTONOMY_LEVEL: 3,
+            CONF_SENTINEL_LEVEL_INCREASE_PIN_HASH: pin_hash,
+            CONF_SENTINEL_LEVEL_INCREASE_PIN_SALT: pin_salt,
+        }
+    )
+    engine.set_autonomy_level("test-entry-1", 0)
+
+    with pytest.raises(HomeAssistantError, match="PIN is required"):
+        engine.set_autonomy_level("test-entry-1", 3)
+    assert _stopped(engine)
+
+    engine.set_autonomy_level("test-entry-1", 3, pin="1234")
+    assert not _stopped(engine)
+
+
+def test_stopping_actions_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    engine.set_autonomy_level("test-entry-1", 1)
+    assert "automatic actions stopped" in caplog.text

@@ -33,6 +33,21 @@ def _no_chat_grace_between_tests() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_action_counts_between_tests() -> None:
+    """
+    Forget what Sentinel's hourly action limit counted before every test.
+
+    The counts are a module global keyed by entry id, so that an options
+    save keeps them (#789); tests reuse entry ids.
+    """
+    from custom_components.home_generative_agent.sentinel import (  # noqa: PLC0415
+        engine,
+    )
+
+    engine._EXECUTION_STATES.clear()
+
+
+@pytest.fixture(autouse=True)
 def default_database_reachable(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """
     Skip the network half of every database test the flows run (#765).

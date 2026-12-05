@@ -402,7 +402,10 @@ async def test_sentinel_canary_mode_does_not_consume_live_auto_execute(
 ) -> None:
     """A canary-only pass must not burn the later live auto-execute slot."""
     engine, hass = _make_ae_engine(monkeypatch)
+    # The gate holds its own copy of the options, and counts each mode apart.
+    gate_options = cast("Any", engine)._execution_service._options
     engine._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
+    gate_options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
 
     await engine._run_once()
 
@@ -418,6 +421,7 @@ async def test_sentinel_canary_mode_does_not_consume_live_auto_execute(
     )
 
     engine._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = False
+    gate_options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = False
     await engine._run_once()
 
     hass.services.async_call.assert_called_once_with(
@@ -694,6 +698,26 @@ async def test_live_auto_execute_rate_limit_blocks(
     paths = [c["action_policy_path"] for c in audit.calls]
     assert "auto_execute" in paths
     assert "prompt_user" in paths
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_meets_the_hourly_limit_as_live_execution_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uncounted, every dry-run alert said "would have run" (#789)."""
+    engine, hass = _make_ae_engine(monkeypatch, max_actions_per_hour=1)
+    engine._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
+    cast("Any", engine)._execution_service._options[
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE
+    ] = True
+
+    await engine._run_once()
+    await engine._run_once()
+
+    hass.services.async_call.assert_not_called()
+    audit = cast("DummyAudit", cast("Any", engine)._audit_store)
+    assert [c["canary_would_execute"] for c in audit.calls] == [True, False]
+    assert audit.calls[1]["action_block_reason"] == "rate_limit_exceeded"
 
 
 @pytest.mark.asyncio

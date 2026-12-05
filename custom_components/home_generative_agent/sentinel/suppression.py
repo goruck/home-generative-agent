@@ -145,6 +145,12 @@ class SuppressionState:
     # time: a new push, an answer or expiry replaces or removes it. Optional
     # and additive, like the above.
     dismissed_prompts: dict[str, str] = field(default_factory=dict)
+    # Automatic actions stopped by lowering the autonomy level under 2 while
+    # the configured level allows them (#789): {"at": ISO time, "base": the
+    # configured level then}. Empty when not stopped. Kept here so the stop
+    # outlives the override's duration and a restart. Optional and additive,
+    # like the above.
+    actions_stopped: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SuppressionState:
@@ -179,6 +185,7 @@ class SuppressionState:
                 str(anomaly_id): str(at)
                 for anomaly_id, at in _mapping(data.get("dismissed_prompts")).items()
             },
+            actions_stopped=dict(_mapping(data.get("actions_stopped"))),
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -201,6 +208,7 @@ class SuppressionState:
                 kind: dict(idle) for kind, idle in self.owed_rule_idle.items()
             },
             "dismissed_prompts": dict(self.dismissed_prompts),
+            "actions_stopped": dict(self.actions_stopped),
         }
 
 

@@ -122,6 +122,7 @@ from .correlator import SentinelCorrelator
 from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
 from .execution import (
     MIN_AUTO_EXECUTE_LEVEL,
+    ExecutionState,
     SentinelExecutionService,
     executable_actions,
     is_callable_action,
@@ -342,6 +343,10 @@ _AUTONOMY_OVERRIDES: dict[str, tuple[int, datetime]] = {}
 # applies, so a level-3 override cannot outlive a lowered configuration and a
 # muted one cannot outlive a raised one.
 _OVERRIDE_BASES: dict[str, int] = {}
+# entry_id -> what the hourly action limit and the idempotency window count.
+# Here, like the overrides, so an options save (a reload) does not start the
+# hour again (#789). In memory only: a restart does.
+_EXECUTION_STATES: dict[str, ExecutionState] = {}
 
 # ---------------------------------------------------------------------------
 # Entity → anomaly-type mapping for event-driven triggering
@@ -509,7 +514,16 @@ class SentinelEngine:
         self._stop_event = asyncio.Event()
         self._correlator = SentinelCorrelator()
         self._trigger_scheduler = SentinelTriggerScheduler()
-        self._execution_service = SentinelExecutionService(dict(options), hass=hass)
+        self._execution_service = SentinelExecutionService(
+            dict(options),
+            hass=hass,
+            state=(
+                _EXECUTION_STATES.setdefault(entry_id, ExecutionState())
+                if entry_id
+                else None
+            ),
+        )
+        self._execution_service.is_stopped = self.actions_stopped
         self._log_limiter = RepeatingLogLimiter(LOGGER)
         self._rule_entity_exclusions = _parse_rule_entity_exclusions(
             options.get(CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS)
@@ -725,8 +739,11 @@ class SentinelEngine:
         current_level = self.get_autonomy_level(entry_id)
         base_level = self._base_autonomy_level()
         pin_verified = False
+        # Ending a stop of automatic actions is an increase, whatever the
+        # level in force says: the stop outlives the lowered level (#789).
+        resuming = level >= MIN_AUTO_EXECUTE_LEVEL and self.actions_stopped()
         # Returning to the configured level after lowering it is not an increase.
-        if require_pin and level > max(current_level, base_level):
+        if require_pin and (level > max(current_level, base_level) or resuming):
             self._require_stored_pin()
             if not pin:
                 msg = (
@@ -752,6 +769,7 @@ class SentinelEngine:
             expires_at = min(expires_at, existing[1])
         _AUTONOMY_OVERRIDES[entry_id] = (level, expires_at)
         _OVERRIDE_BASES[entry_id] = base_level
+        self._set_actions_stopped(level, base_level)
         # Level 0 silences every finding alert until it ends: say so louder.
         LOGGER.log(
             logging.WARNING if level == 0 else logging.INFO,
@@ -760,6 +778,46 @@ class SentinelEngine:
             entry_id,
             expires_at.isoformat(),
         )
+
+    def _set_actions_stopped(self, level: int, base_level: int) -> None:
+        """
+        Stop automatic actions on a level under 2, resume them on 2 or 3.
+
+        Lowering the level is the emergency stop. The lowered level ends
+        after its duration, or with a restart, and the configured level 2 or
+        3 would then act again with nobody having said so. So the stop is
+        kept apart from the level and saved: alerts come back when the
+        lowered level ends, actions only when a level of 2 or 3 is set by
+        this service again, or the configured level is changed.
+        """
+        state = self._suppression.state
+        if level < MIN_AUTO_EXECUTE_LEVEL <= base_level:
+            stopped = {"at": dt_util.utcnow().isoformat(), "base": base_level}
+        elif level >= MIN_AUTO_EXECUTE_LEVEL:
+            stopped = {}
+        else:
+            return
+        if bool(stopped) == bool(state.actions_stopped):
+            # Stopped again while stopped: the first time is kept.
+            return
+        state.actions_stopped = stopped
+        LOGGER.warning(
+            "Sentinel automatic actions %s for entry %s.",
+            "stopped until a level of 2 or 3 is set again" if stopped else "resumed",
+            self._entry_id,
+        )
+        self._hass.async_create_task(self._suppression.async_save())
+
+    def actions_stopped(self) -> bool:
+        """
+        Return True while a stop of automatic actions is in force.
+
+        A stop set over a configured level that has since changed no longer
+        applies, like an override (#783): setting the level in the options
+        is saying what Sentinel may do.
+        """
+        stopped = self._suppression.state.actions_stopped
+        return bool(stopped) and stopped.get("base") == self._base_autonomy_level()
 
     def _require_stored_pin(self) -> tuple[str, str]:
         """
@@ -826,7 +884,11 @@ class SentinelEngine:
         Sentinel is visible rather than only logged (#783).
         """
         if not self._entry_id:
-            return {"autonomy_level": None, "autonomy_override_expires": None}
+            return {
+                "autonomy_level": None,
+                "autonomy_override_expires": None,
+                "automatic_actions_stopped": False,
+            }
         level = self.get_autonomy_level(self._entry_id)
         override = _AUTONOMY_OVERRIDES.get(self._entry_id)
         # Only an override in force: a stopped engine keeps a stale one it
@@ -842,6 +904,7 @@ class SentinelEngine:
             "autonomy_override_expires": (
                 override[1].isoformat() if override and applies else None
             ),
+            "automatic_actions_stopped": self.actions_stopped(),
         }
 
     def owed_status(self) -> dict[str, Any]:
@@ -1629,6 +1692,15 @@ class SentinelEngine:
                 "are recorded but no alerts or daily digest are sent.",
                 self._entry_id,
                 f" until {override[1].isoformat()}" if override else "",
+            )
+
+        if self.actions_stopped():
+            LOGGER.warning(
+                "Sentinel automatic actions are stopped for entry %s (since %s): "
+                "set autonomy level 2 or 3 with sentinel_set_autonomy_level to "
+                "resume them.",
+                self._entry_id,
+                self._suppression.state.actions_stopped.get("at"),
             )
 
         # Subscribe to state-change events for relevant entity domains.
@@ -3363,6 +3435,10 @@ class SentinelEngine:
 
         # Canary: record would_auto_execute without acting.
         canary_would_execute: bool | None = will_act if canary_mode else None
+        if canary_would_execute and exec_result.execution_id is not None:
+            # Counted where the action would have run, so the dry run meets
+            # the hourly limit and the repeat window as live execution would.
+            self._execution_service.commit_auto_execute(exec_result.execution_id, now)
 
         # Live auto-execute: call HA services when policy approves and canary is off.
         action_outcome: dict[str, Any] | None = None
