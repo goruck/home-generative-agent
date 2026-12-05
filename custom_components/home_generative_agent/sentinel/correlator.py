@@ -19,7 +19,9 @@ when **at least one** of the following holds:
    combinations that frequently indicate the same underlying incident (e.g.
    an open door while away *and* a camera detecting an unknown person).
 
-Findings that cannot be correlated with any other finding in the same call
+Network posture findings, and findings that carry an action or whose type is
+in ``_KEPT_APART_TYPES``, are never grouped (see ``correlate``).  They and
+findings that cannot be correlated with any other finding in the same call
 are returned unchanged as individual :class:`~sentinel.models.AnomalyFinding`
 objects.  Emitted :class:`~sentinel.models.CompoundFinding` objects are
 frozen dataclasses and therefore immutable after creation.
@@ -50,8 +52,8 @@ def _kept_apart(finding: AnomalyFinding) -> bool:
     Any finding that carries an action, whatever its type: a compound push
     shows one constituent and acts on that one alone, so a grouped partner
     with an action would use up its cooldown with its action neither run
-    nor said (#789). The plug rule's type stays listed for its alert, which
-    has no action when its plugs are not callable.
+    nor said (#789). The plug rule's finding always carries one; its type
+    stays listed so that it is kept apart even if that ever changes.
     """
     return finding.type in _KEPT_APART_TYPES or bool(finding.actions)
 
@@ -255,11 +257,13 @@ class SentinelCorrelator:
         # acts on it alone, so grouped with an open door in the same room the
         # plug alert went unseen while its cooldown ran, and its turn-off
         # would never run (#789).
+        # A posture finding stays one even if it carried an action: it is
+        # never grouped anyway.
         posture = [f for f in findings if f.type in NETWORK_RULE_TYPES]
-        # Last, after the event groups: a run's triage and explanation budget
-        # goes to a door or a stranger before a plug.
-        # Posture first: a network finding that carried an action would stay
-        # where it is in the output.
+        # Last, after the event groups, whatever their severity: a run's
+        # triage and explanation budget goes to a door or a stranger before
+        # a plug. A choice made for the plug rule, the one rule with an
+        # action; see TODOS.md before a second rule gets one.
         apart = [
             f for f in findings if f.type not in NETWORK_RULE_TYPES and _kept_apart(f)
         ]

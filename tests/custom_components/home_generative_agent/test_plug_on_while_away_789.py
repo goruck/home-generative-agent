@@ -1207,6 +1207,18 @@ def test_any_finding_with_an_action_is_never_grouped() -> None:
     assert output == [door, acting]
 
 
+def test_a_network_finding_with_an_action_stays_a_posture_finding() -> None:
+    """Once in the output, first, and not moved behind the event findings."""
+    door = _in_utility("door-1", "open_entry_while_away", "binary_sensor.door")
+    network = _in_utility(
+        "net-1",
+        "network_unknown_device_joined",
+        "switch.router",
+        actions=(FindingAction("switch.turn_off", ("switch.router",)),),
+    )
+    assert SentinelCorrelator().correlate([door, network]) == [network, door]
+
+
 def _away_lines(delay: int, minutes: int) -> list[str]:
     rule = _rule(delay_min=delay)
     rule.evaluate(_snapshot(0))
