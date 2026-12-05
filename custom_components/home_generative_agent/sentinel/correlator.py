@@ -39,8 +39,22 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 # Finding types that always get their own push (see correlate()), besides
-# the network posture types.
+# the network posture types and any finding that carries an action.
 _KEPT_APART_TYPES: frozenset[str] = frozenset({"plug_on_while_away"})
+
+
+def _kept_apart(finding: AnomalyFinding) -> bool:
+    """
+    Return True for a finding that is never grouped with others.
+
+    Any finding that carries an action, whatever its type: a compound push
+    shows one constituent and acts on that one alone, so a grouped partner
+    with an action would use up its cooldown with its action neither run
+    nor said (#789). The plug rule's type stays listed for its alert, which
+    has no action when its plugs are not callable.
+    """
+    return finding.type in _KEPT_APART_TYPES or bool(finding.actions)
+
 
 # Rule-type pairs that are considered complementary and should be correlated
 # even when they share no area or entity overlap.  Each entry is a frozenset
@@ -236,18 +250,23 @@ class SentinelCorrelator:
         # are often high severity with high confidence; grouped with a live
         # finding on the same lock they would win the "best constituent" pick
         # and swallow the event.
-        # A plug left on while away is kept apart too: a compound push shows
-        # one constituent and acts on it alone, so grouped with an open door
-        # in the same room the plug alert went unseen while its cooldown ran,
-        # and its turn-off would never run (#789).
+        # A plug left on while away is kept apart too, and so is any finding
+        # that carries an action: a compound push shows one constituent and
+        # acts on it alone, so grouped with an open door in the same room the
+        # plug alert went unseen while its cooldown ran, and its turn-off
+        # would never run (#789).
         posture = [f for f in findings if f.type in NETWORK_RULE_TYPES]
         # Last, after the event groups: a run's triage and explanation budget
         # goes to a door or a stranger before a plug.
-        apart = [f for f in findings if f.type in _KEPT_APART_TYPES]
+        # Posture first: a network finding that carried an action would stay
+        # where it is in the output.
+        apart = [
+            f for f in findings if f.type not in NETWORK_RULE_TYPES and _kept_apart(f)
+        ]
         findings = [
             f
             for f in findings
-            if f.type not in NETWORK_RULE_TYPES and f.type not in _KEPT_APART_TYPES
+            if f.type not in NETWORK_RULE_TYPES and not _kept_apart(f)
         ]
 
         groups = _build_groups(findings)

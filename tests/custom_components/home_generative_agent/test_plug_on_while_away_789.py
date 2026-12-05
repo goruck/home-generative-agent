@@ -1167,6 +1167,46 @@ def test_a_plug_alert_is_never_grouped_with_a_door_in_the_same_room() -> None:
     assert door in output
 
 
+def _in_utility(
+    anomaly_id: str, kind: str, entity_id: str, **more: Any
+) -> AnomalyFinding:
+    return AnomalyFinding(
+        anomaly_id=anomaly_id,
+        type=kind,
+        severity="high",
+        confidence=0.9,
+        triggering_entities=[entity_id],
+        evidence={"area": "Utility"},
+        suggested_actions=["close_entry"],
+        is_sensitive=False,
+        **more,
+    )
+
+
+def test_any_finding_with_an_action_is_never_grouped() -> None:
+    """
+    Issue #789 item 9, for a rule that does not exist yet.
+
+    Grouped, a partner with an action used up its cooldown while its action
+    was neither run nor said. Without the action the same two are grouped.
+    """
+    door = _in_utility("door-1", "open_entry_while_away", "binary_sensor.door")
+    lock = _in_utility("lock-1", "unlocked_lock_at_night", "lock.utility")
+    grouped = SentinelCorrelator().correlate([door, lock])
+    assert [type(item) for item in grouped] == [CompoundFinding]
+
+    acting = _in_utility(
+        "lock-1",
+        "unlocked_lock_at_night",
+        "lock.utility",
+        actions=(FindingAction("lock.lock", ("lock.utility",)),),
+    )
+    output = SentinelCorrelator().correlate([acting, door])
+
+    # Each on its own, the one that acts after the alert-only one.
+    assert output == [door, acting]
+
+
 def _away_lines(delay: int, minutes: int) -> list[str]:
     rule = _rule(delay_min=delay)
     rule.evaluate(_snapshot(0))

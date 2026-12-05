@@ -1292,6 +1292,8 @@ Two more things hold only because the plug rule is the one rule with an action, 
 - `acted` (`SentinelEngine._notice_kwargs`) means every entry in `finding.actions` ran, and `_build_actions` then drops Execute, which hands `finding.suggested_actions` to the agent. A rule that suggests more than it runs would lose the button for the rest; a finding that suggests `arm_alarm` keeps "Arm Alarm" although its action ran.
 - The action line and the canary line name the targets and are appended outside `_redact_if_sensitive`. A sensitive finding with an action would show a device name in the push and the persistent notification.
 
+**Unreachable since #789 item 9:** the correlator keeps every finding that carries an action out of a group (`_kept_apart`, `sentinel/correlator.py`), so `_dispatch_compound` no longer meets one, and its action path (`_run_actions`, `_record_action`, `_confirm`, the `_nameable` test) is kept only as a second line of defence. Remove it, or keep it tested, when that file is next reworked.
+
 **Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
 
 **Effort:** S
