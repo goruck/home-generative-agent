@@ -157,6 +157,11 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "also_unknown_person_any": "Unknown person on camera",
         # Canary mode (#783): what auto-execution would have run, without acting.
         "canary_would_run": "Dry run: Sentinel would have run {actions} on {targets}.",
+        # Automatic actions (#789): what Sentinel did by itself.
+        "action_ran": "Sentinel ran {actions} on {targets}.",
+        "action_tried": (
+            "Sentinel tried {actions} on {targets}; it may not have worked."
+        ),
         "also_more": "+{count} more",
         "condition_open_while_away": "open while away",
         "condition_open_while_home": "open while home",
@@ -421,6 +426,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "canary_would_run": (
             "Zkušební režim: Sentinel by spustil {actions} pro {targets}."
         ),
+        "action_ran": "Sentinel spustil {actions} pro {targets}.",
+        "action_tried": (
+            "Sentinel zkusil {actions} pro {targets}; nemuselo se to podařit."
+        ),
         "also_more": "+{count} další",
         "condition_open_while_away": "otevřeno v nepřítomnosti",
         "condition_open_while_home": "otevřeno v přítomnosti",
@@ -656,6 +665,8 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "also_unknown_person": "{camera} 检测到陌生人",
         "also_unknown_person_any": "摄像头检测到陌生人",
         "canary_would_run": "试运行：Sentinel 本会对 {targets} 执行 {actions}。",
+        "action_ran": "Sentinel 已对 {targets} 执行 {actions}。",
+        "action_tried": "Sentinel 尝试对 {targets} 执行 {actions}，可能未成功。",
         "also_more": "另有 {count} 个",
         "condition_open_while_away": "离家时开着",
         "condition_open_while_home": "在家时开着",

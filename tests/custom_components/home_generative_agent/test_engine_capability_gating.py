@@ -1451,9 +1451,9 @@ async def test_a_replay_overtaken_by_level_zero_stays_owed(
     abandoned: list[str] = []
     abandon = engine._abandon_for_silence
 
-    async def _spy(held: Any, *args: Any) -> bool:
+    async def _spy(held: Any, *args: Any, **kwargs: Any) -> bool:
         abandoned.extend(f.type for f, _stamps in held)
-        return await abandon(held, *args)
+        return await abandon(held, *args, **kwargs)
 
     monkeypatch.setattr(engine, "_abandon_for_silence", _spy)
     await engine._timed_run()

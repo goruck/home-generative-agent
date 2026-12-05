@@ -113,6 +113,14 @@ def _compute_kpis(records: list[dict[str, Any]]) -> dict[str, Any]:  # noqa: PLR
                 action_success_count += 1
             elif status in _USER_EXEC_FAILURE:
                 action_total += 1
+        # A tap on an alert whose automatic action is on record: the tap's own
+        # outcome is kept beside it and counts as its own action (#789).
+        response_status = (r.get("response_outcome") or {}).get("status", "")
+        if response_status in _USER_EXEC_SUCCESS:
+            action_total += 1
+            action_success_count += 1
+        elif response_status in _USER_EXEC_FAILURE:
+            action_total += 1
 
         # Only count user-facing metrics for findings that were actually notified.
         # Suppressed findings never reach the user and cannot receive responses.

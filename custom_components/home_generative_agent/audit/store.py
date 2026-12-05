@@ -84,10 +84,38 @@ _ACTED_STATUSES = frozenset(
 )
 
 
+# An automatic action's outcome when no call was made.
+NOT_TRIED_STATUSES = frozenset({"stopped", "no_actions"})
+
+
 def _acted(record: dict[str, Any]) -> bool:
-    """Return True when the record's action changed something in the home."""
+    """
+    Return True when the record's action changed something in the home.
+
+    Sentinel's own action, or the user's tap on an alert whose automatic
+    action is kept on record beside it (``response_outcome``, #789).
+    """
+    return any(
+        isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
+        for outcome in (record.get("action_outcome"), record.get("response_outcome"))
+    )
+
+
+def _automatic(record: dict[str, Any]) -> bool:
+    """
+    Return True when the record's outcome is that of an automatic action.
+
+    One that was tried: an outcome with every call refused ("stopped") did
+    nothing, and a tap on that alert is recorded like any other.
+    """
     outcome = record.get("action_outcome")
-    return isinstance(outcome, dict) and outcome.get("status") in _ACTED_STATUSES
+    return (
+        isinstance(outcome, dict)
+        and isinstance(outcome.get("actions"), list)
+        and outcome.get("status") not in NOT_TRIED_STATUSES
+        and record.get("execution_id") is not None
+        and outcome.get("execution_id") == record.get("execution_id")
+    )
 
 
 def _answers(record: dict[str, Any], anomaly_id: str) -> bool:
@@ -249,6 +277,7 @@ class AuditStore:
         shown_anomaly_id: str | None = None,
         named_anomaly_ids: list[str] | None = None,
         constituent_reasons: Mapping[str, str] | None = None,
+        defer_save: bool = False,
     ) -> None:
         """
         Append a finding audit record.
@@ -257,7 +286,9 @@ class AuditStore:
         showed (its buttons answer for it alone) and *named_anomaly_ids* the
         partners its "Also: ..." line named. *constituent_reasons* maps each
         constituent's anomaly id to its own suppression reason code, so a
-        push that left a partner out says why (issue #732).
+        push that left a partner out says why (issue #732). With
+        *defer_save* the record is kept in memory and written with the next
+        save, so the caller is not suspended here.
         """
         if self._refuses("finding record"):
             return
@@ -293,7 +324,36 @@ class AuditStore:
         self._records.append(record.__dict__)
         if len(self._records) > self._max_records:
             self._evict_one()
-        await self._async_persist(now=action_outcome is not None)
+        await self._async_persist(now=action_outcome is not None and not defer_save)
+
+    async def async_complete_action_record(
+        self,
+        execution_id: str,
+        explanation: str | None,
+        suppression_reason_code: str,
+        *,
+        named_anomaly_ids: list[str] | None = None,
+    ) -> bool:
+        """
+        Finish the record of an automatic action once its alert went out.
+
+        The record is written as soon as the action ran, before the
+        explanation and the push, so a stop in between cannot lose it (#789).
+        Returns False when no such record exists; the caller then appends.
+        """
+        if self._refuses("action record"):
+            return True
+        for record in reversed(self._records):
+            if record.get("execution_id") == execution_id and _automatic(record):
+                notification = record.setdefault("notification", {})
+                notification["explanation"] = explanation
+                notification["notified_at"] = _now_iso()
+                if named_anomaly_ids:
+                    notification["named_anomaly_ids"] = list(named_anomaly_ids)
+                record["suppression_reason_code"] = suppression_reason_code
+                await self._async_persist(now=True)
+                return True
+        return False
 
     def _evict_one(self) -> None:
         """
@@ -376,7 +436,12 @@ class AuditStore:
         if match is None:
             return
         match["user_response"] = response
-        match["action_outcome"] = outcome
+        if _automatic(match):
+            # What Sentinel did by itself stays on record; the tap's own
+            # outcome is kept beside it, not over it (#789).
+            match["response_outcome"] = outcome
+        else:
+            match["action_outcome"] = outcome
         match.setdefault("notification", {})["responded_at"] = _now_iso()
         await self._async_persist(now=True)
 

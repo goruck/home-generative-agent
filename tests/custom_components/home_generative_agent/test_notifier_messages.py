@@ -223,6 +223,8 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "batch_more": {"count"},
     "also_line": {"names"},
     "canary_would_run": {"actions", "targets"},
+    "action_ran": {"actions", "targets"},
+    "action_tried": {"actions", "targets"},
     "also_more": {"count"},
     "digest_message": {"count", "plural", "sev_summary"},
     "snooze_confirm_message": {"friendly"},
