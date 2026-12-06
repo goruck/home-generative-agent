@@ -19,7 +19,9 @@ when **at least one** of the following holds:
    combinations that frequently indicate the same underlying incident (e.g.
    an open door while away *and* a camera detecting an unknown person).
 
-Findings that cannot be correlated with any other finding in the same call
+Network posture findings, and findings that carry an action or whose type is
+in ``_KEPT_APART_TYPES``, are never grouped (see ``correlate``).  They and
+findings that cannot be correlated with any other finding in the same call
 are returned unchanged as individual :class:`~sentinel.models.AnomalyFinding`
 objects.  Emitted :class:`~sentinel.models.CompoundFinding` objects are
 frozen dataclasses and therefore immutable after creation.
@@ -39,8 +41,22 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 # Finding types that always get their own push (see correlate()), besides
-# the network posture types.
+# the network posture types and any finding that carries an action.
 _KEPT_APART_TYPES: frozenset[str] = frozenset({"plug_on_while_away"})
+
+
+def _kept_apart(finding: AnomalyFinding) -> bool:
+    """
+    Return True for a finding that is never grouped with others.
+
+    Any finding that carries an action, whatever its type: a compound push
+    shows one constituent and acts on that one alone, so a grouped partner
+    with an action would use up its cooldown with its action neither run
+    nor said (#789). The plug rule's finding always carries one; its type
+    stays listed so that it is kept apart even if that ever changes.
+    """
+    return finding.type in _KEPT_APART_TYPES or bool(finding.actions)
+
 
 # Rule-type pairs that are considered complementary and should be correlated
 # even when they share no area or entity overlap.  Each entry is a frozenset
@@ -236,18 +252,25 @@ class SentinelCorrelator:
         # are often high severity with high confidence; grouped with a live
         # finding on the same lock they would win the "best constituent" pick
         # and swallow the event.
-        # A plug left on while away is kept apart too: a compound push shows
-        # one constituent and acts on it alone, so grouped with an open door
-        # in the same room the plug alert went unseen while its cooldown ran,
-        # and its turn-off would never run (#789).
+        # A plug left on while away is kept apart too, and so is any finding
+        # that carries an action: a compound push shows one constituent and
+        # acts on it alone, so grouped with an open door in the same room the
+        # plug alert went unseen while its cooldown ran, and its turn-off
+        # would never run (#789).
+        # A posture finding stays one even if it carried an action: it is
+        # never grouped anyway.
         posture = [f for f in findings if f.type in NETWORK_RULE_TYPES]
-        # Last, after the event groups: a run's triage and explanation budget
-        # goes to a door or a stranger before a plug.
-        apart = [f for f in findings if f.type in _KEPT_APART_TYPES]
+        # Last, after the event groups, whatever their severity: a run's
+        # triage and explanation budget goes to a door or a stranger before
+        # a plug. A choice made for the plug rule, the one rule with an
+        # action; see TODOS.md before a second rule gets one.
+        apart = [
+            f for f in findings if f.type not in NETWORK_RULE_TYPES and _kept_apart(f)
+        ]
         findings = [
             f
             for f in findings
-            if f.type not in NETWORK_RULE_TYPES and f.type not in _KEPT_APART_TYPES
+            if f.type not in NETWORK_RULE_TYPES and not _kept_apart(f)
         ]
 
         groups = _build_groups(findings)
