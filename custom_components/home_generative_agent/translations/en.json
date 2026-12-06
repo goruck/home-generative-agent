@@ -295,6 +295,9 @@
             "sentinel_require_pin_for_level_increase": "Require PIN for autonomy level increases",
             "sentinel_autonomy_level": "Autonomy level",
             "sentinel_runtime_override_ttl_minutes": "Autonomy override duration (minutes)",
+            "sentinel_auto_exec_canary_mode": "Dry run of automatic actions",
+            "sentinel_auto_execute_allowed_services": "Automatic actions allowed",
+            "sentinel_auto_execute_max_actions_per_hour": "Most automatic actions per hour",
             "sentinel_daily_digest_enabled": "Enable daily digest notification",
             "sentinel_daily_digest_time": "Daily digest time (HH:MM:SS)",
             "sentinel_persistent_record": "Also keep each pushed alert's full text in Home Assistant notifications",
@@ -324,8 +327,11 @@
             "sentinel_network_audit_share_details": "On, the chat agent's security audit gives the chat model the findings' details (device names, ports, token names) so it can explain them. Off, the model gets only counts, severities, and fixed titles, and the full report goes to a Home Assistant persistent notification when an administrator asked (a voice satellite or a non-admin account gets the digest only). Network addresses are redacted either way. On by default.",
             "sentinel_ha_token_stale_days": "Age in days past which a long-lived access token is reported. Home Assistant does not record when a long-lived token is used, so age is the only fact available and the alert suggests rotating old tokens. Default 90.",
             "sentinel_auth_ip_retention_days": "How long an address seen using an access token stays in the security audit's inventory. Addresses are stored as one-way hashes, never in the clear, and at most 20 are kept per token. Default 90 days.",
-            "sentinel_autonomy_level": "The level Sentinel runs at when no override is set, kept across restarts and Basic setup. 0 is passive: finding alerts and the daily digest stop; findings are still recorded. A change seen meanwhile (a new device, admin or token, public IP or port mapping) alerts when you raise the level, and a condition still true alerts again once its cooldown ends. Baseline and one-time setup notices still appear. 1 notifies. Levels 2 and 3 are reserved for automatic actions, which are not available yet; today they notify exactly like level 1. The Sentinel health sensor's autonomy_level attribute shows the level in force. A level set with the sentinel_set_autonomy_level service ends after the override duration, a restart, or a change to this setting.",
+            "sentinel_autonomy_level": "The level Sentinel runs at when no override is set, kept across restarts and Basic setup. 0 is passive: finding alerts and the daily digest stop; findings are still recorded. A change seen meanwhile (a new device, admin or token, public IP or port mapping) alerts when you raise the level, and a condition still true alerts again once its cooldown ends. Baseline and one-time setup notices still appear. 1 notifies. Levels 2 and 3 are for automatic actions. Sentinel does not act on its own yet: these levels notify exactly like level 1, and with the dry run below turned on, an alert also says what Sentinel would have done. The Sentinel health sensor's autonomy_level attribute shows the level in force. A level set with the sentinel_set_autonomy_level service ends after the override duration, a restart, or a change to this setting.",
             "sentinel_runtime_override_ttl_minutes": "How long a level set with the sentinel_set_autonomy_level service lasts before Sentinel returns to the configured autonomy level. A restart also ends it.",
+            "sentinel_auto_exec_canary_mode": "At autonomy level 2 or 3, an alert says what Sentinel would have done on its own, in a line starting \"Dry run:\". Nothing is run: Sentinel does not act on its own yet. Only an action allowed below is reported, and an automatic action is never run or reported for anything a Critical Action PIN rule covers. Off by default.",
+            "sentinel_auto_execute_allowed_services": "The actions Sentinel may take on its own. Today there is one: turning off the plugs on the list above once everyone has been away. An action that is not selected is left to you, and the dry run does not report it. Empty by default.",
+            "sentinel_auto_execute_max_actions_per_hour": "The most automatic actions in any hour. Past it, the alert is sent without the action. The dry run counts what it would have run, so it shows where the limit would have stopped Sentinel.",
             "sentinel_away_plugs": "Optional. Smart plugs (switch entities) that should not stay on in an empty home, such as a tumble drier or an iron. A listed plug that is still on once everyone has been away for the time below raises an alert. Nothing off this list is reported. Needs at least one person entity; a person whose state is unknown or unavailable is not counted as away. Leave empty to turn the rule off."
           }
         }
@@ -459,8 +465,13 @@
       "options": {
         "0": "0 – Passive (no finding alerts)",
         "1": "1 – Notify (default)",
-        "2": "2 – Notify (automatic actions: future)",
-        "3": "3 – Notify (automatic actions: future)"
+        "2": "2 – Notify (automatic actions: dry run only)",
+        "3": "3 – Notify (automatic actions: dry run only)"
+      }
+    },
+    "sentinel_auto_execute_allowed_services": {
+      "options": {
+        "switch.turn_off": "Turn off a listed plug left on while everyone is away (switch.turn_off)"
       }
     }
   },

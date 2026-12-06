@@ -349,7 +349,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_SENTINEL_AUTONOMY_LEVEL` | `sentinel_autonomy_level` | `1` | `0` = passive (no finding alerts or daily digest; baseline and setup notices still sent); `1` = notify only; `2`/`3` = reserved for automatic actions, which the settings below would enable but which are not in the options yet. Set in Sentinel Advanced setup |
+| `RECOMMENDED_SENTINEL_AUTONOMY_LEVEL` | `sentinel_autonomy_level` | `1` | `0` = passive (no finding alerts or daily digest; baseline and setup notices still sent); `1` = notify only; `2`/`3` = automatic actions, today as a dry run only (see the settings below). Set in Sentinel Advanced setup |
 | `RECOMMENDED_SENTINEL_RUNTIME_OVERRIDE_TTL_MINUTES` | `sentinel_runtime_override_ttl_minutes` | `60` | How long a runtime autonomy-level override lasts before reverting to the configured value |
 | `RECOMMENDED_SENTINEL_REQUIRE_PIN_FOR_LEVEL_INCREASE` | `sentinel_require_pin_for_level_increase` | `False` | Require the Sentinel PIN to increase autonomy level via the `sentinel_set_autonomy_level` service |
 
@@ -361,11 +361,11 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_SENTINEL_AUTO_EXECUTION_ENABLED` | `sentinel_auto_execution_enabled` | `False` | Allow Sentinel to run a finding's own actions (the service calls and targets its rule names) autonomously (requires autonomy level ≥ 2). Not settable from the options yet. |
-| `RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR` | `sentinel_auto_execute_max_actions_per_hour` | `5` | Rate cap on autonomous actions to prevent runaway execution |
+| `RECOMMENDED_SENTINEL_AUTO_EXECUTION_ENABLED` | `sentinel_auto_execution_enabled` | `False` | Allow Sentinel to run a finding's own actions (the service calls and targets its rule names) autonomously (requires autonomy level ≥ 2). Not settable: always off until automatic actions are released. |
+| `RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR` | `sentinel_auto_execute_max_actions_per_hour` | `5` | Rate cap on autonomous actions to prevent runaway execution; a dry run counts what it would have run. Set in Sentinel Advanced setup (1–60) |
 | `RECOMMENDED_SENTINEL_EXECUTION_IDEMPOTENCY_WINDOW_MINUTES` | `sentinel_execution_idempotency_window_minutes` | `15` | Duplicate-execution suppression window; the same action on the same finding will not fire twice within this period |
-| `RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE` | `sentinel_auto_exec_canary_mode` | `False` | Report what auto-execution *would* do, as a line in the finding's notification, without executing (works whether or not live execution is on). Not settable from the options yet. |
-| `RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES` | `sentinel_auto_execute_allowed_services` | `[]` | Explicit allowlist of domains or `domain.service` calls Sentinel may invoke autonomously. Empty = no services permitted. Critical actions (Critical Action PIN rules, alarm panel and cover actions, lock actions other than `lock.lock`, anything that starts a script, scene or automation) are never run, whatever is listed. Not settable from the options yet. |
+| `RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE` | `sentinel_auto_exec_canary_mode` | `False` | Report what auto-execution *would* do, as a line in the finding's notification, without executing (works whether or not live execution is on). Set in Sentinel Advanced setup |
+| `RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES` | `sentinel_auto_execute_allowed_services` | `[]` | Explicit allowlist of domains or `domain.service` calls Sentinel may invoke autonomously. Empty = no services permitted. Critical actions (Critical Action PIN rules, alarm panel and cover actions, lock actions other than `lock.lock`, anything that starts a script, scene or automation) are never run, whatever is listed. Set in Sentinel Advanced setup, which offers only the services a built-in rule calls (`SENTINEL_AUTO_EXECUTE_SERVICES`, today `switch.turn_off`) |
 
 **Code-only:**
 

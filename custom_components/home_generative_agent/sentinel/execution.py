@@ -418,9 +418,9 @@ class SentinelExecutionService:
         """
         Return a whole-number option kept within its bounds.
 
-        One that is not a number is read as the default: these settings are
-        in no form yet, so a bad one was edited by hand, and raising here
-        would stop the finding from being sent at all.
+        One that is not a number is read as the default: the form stores a
+        number, so a bad one was edited by hand, and raising here would stop
+        the finding from being sent at all.
         """
         try:
             value = int(float(self._options.get(key, default)))

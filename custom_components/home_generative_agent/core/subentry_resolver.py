@@ -74,6 +74,8 @@ from ..const import (  # noqa: TID252
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     CONF_SENTINEL_AUTH_IP_RETENTION_DAYS,
     CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+    CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     CONF_SENTINEL_AUTO_EXECUTION_ENABLED,
     CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
@@ -150,6 +152,9 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_SENTINEL_APPLIANCE_DURATION_MIN,
     RECOMMENDED_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     RECOMMENDED_SENTINEL_AUTH_IP_RETENTION_DAYS,
+    RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+    RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     RECOMMENDED_SENTINEL_AUTONOMY_LEVEL,
     RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN,
     RECOMMENDED_SENTINEL_AWAY_PLUGS,
@@ -496,10 +501,29 @@ def _apply_sentinel_options(
         ),
     }
 
-    # Automatic actions are not offered yet (#789): a value an older build or
-    # a hand edit left in the entry options must not turn them on.
+    # Automatic actions run only as a dry run so far (#789): nothing turns
+    # live execution on, and the dry run and its settings are read from the
+    # Sentinel subentry alone, so a value an older build or a hand edit left
+    # in the entry options changes nothing.
     options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] = False
-    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = False
+    action_defaults: dict[str, Any] = {
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: (
+            RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE
+        ),
+        CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: list(
+            RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES
+        ),
+        CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: (
+            RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR
+        ),
+    }
+    stored = dict(sentinel_subentry.data) if sentinel_subentry is not None else {}
+    for key, value in action_defaults.items():
+        options[key] = stored.get(key, value)
+    # Only a stored True is a dry run: text left by a hand edit is not.
+    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = (
+        options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    )
 
     if sentinel_subentry is None:
         for key, value in {**sentinel_defaults, **autonomy_defaults}.items():
