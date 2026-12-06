@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -195,6 +196,8 @@ from .const import (
     HGA_CARD_STATIC_PATH,
     HGA_CARD_STATIC_PATH_LEGACY,
     HGA_FRONTEND_CARDS,
+    KEEPALIVE_MAX_SECONDS,
+    KEEPALIVE_SENTINEL,
     LOW_BATTERY_SENSORS_TEMPLATE,
     MODEL_CATEGORY_SPECS,
     NO_DATABASE_ENROLL_MESSAGE,
@@ -3278,14 +3281,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Unset, no keep-alive is sent and the server's own default applies (#1151).
     # The form stores a float, and the client takes whole seconds only: 300.5
-    # would fail every Ollama embedding client's validation.
+    # would fail every Ollama embedding client's validation. Anything that is
+    # not a number of seconds is not sent, and the rest is kept in the form's
+    # range.
     stored_embedding_keepalive = options.get(CONF_OLLAMA_EMBEDDING_KEEPALIVE)
-    ollama_embedding_keepalive = (
-        int(stored_embedding_keepalive)
-        if isinstance(stored_embedding_keepalive, (int, float))
+    ollama_embedding_keepalive: int | None = None
+    if (
+        isinstance(stored_embedding_keepalive, (int, float))
         and not isinstance(stored_embedding_keepalive, bool)
-        else None
-    )
+        and math.isfinite(stored_embedding_keepalive)
+    ):
+        ollama_embedding_keepalive = max(
+            KEEPALIVE_SENTINEL,
+            min(KEEPALIVE_MAX_SECONDS, round(stored_embedding_keepalive)),
+        )
 
     def _build_ollama_embeddings(url: str) -> OllamaEmbeddings | None:
         """Build Ollama embeddings at ``url``, or None if the client fails."""

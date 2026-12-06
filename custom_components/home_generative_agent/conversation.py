@@ -3441,20 +3441,26 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         embedding-provider blip recovers on its own.
         """
         before = runtime_data.embedding_fingerprint
+        # Time budget: this write sits on the user-facing turn's critical
+        # path; a hung embedding provider must not stall the voice turn.
+        budget = asyncio.timeout(_TOOL_INDEX_DELTA_TIMEOUT_S)
         try:
-            # Time budget: this write sits on the user-facing turn's critical
-            # path; a hung embedding provider must not stall the voice turn.
-            async with asyncio.timeout(_TOOL_INDEX_DELTA_TIMEOUT_S):
+            async with budget:
                 await gather_store_puts_in_chunks(index_tasks)
         except Exception as err:
-            if isinstance(err, (EmbeddingsUnavailableError, TimeoutError)):
-                # Down, held or timed out: the chain logged why (#969). Or
-                # past this write's own budget, shorter than a provider's
-                # limit: a model still loading (#1151), which the store's task
-                # goes on waiting for.
-                _LOGGER.debug(
-                    "Tool index top-up skipped; retrying next turn: %s",
-                    err or type(err).__name__,
+            if isinstance(err, EmbeddingsUnavailableError):
+                # Down, held or timed out: the chain logged why (#969).
+                _LOGGER.debug("Tool index top-up skipped; retrying next turn: %s", err)
+            elif budget.expired():
+                # Past this write's own budget, which is shorter than a
+                # provider's limit: most often a model still loading (#1151),
+                # which the store's task goes on waiting for. Expected, so no
+                # traceback; a warning, since a top-up that never fits repeats
+                # this every turn.
+                _LOGGER.warning(
+                    "Tool index top-up not finished within %.0f s (the embedding "
+                    "model may still be loading); retrying next turn",
+                    _TOOL_INDEX_DELTA_TIMEOUT_S,
                 )
             else:
                 _LOGGER.exception("Tool index top-up write failed; retrying next turn")

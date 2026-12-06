@@ -6477,6 +6477,31 @@ async def test_clearing_the_embedding_keepalive_sends_none_again(
 
 
 @pytest.mark.asyncio
+async def test_a_cleared_embedding_keepalive_stays_cleared_on_an_error(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The form shown again with an error must not bring the stored value back."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": ["mxbai-embed-large:latest"]})
+    entry, feature = _ollama_embedding_entry()
+    feature.data = {
+        **feature.data,
+        CONF_FEATURE_MODEL: {
+            CONF_FEATURE_MODEL_NAME: "mxbai-embed-large",
+            CONF_FEATURE_MODEL_KEEPALIVE: 600,
+        },
+    }
+    flow = _thinking_flow(hass, entry, feature)
+    await _embedding_keepalive_field(flow)
+
+    form = await flow.async_step_feature_model({CONF_FEATURE_MODEL_NAME: "missing"})
+
+    assert form.get("errors") == {"base": "ollama_model_not_installed"}
+    fields = {str(key): key for key in cast("Any", form)["data_schema"].schema}
+    shown = fields[CONF_FEATURE_MODEL_KEEPALIVE].description or {}
+    assert shown.get("suggested_value") is None
+
+
+@pytest.mark.asyncio
 async def test_feature_flow_does_not_check_chat_models(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
