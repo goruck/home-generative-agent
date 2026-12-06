@@ -7,6 +7,12 @@ their own. See [RELEASING.md](RELEASING.md).
 
 ## [Unreleased]
 
+## [3.46.1] - 2026-12-06
+
+### Fixed
+
+- **A slow load of the Ollama embedding model no longer leaves a turn without its tool index** ([#1151](https://github.com/goruck/home-generative-agent/issues/1151)). 3.46.0 gave each embedding call 30 seconds. On a small GPU, loading the embedding model can take longer than that, right after a restart or when Ollama had unloaded it to make room for the chat model: the tool index was then not built, and the turn picked its tools by keyword instead. The limit is now 60 seconds. The Embeddings feature also has an **Ollama keepalive** setting when its model provider is Ollama (seconds, or -1 to never unload), so the model can stay loaded between calls. The field starts empty: until you set it, HGA sends no keep-alive for embeddings and the Ollama server's own default applies, as before. The cost of the longer limit: an embedding server that never answers, with no fallback behind it, now holds a turn for a minute instead of 30 seconds each time it is tried again (once a minute at most).
+
 ## [3.46.0] - 2026-12-04
 
 ### Added
