@@ -3049,3 +3049,31 @@ def test_comma_threshold_prose_keeps_context_in_key() -> None:
     key = candidate_semantic_key(candidate)
     assert key is not None
     assert "night=1" in key
+
+
+# ---------------------------------------------------------------------------
+# Low-side thresholds (#958)
+# ---------------------------------------------------------------------------
+
+
+def _threshold_rule(**params: object) -> dict[str, object]:
+    return {
+        "rule_id": "r",
+        "template_id": "sensor_threshold_condition",
+        "params": {"sensor_entity_id": "sensor.crawlspace_temperature", **params},
+    }
+
+
+def test_a_freeze_rule_and_an_overheat_rule_on_one_sensor_are_two_rules() -> None:
+    """One key for both would drop the second proposal as a duplicate."""
+    high = rule_semantic_key(_threshold_rule(threshold=35))
+    low = rule_semantic_key(_threshold_rule(threshold=3, below=True))
+
+    assert high == (
+        "v1|subject=sensor|predicate=power_threshold"
+        "|entities=sensor.crawlspace_temperature"
+    )
+    assert low == (
+        "v1|subject=sensor|predicate=power_threshold_below"
+        "|entities=sensor.crawlspace_temperature"
+    )

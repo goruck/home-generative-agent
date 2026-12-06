@@ -5396,3 +5396,28 @@ def test_every_supported_template_has_a_curated_label() -> None:
 
     missing = sorted(SUPPORTED_TEMPLATES - set(_notifier_mod._KNOWN_TYPE_LABEL_KEYS))
     assert missing == []
+
+
+@pytest.mark.parametrize(
+    ("below", "label"),
+    [(True, "Sensor below threshold"), (None, "Sensor above threshold")],
+)
+def test_a_low_side_threshold_alert_does_not_say_above(
+    below: bool | None,  # noqa: FBT001
+    label: str,
+) -> None:
+    """The label followed the template, whatever side the rule watched (#958)."""
+    finding = AnomalyFinding(
+        anomaly_id="freeze-1",
+        type="crawlspace_freeze_risk",
+        severity="low",
+        confidence=0.7,
+        triggering_entities=["sensor.crawlspace_temperature"],
+        evidence={
+            "template_id": "sensor_threshold_condition",
+            **({"below": True} if below else {}),
+        },
+        suggested_actions=[],
+        is_sensitive=False,
+    )
+    assert _display_type(finding) == label

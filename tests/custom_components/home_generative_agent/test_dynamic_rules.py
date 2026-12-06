@@ -2753,3 +2753,75 @@ def test_dynamic_rule_motion_while_away_high_severity_not_downgraded() -> None:
     )
     findings = evaluate_dynamic_rules(snapshot, [rule])
     assert findings[0].severity == "high"
+
+
+# ---------------------------------------------------------------------------
+# sensor_threshold_condition: the low side (#958)
+# ---------------------------------------------------------------------------
+
+
+def _threshold_findings(state: str, params: dict[str, Any]) -> list[Any]:
+    snapshot = _snapshot(
+        [_base_entity("sensor.crawlspace_temperature", "sensor", state)],
+        [],
+        {
+            "now": "2026-02-01T00:00:00+00:00",
+            "timezone": "UTC",
+            "is_night": False,
+            "anyone_home": True,
+            "people_home": [],
+            "people_away": [],
+            "last_motion_by_area": {},
+        },
+    )
+    rule = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "sensor_threshold_condition",
+        "params": {"sensor_entity_id": "sensor.crawlspace_temperature", **params},
+        "severity": "low",
+        "confidence": 0.7,
+        "is_sensitive": False,
+        "suggested_actions": [],
+    }
+    return evaluate_dynamic_rules(snapshot, [rule])
+
+
+@pytest.mark.parametrize(
+    ("state", "fires"),
+    [("2.9", True), ("-4", True), ("3", False), ("3.1", False), ("unavailable", False)],
+)
+def test_a_low_side_rule_fires_under_its_threshold(
+    state: str,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """Under it, not at it, and never on a reading that is not a number."""
+    findings = _threshold_findings(state, {"threshold": 3, "below": True})
+
+    assert bool(findings) is fires
+    if fires:
+        assert findings[0].evidence["below"] is True
+        assert findings[0].evidence["threshold"] == 3
+
+
+def test_a_low_side_rule_takes_a_negative_threshold() -> None:
+    """A freezer warning at -18 is the ordinary case on the low side."""
+    assert _threshold_findings("-20", {"threshold": -18, "below": True})
+    assert not _threshold_findings("-10", {"threshold": -18, "below": True})
+
+
+@pytest.mark.parametrize("stored", [None, False, "true", 1])
+def test_only_a_stored_true_is_a_low_side_rule(stored: object) -> None:
+    """Every rule from before #958 is a high-side rule, as it was."""
+    params = {"threshold": 3} if stored is None else {"threshold": 3, "below": stored}
+
+    assert not _threshold_findings("2", params)
+    findings = _threshold_findings("4", params)
+    assert findings
+    assert "below" not in findings[0].evidence
+
+
+@pytest.mark.parametrize("state", ["nan", "inf", "-inf"])
+def test_a_reading_that_is_not_finite_fires_neither_side(state: str) -> None:
+    """Minus infinity is under every threshold and infinity over every one."""
+    assert not _threshold_findings(state, {"threshold": 3, "below": True})
+    assert not _threshold_findings(state, {"threshold": 3})

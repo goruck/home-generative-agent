@@ -238,6 +238,12 @@ def _display_type(finding: AnomalyFinding) -> str:
     if finding.type in _KNOWN_TYPE_LABELS:
         return _KNOWN_TYPE_LABELS[finding.type]
     template_id = str(finding.evidence.get("template_id") or "")
+    if (
+        template_id == "sensor_threshold_condition"
+        and finding.evidence.get("below") is True
+    ):
+        # A low-side rule (#958): "above threshold" would say the opposite.
+        return "Sensor below threshold"
     if template_id in _KNOWN_TYPE_LABELS:
         # A custom rule's own name is its only description (see notifier).
         if template_id in RULE_NAMED_TEMPLATES and not finding.type.startswith(

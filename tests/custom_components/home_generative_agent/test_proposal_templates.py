@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
 from custom_components.home_generative_agent.sentinel.proposal_templates import (
     _entry_kind,
     _extract_entity_id_from_evidence_path,
+    _extract_threshold,
     _extract_threshold_numeric,
     _find_battery_sensor_entity_ids,
     _find_camera_id,
@@ -4018,3 +4021,81 @@ def test_motion_named_covers_stay_entries() -> None:
         "cover.garage_door_motion",
         "cover.motionblinds_window",
     ]
+
+
+# ---------------------------------------------------------------------------
+# Low-side thresholds (#958)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("crawlspace temperature drops below 3", (3.0, True)),
+        ("humidity under 30% for over 2 hours", (30.0, True)),
+        ("freezer temperature below -18", (-18.0, True)),
+        ("temperature < 0", (0.0, True)),
+        ("power <= 5 w", (5.0, True)),
+        ("at or below 1,5", (1.5, True)),
+        ("below \u22125,5", (-5.5, True)),
+        ("less than 1,000 ppm", (1000.0, True)),
+        # A number that ends a sentence or a clause is still a threshold.
+        ("temperature drops below 3.", (3.0, True)),
+        ("power exceeds 100, at night", (100.0, False)),
+        ("power exceeds 1500.", (1500.0, False)),
+        # The side named first is the rule.
+        ("above 30 or below 5", (30.0, False)),
+        ("below 5 or above 30", (5.0, True)),
+        # The high side is what it was.
+        ("co2 exceeds 1,000 ppm", (1000.0, False)),
+        ("above 0", None),
+        # Not thresholds: a duration, part of a word, a share of something.
+        ("on for under 30 minutes", None),
+        ("less than 2 hours", None),
+        ("thunder 5", None),
+        ("power under 50% of normal", None),
+        ("below the usual level", None),
+    ],
+)
+def test_the_threshold_and_its_side_are_read_from_the_text(
+    text: str, expected: tuple[float, bool] | None
+) -> None:
+    """A low-side threshold is a rule of its own, not a baseline (#958)."""
+    assert _extract_threshold(text) == expected
+
+
+def _crawlspace_candidate(summary: str) -> dict[str, object]:
+    return {
+        "candidate_id": "crawlspace_freeze_risk",
+        "title": "Crawlspace Freeze Risk",
+        "summary": summary,
+        "pattern": "sensor.crawlspace_temperature state",
+        "suggested_type": "environment",
+        "confidence_hint": 0.7,
+        "evidence_paths": ["entities[entity_id=sensor.crawlspace_temperature].state"],
+    }
+
+
+def test_a_freeze_warning_becomes_a_low_side_threshold_rule() -> None:
+    """It registered a baseline rule, which is not what the card said (#958)."""
+    normalized = normalize_candidate(
+        _crawlspace_candidate("Crawlspace temperature drops below 3.")
+    )
+
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
+    assert normalized.params["sensor_entity_id"] == "sensor.crawlspace_temperature"
+    assert normalized.params["threshold"] == 3.0
+    assert normalized.params["below"] is True
+
+
+def test_a_high_side_rule_keeps_the_params_it_had() -> None:
+    """No new param on it: an existing rule and a new one stay the same rule."""
+    normalized = normalize_candidate(
+        _crawlspace_candidate("Crawlspace temperature rises above 35.")
+    )
+
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
+    assert normalized.params["threshold"] == 35.0
+    assert "below" not in normalized.params

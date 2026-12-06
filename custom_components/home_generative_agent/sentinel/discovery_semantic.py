@@ -109,7 +109,7 @@ _ENVIRONMENTAL_SIGNAL_TERMS = (
 _NUMERIC_THRESHOLD_RE = re.compile(
     r"(?:>|above|exceeds?|over|more than|greater than)\s*"
     r"(\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?)"
-    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?![\d,.])"
+    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?!\d|[.,]\d)"
 )
 
 
@@ -124,8 +124,22 @@ def _has_environmental_signal(text_or_entity_id: str) -> bool:
     return any(f" {term} " in normalized for term in _ENVIRONMENTAL_SIGNAL_TERMS)
 
 
+# Mirrors proposal_templates._LOW_THRESHOLD_PATTERN (#958): low-side prose
+# ("drops below 3") routes to sensor_threshold_condition too, with any finite
+# value, zero and negatives included.
+_LOW_THRESHOLD_RE = re.compile(
+    r"(?:<=?|(?<![a-z])(?:below|under|beneath|less than|lower than))\s*"
+    r"([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?))"
+    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?!\d|[.,]\d)"
+    # "under 50% of normal" is a share of something, not a reading.
+    r"(?!\s*%\s*of\b)"
+)
+
+
 def _has_numeric_threshold(text: str) -> bool:
-    """Mirror of proposal_templates._extract_threshold_numeric's success path."""
+    """Mirror of proposal_templates._extract_threshold's success path."""
+    if _LOW_THRESHOLD_RE.search(text):
+        return True
     match = _NUMERIC_THRESHOLD_RE.search(text)
     if not match:
         return False
@@ -1045,7 +1059,14 @@ def rule_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         sensor_id = str(params.get("sensor_entity_id", ""))
         if not sensor_id:
             return None
-        return f"v1|subject=sensor|predicate=power_threshold|entities={sensor_id}"
+        # A freeze rule and an overheat rule on one sensor are two rules; the
+        # high side keeps the key it had before #958.
+        predicate = (
+            "power_threshold_below"
+            if params.get("below") is True
+            else "power_threshold"
+        )
+        return f"v1|subject=sensor|predicate={predicate}|entities={sensor_id}"
     if template_id == "entity_state_duration":
         entity_id = str(params.get("entity_id", ""))
         target_state = str(params.get("target_state", ""))
