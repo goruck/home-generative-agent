@@ -1064,6 +1064,12 @@ RECOMMENDED_OLLAMA_EMBEDDING_MODEL: EMBEDDING_MODEL_OLLAMA_SUPPORTED = (
     "mxbai-embed-large"
 )
 
+# How long an Ollama server keeps the embedding model loaded after a call
+# (#1151). Unset, the request names no keep-alive and the server's own default
+# applies, as it did before the setting existed.
+CONF_OLLAMA_EMBEDDING_KEEPALIVE = "ollama_embedding_keepalive"
+RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE: KeepAliveSeconds = 300
+
 CONF_OPENAI_EMBEDDING_MODEL = "openai_embedding_model"
 RECOMMENDED_OPENAI_EMBEDDING_MODEL: EMBEDDING_MODEL_OPENAI_SUPPORTED = (
     "text-embedding-3-small"

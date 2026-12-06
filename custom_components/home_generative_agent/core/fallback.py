@@ -1646,17 +1646,20 @@ def with_member_configurable(
 # `kill -STOP`, a host swapping hard, a suspended VM) held the call, and the
 # conversation turn searching its tools and memories, with no end. An embedding
 # answers in well under a second; this leaves room for loading the model into
-# memory first. A call with many texts gets more time for each. A call through
+# memory first. That took 22 s on a 12 GB GPU and more than the first limit of
+# 30 s right after a restart, with other models loading (#1151), so a frozen
+# server now costs a turn a minute. A call with many texts gets more time for
+# each. A call through
 # the store runs in the store's own task, so a caller's shorter limit only
 # stops it waiting. A direct caller with a limit no longer than this (the
 # camera caption scan, the embedding-size probe) cancels the call itself:
 # there the next provider is not tried and no hold starts (TODOS.md).
-EMBEDDING_CALL_TIMEOUT_S = 30.0
+EMBEDDING_CALL_TIMEOUT_S = 60.0
 EMBEDDING_TIMEOUT_PER_TEXT_S = 0.25
 # How long a provider that timed out is skipped (#969). A turn makes several
 # searches one after another, and a lone provider has no circuit breaker; the
 # breaker of a longer chain needs three failures within its 60 s window, which
-# timeouts 30 s apart never reach. Without the hold every search waited out a
+# timeouts a minute apart never reach. Without the hold every search waited out a
 # frozen server again.
 EMBEDDING_TIMEOUT_HOLD_S = 60.0
 

@@ -149,7 +149,7 @@ async def test_a_lone_provider_that_timed_out_is_skipped_meanwhile() -> None:
 @pytest.mark.usefixtures("short_timeout")
 @pytest.mark.asyncio
 async def test_a_timed_out_primary_is_skipped_for_the_fallback() -> None:
-    """The breaker needs three failures in 60 s; timeouts 30 s apart never get there."""
+    """The breaker needs three failures in 60 s; timeouts a minute apart never get there."""
     frozen = _Frozen()
     fallback = _answering([0.3])
     emb = FallbackEmbeddings(

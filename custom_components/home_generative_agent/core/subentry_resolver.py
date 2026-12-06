@@ -46,6 +46,7 @@ from ..const import (  # noqa: TID252
     CONF_OLLAMA_CHAT_KEEPALIVE,
     CONF_OLLAMA_CHAT_MODEL,
     CONF_OLLAMA_CHAT_URL,
+    CONF_OLLAMA_EMBEDDING_KEEPALIVE,
     CONF_OLLAMA_EMBEDDING_MODEL,
     CONF_OLLAMA_EMBEDDING_URL,
     CONF_OLLAMA_REASONING,
@@ -1047,6 +1048,7 @@ def _apply_feature_model_to_options(
             "vlm": CONF_OLLAMA_VLM_KEEPALIVE,
             "summarization": CONF_OLLAMA_SUMMARIZATION_KEEPALIVE,
             "sentinel": CONF_OLLAMA_SENTINEL_KEEPALIVE,
+            "embedding": CONF_OLLAMA_EMBEDDING_KEEPALIVE,
         }
         context_map = {
             "chat": CONF_OLLAMA_CHAT_CONTEXT_SIZE,

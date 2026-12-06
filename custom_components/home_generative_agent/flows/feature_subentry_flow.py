@@ -67,6 +67,7 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_DB_USERNAME,
     RECOMMENDED_OLLAMA_CHAT_KEEPALIVE,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
+    RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
     RECOMMENDED_OLLAMA_REASONING,
     RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
     RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
@@ -106,7 +107,10 @@ KEEPALIVE_DEFAULTS = {
     "vlm": RECOMMENDED_OLLAMA_VLM_KEEPALIVE,
     "summarization": RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
     "sentinel": RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
+    "embedding": RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
 }
+# The embedding model's context size is fixed (EMBEDDING_MODEL_CTX).
+_NO_CONTEXT_SETTING = frozenset({"embedding"})
 
 
 def _current_subentry(flow: ConfigSubentryFlow) -> ConfigSubentry | None:
@@ -300,7 +304,7 @@ def _default_model_data(category: str, provider_type: str | None) -> dict[str, A
         keepalive = KEEPALIVE_DEFAULTS.get(category)
         if keepalive is not None:
             defaults[CONF_FEATURE_MODEL_KEEPALIVE] = keepalive
-        if category in KEEPALIVE_DEFAULTS:
+        if category in KEEPALIVE_DEFAULTS and category not in _NO_CONTEXT_SETTING:
             defaults[CONF_FEATURE_MODEL_CONTEXT_SIZE] = RECOMMENDED_OLLAMA_CONTEXT_SIZE
         if category == "chat":
             defaults[CONF_FEATURE_MODEL_REASONING] = RECOMMENDED_OLLAMA_REASONING

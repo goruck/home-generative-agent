@@ -1,0 +1,139 @@
+# ruff: noqa: S101
+"""Embeddings keep-alive setting and the cold-load room in the call limit (#1151)."""
+
+from __future__ import annotations
+
+from typing import Any, cast
+
+import pytest
+from pytest_homeassistant.common import MockConfigEntry
+
+import custom_components.home_generative_agent as hga_component
+from custom_components.home_generative_agent.const import (
+    CONF_EMBEDDING_MODEL_PROVIDER,
+    CONF_FEATURE_MODEL_CONTEXT_SIZE,
+    CONF_FEATURE_MODEL_KEEPALIVE,
+    CONF_OLLAMA_EMBEDDING_KEEPALIVE,
+    DOMAIN,
+    KEEPALIVE_SENTINEL,
+    RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
+)
+from custom_components.home_generative_agent.core import fallback as fallback_module
+from custom_components.home_generative_agent.core.subentry_resolver import (
+    _apply_feature_model_to_options,
+)
+from custom_components.home_generative_agent.core.utils import configured_ollama_urls
+from custom_components.home_generative_agent.flows import feature_subentry_flow
+
+from .test_fallback_setup import (
+    FakeEmbeddings,
+    _capture_recheck,
+    _fallback_setup_data,
+    _patch_setup_dependencies,
+    _second_ollama,
+)
+
+FALLBACK_URL = "http://ollama-fallback:11434"
+
+
+def test_a_cold_load_has_a_minute() -> None:
+    """A 22 s load ran past 30 s right after a restart; the limit is a minute."""
+    assert fallback_module.EMBEDDING_CALL_TIMEOUT_S == 60.0
+    assert fallback_module._embedding_timeout(4) == 61.0
+
+
+@pytest.mark.parametrize(
+    "defaults",
+    [
+        feature_subentry_flow._default_model_data,
+        cast("Any", hga_component)._default_model_data,
+    ],
+)
+def test_an_ollama_embeddings_feature_defaults_to_a_keepalive(defaults: Any) -> None:
+    """The form offers the keep-alive, and no context size: that one is fixed."""
+    model_data = defaults("embedding", "ollama")
+
+    assert (
+        model_data[CONF_FEATURE_MODEL_KEEPALIVE]
+        == RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE
+    )
+    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in model_data
+
+
+@pytest.mark.parametrize("provider_type", ["openai", "gemini", "openai_compatible"])
+def test_no_other_embedding_provider_gets_a_keepalive(provider_type: str) -> None:
+    """Keep-alive is Ollama's."""
+    model_data = feature_subentry_flow._default_model_data("embedding", provider_type)
+
+    assert CONF_FEATURE_MODEL_KEEPALIVE not in model_data
+
+
+@pytest.mark.parametrize("keepalive", [0, 600, KEEPALIVE_SENTINEL])
+def test_the_stored_keepalive_reaches_the_options(keepalive: int) -> None:
+    """Zero (unload at once) and -1 (never unload) are values, not unset."""
+    options: dict[str, Any] = {}
+
+    _apply_feature_model_to_options(
+        options, "embedding", "ollama", {CONF_FEATURE_MODEL_KEEPALIVE: keepalive}
+    )
+
+    assert options[CONF_OLLAMA_EMBEDDING_KEEPALIVE] == keepalive
+
+
+def test_a_feature_saved_before_the_setting_names_no_keepalive() -> None:
+    """Nothing stored: the server's own default keeps applying."""
+    options: dict[str, Any] = {}
+
+    _apply_feature_model_to_options(options, "embedding", "ollama", {})
+
+    assert CONF_OLLAMA_EMBEDDING_KEEPALIVE not in options
+
+
+async def _keepalives_at_setup(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: int | None
+) -> dict[str, Any]:
+    """Set up with a primary and a fallback Ollama server; return each's keep-alive."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _fallback_setup_data()
+    data.options[CONF_EMBEDDING_MODEL_PROVIDER] = "ollama"
+    if keepalive is not None:
+        data.options[CONF_OLLAMA_EMBEDDING_KEEPALIVE] = keepalive
+    data.providers["ollama1"].data["settings"]["base_url"] = "http://ollama"
+    second = _second_ollama(FALLBACK_URL)
+    data.providers[second.entry_id] = second
+    data.fallback_chains["embedding"] = [data.providers["ollama1"], second]
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    monkeypatch.setattr(hga_component, "configured_ollama_urls", configured_ollama_urls)
+    seen: dict[str, Any] = {}
+
+    def _client(*_args: Any, base_url: str, **kwargs: Any) -> Any:
+        seen[base_url] = kwargs["keep_alive"]
+        return FakeEmbeddings(base_url)
+
+    monkeypatch.setattr(hga_component, "OllamaEmbeddings", _client)
+    _capture_recheck(monkeypatch)
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keepalive", [0, 600, KEEPALIVE_SENTINEL])
+async def test_every_ollama_embedding_server_gets_the_keepalive(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: int
+) -> None:
+    """The fallback server embeds with the same model, so it is kept as long."""
+    seen = await _keepalives_at_setup(hass, monkeypatch, keepalive)
+
+    assert seen == {"http://ollama": keepalive, FALLBACK_URL: keepalive}
+
+
+@pytest.mark.asyncio
+async def test_without_the_setting_no_keepalive_is_sent(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """None leaves the keep-alive out of the request (the server's default)."""
+    seen = await _keepalives_at_setup(hass, monkeypatch, None)
+
+    assert seen == {"http://ollama": None, FALLBACK_URL: None}
