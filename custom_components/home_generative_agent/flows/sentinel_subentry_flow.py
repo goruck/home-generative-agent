@@ -37,6 +37,9 @@ from ..const import (  # noqa: TID252
     CONF_SENTINEL_APPLIANCE_DURATION_MIN,
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     CONF_SENTINEL_AUTH_IP_RETENTION_DAYS,
+    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+    CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
     CONF_SENTINEL_AWAY_PLUGS,
@@ -120,6 +123,8 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_SENTINEL_TRIAGE_ENABLED,
     RECOMMENDED_SENTINEL_TRIAGE_MAX_PER_RUN,
     RECOMMENDED_SENTINEL_TRIAGE_TIMEOUT_SECONDS,
+    SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR_LIMIT,
+    SENTINEL_AUTO_EXECUTE_SERVICES,
     SENTINEL_AUTONOMY_LEVELS,
     SENTINEL_SEVERITIES,
     SUBENTRY_TYPE_SENTINEL,
@@ -131,8 +136,12 @@ from ..core.utils import (  # noqa: TID252
 )
 from ..sentinel.autonomy import (  # noqa: TID252
     MAX_OVERRIDE_TTL_MINUTES,
+    actions_per_hour,
+    allowed_action_services,
     autonomy_level,
+    dry_run,
     override_minutes,
+    service_option,
 )
 from .localization import async_common_translation
 
@@ -468,6 +477,10 @@ def _carry_basic_setup_survivors(
     if CONF_SENTINEL_AWAY_PLUG_DELAY_MIN in stored:
         data[CONF_SENTINEL_AWAY_PLUG_DELAY_MIN] = _away_plug_delay(stored)
 
+    # The dry run and what it may report are choices as the level is: a Basic
+    # re-run must not end a dry run, nor reset what it was allowed (#789).
+    _carry_actions(data, stored)
+
     # The outdoor temperature entity is picked by hand; no default rebuilds it
     # (#922).
     outdoor = stored.get(CONF_SENTINEL_OUTDOOR_TEMPERATURE_ENTITY)
@@ -524,6 +537,92 @@ def _autonomy_schema(payload: dict[str, Any]) -> dict[Any, Any]:
             default=_override_minutes(payload),
         ): NumberSelector(
             NumberSelectorConfig(min=1, max=MAX_OVERRIDE_TTL_MINUTES, step=1)
+        ),
+    }
+
+
+# The settings of the dry run of automatic actions (#789).
+_ACTION_KEYS = (
+    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+    CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
+)
+
+
+def _allowed_services(data: Mapping[str, Any]) -> list[str]:
+    """Return the allowlist in *data*, stored or as the form sent it."""
+    return allowed_action_services(
+        data.get(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES)
+    )
+
+
+def _actions_per_hour(data: Mapping[str, Any]) -> int:
+    """Return the hourly limit in *data*, within what the form offers."""
+    return actions_per_hour(data.get(CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR))
+
+
+def _normalize_actions(data: dict[str, Any]) -> None:
+    """Store the dry-run settings as the engine reads them."""
+    data[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = dry_run(
+        data.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)
+    )
+    # An emptied allowlist comes back as no key at all: store it empty.
+    data[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] = _allowed_services(data)
+    data[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] = _actions_per_hour(data)
+
+
+def _action_suggested(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """
+    Return what the dry-run fields are pre-filled with, whatever was stored.
+
+    Text a hand edit left for the dry run must not show the box ticked, and
+    the select takes its own option values, not the stored service names.
+    """
+    return {
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: dry_run(
+            payload.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)
+        ),
+        CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: [
+            service_option(service) for service in _allowed_services(payload)
+        ],
+        CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: _actions_per_hour(payload),
+    }
+
+
+def _carry_actions(data: dict[str, Any], stored: Mapping[str, Any]) -> None:
+    """Copy the stored dry-run settings into *data*, as the engine reads them."""
+    carried = {key: stored[key] for key in _ACTION_KEYS if key in stored}
+    if carried:
+        data.update(carried)
+        _normalize_actions(data)
+
+
+def _action_schema(payload: dict[str, Any]) -> dict[Any, Any]:
+    """Return the form fields for the dry run of automatic actions (#789)."""
+    return {
+        vol.Required(
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+            default=dry_run(payload.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)),
+        ): BooleanSelector(),
+        # Suggested, not a default: an emptied list must come back empty.
+        vol.Optional(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES): SelectSelector(
+            SelectSelectorConfig(
+                options=[
+                    service_option(service)
+                    for service in SENTINEL_AUTO_EXECUTE_SERVICES
+                ],
+                multiple=True,
+                mode=SelectSelectorMode.LIST,
+                translation_key="sentinel_auto_execute_allowed_services",
+            )
+        ),
+        vol.Required(
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
+            default=_actions_per_hour(payload),
+        ): NumberSelector(
+            NumberSelectorConfig(
+                min=1, max=SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR_LIMIT, step=1
+            )
         ),
     }
 
@@ -948,6 +1047,7 @@ class SentinelSubentryFlow(ConfigSubentryFlow):
                 ),
             ): BooleanSelector(),
             **_autonomy_schema(payload),
+            **_action_schema(payload),
             vol.Required(
                 CONF_SENTINEL_DAILY_DIGEST_ENABLED,
                 default=bool(
@@ -1338,6 +1438,7 @@ class SentinelSubentryFlow(ConfigSubentryFlow):
             suggested[CONF_SENTINEL_RUNTIME_OVERRIDE_TTL_MINUTES] = _override_minutes(
                 payload
             )
+            suggested.update(_action_suggested(payload))
             suggested[CONF_SENTINEL_CAMERA_ENTRY_LINKS] = _camera_entry_links_json(
                 payload
             )
@@ -1411,6 +1512,7 @@ class SentinelSubentryFlow(ConfigSubentryFlow):
             errors.setdefault("base", "pin_required")
 
         _normalize_autonomy(data)
+        _normalize_actions(data)
 
         raw_quiet_start = _raw_quiet_hour(data, CONF_SENTINEL_QUIET_HOURS_START)
         raw_quiet_end = _raw_quiet_hour(data, CONF_SENTINEL_QUIET_HOURS_END)
@@ -1465,6 +1567,7 @@ class SentinelSubentryFlow(ConfigSubentryFlow):
             error_suggested[CONF_SENTINEL_AUTONOMY_LEVEL] = _autonomy_level_str(
                 error_payload
             )
+            error_suggested.update(_action_suggested(error_payload))
             error_suggested[CONF_SENTINEL_CAMERA_ENTRY_LINKS] = (
                 _camera_entry_links_json(error_payload)
             )

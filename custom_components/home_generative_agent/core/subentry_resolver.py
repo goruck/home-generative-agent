@@ -74,6 +74,8 @@ from ..const import (  # noqa: TID252
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     CONF_SENTINEL_AUTH_IP_RETENTION_DAYS,
     CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+    CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     CONF_SENTINEL_AUTO_EXECUTION_ENABLED,
     CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
@@ -193,6 +195,11 @@ from ..const import (  # noqa: TID252
     SUBENTRY_TYPE_FEATURE,
     SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_SENTINEL,
+)
+from ..sentinel.autonomy import (  # noqa: TID252
+    actions_per_hour,
+    allowed_action_services,
+    dry_run,
 )
 from .db_utils import build_postgres_uri
 from .subentry_types import FeatureConfig, ModelProviderConfig, ProviderType
@@ -496,10 +503,22 @@ def _apply_sentinel_options(
         ),
     }
 
-    # Automatic actions are not offered yet (#789): a value an older build or
-    # a hand edit left in the entry options must not turn them on.
+    # Automatic actions run only as a dry run so far (#789): nothing turns
+    # live execution on, and the dry run and its settings are read from the
+    # Sentinel subentry alone, so a value an older build or a hand edit left
+    # in the entry options changes nothing.
     options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] = False
-    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = False
+    stored = dict(sentinel_subentry.data) if sentinel_subentry is not None else {}
+    # Read as the form stores them: a hand edit cannot widen what is allowed.
+    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = dry_run(
+        stored.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)
+    )
+    options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] = allowed_action_services(
+        stored.get(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES)
+    )
+    options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] = actions_per_hour(
+        stored.get(CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR)
+    )
 
     if sentinel_subentry is None:
         for key, value in {**sentinel_defaults, **autonomy_defaults}.items():

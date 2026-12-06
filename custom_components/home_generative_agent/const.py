@@ -302,9 +302,14 @@ CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR = (
     "sentinel_auto_execute_max_actions_per_hour"
 )
 RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: int = 5
+# The most the settings form lets the hourly limit be.
+SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR_LIMIT: int = 60
 
 CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES = "sentinel_auto_execute_allowed_services"
 RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: list[str] = []
+# Every service a built-in rule's action calls: what the settings form offers
+# for the allowlist. A rule that builds a new action adds its service here.
+SENTINEL_AUTO_EXECUTE_SERVICES: tuple[str, ...] = ("switch.turn_off",)
 
 CONF_SENTINEL_EXECUTION_IDEMPOTENCY_WINDOW_MINUTES = (
     "sentinel_execution_idempotency_window_minutes"

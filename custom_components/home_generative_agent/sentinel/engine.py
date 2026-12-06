@@ -31,6 +31,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     CONF_SENTINEL_AUTH_IP_RETENTION_DAYS,
     CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
     CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
     CONF_SENTINEL_AWAY_PLUGS,
@@ -955,6 +956,36 @@ class SentinelEngine:
         # reads as the default.
         return autonomy_level(self._options.get(CONF_SENTINEL_AUTONOMY_LEVEL))
 
+    def _warn_idle_dry_run(self) -> None:
+        """Say at start why a dry run that is on can report nothing (#789)."""
+        if not self._options.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE):
+            return
+        missing = [
+            text
+            for lacking, text in (
+                (
+                    self._base_autonomy_level() < MIN_AUTO_EXECUTE_LEVEL,
+                    "the configured autonomy level is under 2",
+                ),
+                (
+                    not self._options.get(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES),
+                    "no automatic action is allowed",
+                ),
+                (
+                    not _text_items(self._options.get(CONF_SENTINEL_AWAY_PLUGS)),
+                    "no plug is listed to watch while everyone is away",
+                ),
+            )
+            if lacking
+        ]
+        if missing:
+            LOGGER.warning(
+                "Sentinel's dry run of automatic actions is on for entry %s but "
+                "will report nothing: %s. See Sentinel's Advanced setup.",
+                self._entry_id,
+                "; ".join(missing),
+            )
+
     def autonomy_status(self) -> dict[str, Any]:
         """
         Return the level in force and when an override of it ends, if one does.
@@ -1800,6 +1831,7 @@ class SentinelEngine:
                 self._entry_id,
                 self._suppression.state.actions_stopped.get("at"),
             )
+        self._warn_idle_dry_run()
 
         # Subscribe to state-change events for relevant entity domains.
         unsub = self._hass.bus.async_listen(EVENT_STATE_CHANGED, self._on_state_changed)

@@ -10,14 +10,18 @@ the options yet (#789), so nothing here can act.
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 
+from custom_components.home_generative_agent import const
 from custom_components.home_generative_agent.const import (
     ACTION_POLICY_AUTO_EXECUTE,
     ACTION_POLICY_PROMPT_USER,
@@ -28,12 +32,14 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     CONF_SENTINEL_AUTO_EXECUTION_ENABLED,
     CONF_SENTINEL_AUTONOMY_LEVEL,
+    CONF_SENTINEL_AWAY_PLUGS,
     CONF_SENTINEL_DAILY_DIGEST_ENABLED,
     CONF_SENTINEL_DAILY_DIGEST_TIME,
     CONF_SENTINEL_ENABLED,
     CONF_SENTINEL_QUIET_HOURS_START,
     CONF_SENTINEL_RUNTIME_OVERRIDE_TTL_MINUTES,
     RECOMMENDED_SENTINEL_AUTONOMY_LEVEL,
+    SENTINEL_AUTO_EXECUTE_SERVICES,
     SUBENTRY_TYPE_SENTINEL,
 )
 from custom_components.home_generative_agent.core.subentry_resolver import (
@@ -43,6 +49,7 @@ from custom_components.home_generative_agent.flows.sentinel_subentry_flow import
     _default_payload,
     _normalize_autonomy,
 )
+from custom_components.home_generative_agent.sentinel.autonomy import service_option
 from custom_components.home_generative_agent.sentinel.execution import (
     SentinelExecutionService,
 )
@@ -799,30 +806,124 @@ def test_an_older_installs_level_is_kept() -> None:
 
 
 def test_an_older_setting_cannot_turn_automatic_actions_on() -> None:
-    """A value left in the entry options does not enable them (#789)."""
+    """A value left in the entry options enables nothing, dry run included (#789)."""
     options = _resolved(
         {CONF_SENTINEL_ENABLED: True},
         {
             CONF_SENTINEL_AUTO_EXECUTION_ENABLED: True,
             CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch"],
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 500,
         },
     )
     assert options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] is False
     assert options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == []
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 5
 
 
-def test_auto_execution_is_not_set_by_the_subentry() -> None:
-    """Automatic actions are not offered yet, so nothing turns them on."""
+def test_the_subentry_turns_on_the_dry_run_and_never_live_execution() -> None:
+    """The dry run and its settings are read; live execution stays off."""
     options = _resolved(
         {
             CONF_SENTINEL_ENABLED: True,
             CONF_SENTINEL_AUTO_EXECUTION_ENABLED: True,
             CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off"],
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 3,
         },
         {},
     )
-    assert not options.get(CONF_SENTINEL_AUTO_EXECUTION_ENABLED)
-    assert not options.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)
+    assert options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] is False
+    assert options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == ["switch.turn_off"]
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 3
+
+
+@pytest.mark.parametrize("stored", ["true", 1, "off", None, ["x"]])
+def test_only_a_stored_true_is_a_dry_run(stored: object) -> None:
+    """Text or a number a hand edit left does not turn the dry run on."""
+    options = _resolved(
+        {CONF_SENTINEL_ENABLED: True, CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: stored}, {}
+    )
+    assert options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+
+
+def test_no_sentinel_means_no_dry_run() -> None:
+    """With Sentinel not set up, an older entry option starts no dry run."""
+    entry = DummyEntry(
+        options={
+            CONF_SENTINEL_AUTO_EXECUTION_ENABLED: True,
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off"],
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 30,
+        }
+    )
+    options = resolve_runtime_options(entry)  # type: ignore[arg-type]
+    assert options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] is False
+    assert options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == []
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 5
+
+
+def test_the_resolved_dry_run_reports_and_the_gate_would_not_act_without_it() -> None:
+    """What the form stores is what the gate reads: a dry run, nothing live."""
+    stored = {
+        CONF_SENTINEL_ENABLED: True,
+        CONF_SENTINEL_AUTO_EXECUTION_ENABLED: True,
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+        CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off"],
+    }
+    finding = replace(
+        _make_finding(triggering_entities=["switch.drier"]),
+        actions=(FindingAction("switch.turn_off", ("switch.drier",)),),
+    )
+    snapshot = _make_snapshot(entity_id="switch.drier", last_changed=_RECENT)
+
+    dry = SentinelExecutionService(_resolved(stored, {}))
+    result = dry.evaluate_canary(finding, snapshot, 2, _NOW)
+    assert result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+
+    # The same settings with the dry run off: live execution is not on.
+    live = SentinelExecutionService(
+        _resolved({**stored, CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: False}, {})
+    )
+    result = live.evaluate_canary(finding, snapshot, 2, _NOW)
+    assert result.action_policy_path == ACTION_POLICY_PROMPT_USER
+    assert result.block_reason == "auto_execution_disabled"
+
+
+@pytest.mark.parametrize(
+    ("stored", "services", "limit"),
+    [
+        (
+            {CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch", "lock.lock"]},
+            [],
+            5,
+        ),
+        (
+            {
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: [
+                    "switch",
+                    "switch.turn_off",
+                ]
+            },
+            ["switch.turn_off"],
+            5,
+        ),
+        ({CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: "switch.turn_off"}, [], 5),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 100000}, [], 60),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 0}, [], 5),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: "many"}, [], 5),
+    ],
+)
+def test_a_hand_edit_cannot_widen_what_the_gate_reads(
+    stored: dict[str, Any], services: list[str], limit: int
+) -> None:
+    """A whole domain or a limit past the form's is not passed to the gate."""
+    options = _resolved({CONF_SENTINEL_ENABLED: True, **stored}, {})
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == services
+    assert options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == limit
 
 
 # ---------------------------------------------------------------------------
@@ -1136,3 +1237,259 @@ async def test_the_form_shows_legacy_values_as_they_run(hass: HomeAssistant) -> 
     }
     assert suggested[CONF_SENTINEL_AUTONOMY_LEVEL] == "0"
     assert suggested[CONF_SENTINEL_RUNTIME_OVERRIDE_TTL_MINUTES] == 5
+
+
+# ---------------------------------------------------------------------------
+# Options form: the dry run of automatic actions (#789)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_form_stores_the_dry_run_settings(hass: HomeAssistant) -> None:
+    """The dry run, the allowed actions and the limit are stored as read."""
+    flow = _make_sentinel_flow_for_mode(hass, DummyEntry())
+    result = await flow.async_step_settings(
+        _settings(
+            **{
+                CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch_turn_off"],
+                CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 7.0,
+            }
+        )
+    )
+    assert result.get("type") == "create_entry"
+    data = result.get("data") or {}
+    assert data[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == ["switch.turn_off"]
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 7
+    assert CONF_SENTINEL_AUTO_EXECUTION_ENABLED not in data
+
+
+@pytest.mark.asyncio
+async def test_the_form_left_alone_allows_nothing(hass: HomeAssistant) -> None:
+    """An emptied allowlist comes back as no key: it is stored empty."""
+    flow = _make_sentinel_flow_for_mode(hass, DummyEntry())
+    result = await flow.async_step_settings(_settings())
+    data = result.get("data") or {}
+    assert data[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == []
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("given", "services", "limit"),
+    [
+        (
+            {CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch", "lock.unlock"]},
+            [],
+            5,
+        ),
+        (
+            {
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: [
+                    "switch.turn_off",
+                    "switch.turn_off",
+                    7,
+                ]
+            },
+            ["switch.turn_off"],
+            5,
+        ),
+        ({CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: "switch.turn_off"}, [], 5),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 9999}, [], 60),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 0}, [], 5),
+        ({CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: "x"}, [], 5),
+    ],
+)
+async def test_the_form_stores_only_what_it_offers(
+    hass: HomeAssistant, given: dict[str, Any], services: list[str], limit: int
+) -> None:
+    """A whole domain, an unknown service or a limit out of range is not kept."""
+    flow = _make_sentinel_flow_for_mode(hass, DummyEntry())
+    result = await flow.async_step_settings(_settings(**given))
+    data = result.get("data") or {}
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == services
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == limit
+
+
+@pytest.mark.asyncio
+async def test_the_form_opens_and_saves_over_hand_edited_settings(
+    hass: HomeAssistant,
+) -> None:
+    """Stored values the form does not offer do not make its own save fail."""
+    existing = DummySubentry(
+        "sent1",
+        SUBENTRY_TYPE_SENTINEL,
+        "Sentinel",
+        {
+            **_default_payload(),
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: "yes",
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch", "switch.turn_off"],
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: "many",
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries[existing.subentry_id] = existing
+    flow = _make_sentinel_flow_for_mode(hass, entry)
+    form = await flow.async_step_settings()
+    schema = cast("Any", form).get("data_schema")
+    assert schema is not None
+    suggested = {
+        key.schema: key.description["suggested_value"]
+        for key in schema.schema
+        if key.description and "suggested_value" in key.description
+    }
+    # The select is pre-filled with its own option, which has no dot.
+    assert suggested[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == ["switch_turn_off"]
+    assert suggested[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 5
+    assert suggested[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+    validated = schema(suggested)
+    assert validated[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is False
+
+
+@pytest.mark.asyncio
+async def test_basic_setup_keeps_the_dry_run(hass: HomeAssistant) -> None:
+    """A Basic re-run does not end a dry run or reset what it may report."""
+    existing = DummySubentry(
+        "sent1",
+        SUBENTRY_TYPE_SENTINEL,
+        "Sentinel",
+        {
+            CONF_SENTINEL_ENABLED: True,
+            CONF_SENTINEL_AUTONOMY_LEVEL: 2,
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off", "switch"],
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 2,
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries[existing.subentry_id] = existing
+    flow = _make_sentinel_flow_for_mode(hass, entry)
+    updates: list[Any] = []
+    flow.async_update_and_abort = lambda *_a, **kw: (  # type: ignore[assignment]
+        updates.append(kw) or {"type": "abort", "reason": "reconfigure_successful"}
+    )
+    await flow.async_step_setup_mode({"setup_mode": "basic"})
+    await flow.async_step_basic_settings(
+        {
+            CONF_SENTINEL_ENABLED: True,
+            CONF_SENTINEL_DAILY_DIGEST_ENABLED: False,
+            CONF_SENTINEL_DAILY_DIGEST_TIME: "08:00:00",
+        }
+    )
+    data = updates[0]["data"]
+    assert data[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == ["switch.turn_off"]
+    assert data[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 2
+    assert CONF_SENTINEL_AUTO_EXECUTION_ENABLED not in data
+
+
+# Home Assistant's rule for a translation key (script/hassfest/translations.py).
+_TRANSLATION_KEY = re.compile(r"^(?!.+[_-]{2})(?![_-])[a-z0-9-_]+(?<![_-])$")
+
+
+@pytest.mark.asyncio
+async def test_the_form_after_an_error_keeps_the_dry_run_settings(
+    hass: HomeAssistant,
+) -> None:
+    """A save refused for another field shows the dry-run settings again."""
+    flow = _make_sentinel_flow_for_mode(hass, DummyEntry())
+    form = await flow.async_step_settings(
+        _settings(
+            **{
+                CONF_SENTINEL_QUIET_HOURS_START: "22",
+                CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch_turn_off"],
+                CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 9999,
+            }
+        )
+    )
+    assert form.get("errors") == {"base": "quiet_hours_incomplete"}
+    schema = cast("Any", form).get("data_schema")
+    suggested = {
+        key.schema: key.description["suggested_value"]
+        for key in schema.schema
+        if key.description and "suggested_value" in key.description
+    }
+    assert suggested[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    assert suggested[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == ["switch_turn_off"]
+    assert suggested[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] == 60
+    assert schema(suggested)[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] == [
+        "switch_turn_off"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("options", "said"),
+    [
+        (
+            {CONF_SENTINEL_AUTONOMY_LEVEL: 1},
+            "level is under 2; no automatic action is allowed; no plug is listed",
+        ),
+        (
+            {
+                CONF_SENTINEL_AUTONOMY_LEVEL: 2,
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off"],
+            },
+            "will report nothing: no plug is listed",
+        ),
+        (
+            {
+                CONF_SENTINEL_AUTONOMY_LEVEL: 2,
+                CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch.turn_off"],
+                CONF_SENTINEL_AWAY_PLUGS: ["switch.drier"],
+            },
+            None,
+        ),
+    ],
+)
+def test_a_dry_run_that_can_report_nothing_says_so(
+    options: dict[str, Any], said: str | None, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Dry run on with no level, action or plug is said once in the log."""
+    engine = _make_engine({CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True, **options})
+    engine._warn_idle_dry_run()
+    if said is None:
+        assert "dry run" not in caplog.text
+    else:
+        assert said in caplog.text
+    caplog.clear()
+    _make_engine(options)._warn_idle_dry_run()
+    assert "dry run" not in caplog.text
+
+
+def test_the_dry_run_line_counts_the_devices_past_the_first_six() -> None:
+    """A long plug list does not make the push too large to send."""
+    plugs = tuple(f"switch.plug_{n}" for n in range(9))
+    line = canary_line([FindingAction("switch.turn_off", plugs)], None)
+    assert "Plug 5" in line
+    assert "Plug 6" not in line
+    assert "3" in line
+
+
+def test_every_offered_service_is_one_a_rule_calls_and_has_a_label() -> None:
+    """The allowlist offers switch.turn_off, named in every language file."""
+    assert SENTINEL_AUTO_EXECUTE_SERVICES == ("switch.turn_off",)
+    root = Path(const.__file__).parent
+    files = [root / "strings.json", *sorted((root / "translations").glob("*.json"))]
+    assert len(files) > 1
+    for path in files:
+        strings = json.loads(path.read_text(encoding="utf-8"))
+        options = strings["selector"]["sentinel_auto_execute_allowed_services"][
+            "options"
+        ]
+        assert set(options) == {
+            service_option(service) for service in SENTINEL_AUTO_EXECUTE_SERVICES
+        }, path.name
+        # What Hassfest takes as a translation key: no dot.
+        for values in strings["selector"].values():
+            for option in values.get("options", {}):
+                assert _TRANSLATION_KEY.match(option), (path.name, option)
+        labels = strings["config_subentries"]["sentinel"]["step"]["settings"]["data"]
+        for key in (
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+            CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+            CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
+        ):
+            assert labels.get(key), (path.name, key)
