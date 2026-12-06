@@ -1505,6 +1505,8 @@ def test_a_dry_run_report_for_a_trip_that_ended_is_not_kept() -> None:
     ("would_execute", "sent", "again"),
     [
         (True, True, []),
+        # A notifier that reports nothing did not drop it.
+        (True, None, []),
         # The notifier dropped the push: nobody saw the line.
         (True, False, [_DRIER]),
         # No dry-run line on the alert: it stays a standing alert.
@@ -1514,7 +1516,7 @@ def test_a_dry_run_report_for_a_trip_that_ended_is_not_kept() -> None:
 )
 def test_the_engine_notes_only_a_dry_run_alert_that_went_out(
     would_execute: bool | None,  # noqa: FBT001
-    sent: bool,  # noqa: FBT001
+    sent: bool | None,  # noqa: FBT001
     again: list[str],
 ) -> None:
     """The plug is held back only once its dry-run line reached the user."""
@@ -1549,3 +1551,44 @@ def test_a_reported_plug_turned_off_while_the_trip_is_paused_is_reported() -> No
     paused = {"person.ann": "unknown"}
     assert _reported(rule, 20, people=paused, plugs={_DRIER: "off"}, left=20) == []
     assert _reported(rule, 30, left=30) == [_DRIER]
+
+
+def test_a_reported_plug_off_and_on_between_two_runs_is_reported() -> None:
+    """No snapshot shows the plug off: the state event does."""
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    engine._on_state_changed(_state_event(_DRIER, "off", old="on"))
+    engine._on_state_changed(_state_event(_DRIER, "on"))
+
+    assert _reported(rule, 11) == [_DRIER]
+
+
+def test_a_plug_off_and_on_while_its_alert_was_prepared_is_not_held_back() -> None:
+    """The alert was about the plug before it went off: on again is new."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+
+    rule.note_off(_DRIER)
+    rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+    assert _reported(rule, 11) == [_DRIER]
+    # The next alert, with no off in between, is the one that holds it back.
+    _dry_run_reports(rule, 12)
+    assert _reported(rule, 13) == []
+
+
+def test_a_change_of_level_forgets_what_the_dry_run_reported() -> None:
+    """With the dry run stopped, a plug still on is a standing alert again."""
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+    assert _reported(rule, 11) == []
+
+    engine.set_autonomy_level("plug-entry", 0)
+
+    assert _reported(rule, 12) == [_DRIER]

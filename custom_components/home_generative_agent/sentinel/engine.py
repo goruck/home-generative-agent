@@ -781,6 +781,10 @@ class SentinelEngine:
         _AUTONOMY_OVERRIDES[entry_id] = (level, expires_at)
         _OVERRIDE_BASES[entry_id] = base_level
         self._set_actions_stopped(level, base_level)
+        # What the dry run reported is forgotten with any change of level: a
+        # plug it left out is a standing alert again once the dry run stops,
+        # and is reported again when it resumes.
+        self._plug_rule.forget_dry_run()
         # Level 0 silences every finding alert until it ends: say so louder.
         LOGGER.log(
             logging.WARNING if level == 0 else logging.INFO,
@@ -2078,6 +2082,9 @@ class SentinelEngine:
             # When this was reported, not when the state last changed: a
             # person can come home with no change of state (#1140).
             self._plug_rule.note_home(new_state.last_updated, entity_id)
+        if new_state.state == "off" and entity_id in self._plug_rule.plugs:
+            # Told now: off and on again between two runs is in no snapshot.
+            self._plug_rule.note_off(entity_id)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id

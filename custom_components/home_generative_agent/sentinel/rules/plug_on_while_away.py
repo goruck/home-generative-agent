@@ -109,6 +109,9 @@ class PlugOnWhileAwayRule:
         # execution would have left them off, so they are not reported again
         # until they have been off, or the trip ends.
         self._dry_run_reported: set[str] = set()
+        # Listed plugs seen turning off since the last run began: a finding
+        # built before that no longer says what the plug is doing.
+        self._turned_off: set[str] = set()
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
@@ -155,7 +158,26 @@ class PlugOnWhileAwayRule:
         """
         started = self._away_since
         if started is not None and started.isoformat() == away_since:
-            self._dry_run_reported.update(entity_id.lower() for entity_id in entity_ids)
+            # Not one turned off while its alert was prepared: if it is on
+            # again, that is a new report.
+            self._dry_run_reported.update(
+                {entity_id.lower() for entity_id in entity_ids} - self._turned_off
+            )
+
+    def note_off(self, entity_id: str) -> None:
+        """
+        Record that a listed plug turned off, from the engine's state events.
+
+        A plug off and on again between two runs, which no snapshot shows, is
+        reported again as live execution would act on it again.
+        """
+        entity_id = entity_id.lower()
+        self._dry_run_reported.discard(entity_id)
+        self._turned_off.add(entity_id)
+
+    def forget_dry_run(self) -> None:
+        """Forget what the dry run reported: its plugs are reported as before."""
+        self._dry_run_reported.clear()
 
     def _end_trip(self) -> None:
         self._away_since = None
@@ -181,14 +203,17 @@ class PlugOnWhileAwayRule:
             dt_util.parse_datetime(snapshot["derived"]["now"]) or dt_util.utcnow()
         )
         self.evaluated_at = now
-        # A reported plug that has been off since would have been turned on
-        # again after a real action: it is reported like any other. Read on
-        # every run, so one turned off while the trip is paused counts.
-        self._dry_run_reported -= {
-            entity["entity_id"]
-            for entity in snapshot["entities"]
-            if entity["state"] == STATE_OFF
-        }
+        self._turned_off.clear()
+        if self._dry_run_reported:
+            # A reported plug that has been off since would have been turned
+            # on again after a real action: it is reported like any other.
+            # Read on every run, so one turned off while the trip is paused
+            # counts, and one whose state event was missed.
+            self._dry_run_reported -= {
+                entity["entity_id"]
+                for entity in snapshot["entities"]
+                if entity["state"] == STATE_OFF
+            }
         if not self._known_empty(snapshot, now) or self._away_since is None:
             return []
         away = now - self._away_since
