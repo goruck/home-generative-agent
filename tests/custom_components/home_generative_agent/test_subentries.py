@@ -6399,32 +6399,81 @@ async def test_feature_flow_accepts_model_pulled_while_form_open(
     assert result.get("type") == "abort"
 
 
+async def _embedding_keepalive_field(flow: FeatureSubentryFlow) -> Any:
+    """Return the keep-alive field of the Embeddings model form."""
+    await flow.async_step_user()
+    await flow.async_step_embedding({"model_provider_id": "prov1"})
+    form = await flow.async_step_feature_model()
+    fields = {str(key): key for key in cast("Any", form)["data_schema"].schema}
+    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in fields
+    return fields[CONF_FEATURE_MODEL_KEEPALIVE]
+
+
 @pytest.mark.asyncio
-async def test_embedding_feature_form_offers_and_saves_a_keepalive(
+async def test_embedding_keepalive_is_empty_until_set(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An Ollama Embeddings feature has a keep-alive and no context size (#1151)."""
+    """A save for another reason stores no keep-alive (#1151)."""
     _serve_ollama(monkeypatch, {"http://ollama:11434": ["mxbai-embed-large:latest"]})
     entry, feature = _ollama_embedding_entry()
     flow = _thinking_flow(hass, entry, feature)
-    await flow.async_step_user()
-    await flow.async_step_embedding({"model_provider_id": "prov1"})
 
-    form = await flow.async_step_feature_model()
-    fields = {str(key): key for key in cast("Any", form)["data_schema"].schema}
+    field = await _embedding_keepalive_field(flow)
     result = await flow.async_step_feature_model(
+        {CONF_FEATURE_MODEL_NAME: "mxbai-embed-large"}
+    )
+
+    assert field.default is vol.UNDEFINED
+    assert (field.description or {}).get("suggested_value") is None
+    assert result.get("type") == "abort"
+    assert CONF_FEATURE_MODEL_KEEPALIVE not in feature.data[CONF_FEATURE_MODEL]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keepalive", [0, -1, 600])
+async def test_embedding_keepalive_is_saved_and_shown_again(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch, keepalive: int
+) -> None:
+    """Zero (unload at once) comes back as zero, not as a default."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": ["mxbai-embed-large:latest"]})
+    entry, feature = _ollama_embedding_entry()
+    flow = _thinking_flow(hass, entry, feature)
+    await _embedding_keepalive_field(flow)
+    await flow.async_step_feature_model(
         {
             CONF_FEATURE_MODEL_NAME: "mxbai-embed-large",
-            CONF_FEATURE_MODEL_KEEPALIVE: -1,
+            CONF_FEATURE_MODEL_KEEPALIVE: keepalive,
         }
     )
 
-    assert fields[CONF_FEATURE_MODEL_KEEPALIVE].default() == 300
-    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in fields
-    assert result.get("type") == "abort"
+    field = await _embedding_keepalive_field(_thinking_flow(hass, entry, feature))
+
     saved = feature.data[CONF_FEATURE_MODEL]
-    assert saved[CONF_FEATURE_MODEL_KEEPALIVE] == -1
+    assert saved[CONF_FEATURE_MODEL_KEEPALIVE] == keepalive
     assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in saved
+    assert field.description == {"suggested_value": keepalive}
+
+
+@pytest.mark.asyncio
+async def test_clearing_the_embedding_keepalive_sends_none_again(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An emptied field goes back to the server's own default."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": ["mxbai-embed-large:latest"]})
+    entry, feature = _ollama_embedding_entry()
+    feature.data = {
+        **feature.data,
+        CONF_FEATURE_MODEL: {
+            CONF_FEATURE_MODEL_NAME: "mxbai-embed-large",
+            CONF_FEATURE_MODEL_KEEPALIVE: 600,
+        },
+    }
+    flow = _thinking_flow(hass, entry, feature)
+    await _embedding_keepalive_field(flow)
+
+    await flow.async_step_feature_model({CONF_FEATURE_MODEL_NAME: "mxbai-embed-large"})
+
+    assert CONF_FEATURE_MODEL_KEEPALIVE not in feature.data[CONF_FEATURE_MODEL]
 
 
 @pytest.mark.asyncio

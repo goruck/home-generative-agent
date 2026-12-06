@@ -1648,8 +1648,8 @@ def with_member_configurable(
 # answers in well under a second; this leaves room for loading the model into
 # memory first. That took 22 s on a 12 GB GPU and more than the first limit of
 # 30 s right after a restart, with other models loading (#1151), so a frozen
-# server now costs a turn a minute. A call with many texts gets more time for
-# each. A call through
+# server with no fallback now costs a minute, again each time its hold below
+# has run out. A call with many texts gets more time for each. A call through
 # the store runs in the store's own task, so a caller's shorter limit only
 # stops it waiting. A direct caller with a limit no longer than this (the
 # camera caption scan, the embedding-size probe) cancels the call itself:

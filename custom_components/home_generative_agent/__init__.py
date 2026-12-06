@@ -226,7 +226,6 @@ from .const import (
     RECOMMENDED_OLLAMA_CHAT_KEEPALIVE,
     RECOMMENDED_OLLAMA_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
-    RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
     RECOMMENDED_OLLAMA_EMBEDDING_MODEL,
     RECOMMENDED_OLLAMA_REASONING,
     RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
@@ -1655,13 +1654,11 @@ def _default_model_data(category: str, provider_type: str) -> dict[str, Any]:
             "vlm": RECOMMENDED_OLLAMA_VLM_KEEPALIVE,
             "summarization": RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
             "sentinel": RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
-            "embedding": RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
         }
         keepalive = keepalive_map.get(category)
         if keepalive is not None:
             model_data[CONF_FEATURE_MODEL_KEEPALIVE] = keepalive
-        # The embedding model's context size is fixed (EMBEDDING_MODEL_CTX).
-        if category in keepalive_map and category != "embedding":
+        if category in keepalive_map:
             model_data[CONF_FEATURE_MODEL_CONTEXT_SIZE] = (
                 RECOMMENDED_OLLAMA_CONTEXT_SIZE
             )
@@ -3285,7 +3282,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     )
 
     # Unset, no keep-alive is sent and the server's own default applies (#1151).
-    ollama_embedding_keepalive = options.get(CONF_OLLAMA_EMBEDDING_KEEPALIVE)
+    # The form stores a float, and the client takes whole seconds only: 300.5
+    # would fail every Ollama embedding client's validation.
+    stored_embedding_keepalive = options.get(CONF_OLLAMA_EMBEDDING_KEEPALIVE)
+    ollama_embedding_keepalive = (
+        int(stored_embedding_keepalive)
+        if isinstance(stored_embedding_keepalive, (int, float))
+        and not isinstance(stored_embedding_keepalive, bool)
+        else None
+    )
 
     def _build_ollama_embeddings(url: str) -> OllamaEmbeddings | None:
         """Build Ollama embeddings at ``url``, or None if the client fails."""

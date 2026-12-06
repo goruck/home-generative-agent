@@ -3447,9 +3447,15 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             async with asyncio.timeout(_TOOL_INDEX_DELTA_TIMEOUT_S):
                 await gather_store_puts_in_chunks(index_tasks)
         except Exception as err:
-            if isinstance(err, EmbeddingsUnavailableError):
-                # Down, held or timed out: the chain logged why (#969).
-                _LOGGER.debug("Tool index top-up skipped; retrying next turn: %s", err)
+            if isinstance(err, (EmbeddingsUnavailableError, TimeoutError)):
+                # Down, held or timed out: the chain logged why (#969). Or
+                # past this write's own budget, shorter than a provider's
+                # limit: a model still loading (#1151), which the store's task
+                # goes on waiting for.
+                _LOGGER.debug(
+                    "Tool index top-up skipped; retrying next turn: %s",
+                    err or type(err).__name__,
+                )
             else:
                 _LOGGER.exception("Tool index top-up write failed; retrying next turn")
             # Terminal sensor signal: retrieval still serves the pre-delta

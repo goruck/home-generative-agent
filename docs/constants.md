@@ -164,7 +164,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 |---|---|---|
 | `RECOMMENDED_EMBEDDING_MODEL_PROVIDER` | `ollama` | Default provider for embeddings |
 | `RECOMMENDED_OLLAMA_EMBEDDING_MODEL` | `mxbai-embed-large` | Ollama embedding model |
-| `RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE` | `300` (s) | Seconds to keep the Ollama embedding model loaded. Sent only once the Embeddings feature has saved a value; until then the server's own default applies |
+| `CONF_OLLAMA_EMBEDDING_KEEPALIVE` | *(unset)* | Seconds to keep the Ollama embedding model loaded (0 to 900, or -1 to never unload). No default: while unset no keep-alive is sent and the server's own applies |
 | `RECOMMENDED_OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | OpenAI embedding model |
 | `RECOMMENDED_GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_EMBEDDING_MODEL` | `text-embedding-3-small` | OpenAI-compatible embedding model |
