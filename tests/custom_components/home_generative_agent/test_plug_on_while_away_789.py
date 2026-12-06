@@ -9,9 +9,10 @@ the action gate will see once they are on.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import voluptuous as vol
@@ -21,8 +22,10 @@ from pytest_homeassistant.common import async_fire_time_changed
 from custom_components.home_generative_agent.const import (
     ACTION_POLICY_AUTO_EXECUTE,
     ACTION_POLICY_PROMPT_USER,
+    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
     CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
     CONF_SENTINEL_AUTO_EXECUTION_ENABLED,
+    CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
     CONF_SENTINEL_AWAY_PLUGS,
     CONF_SENTINEL_DAILY_DIGEST_ENABLED,
@@ -97,19 +100,21 @@ def _entity(entity_id: str, state: str, changed: datetime) -> dict[str, Any]:
     }
 
 
-def _snapshot(
+def _snapshot(  # noqa: PLR0913
     minutes: int,
     *,
     people: dict[str, str] | None = None,
     plugs: dict[str, str] | None = None,
     left: int = 0,
     start: datetime = _START,
+    switched: int | None = None,
 ) -> FullStateSnapshot:
     """
     Return the home *minutes* after *start*.
 
     The people last changed *left* minutes after *start* (when they left, for
-    people away); the plugs three hours before it.
+    people away); the plugs three hours before it, or *switched* minutes
+    after it.
     """
     now = start + timedelta(minutes=minutes)
     people = {"person.ann": "not_home"} if people is None else people
@@ -119,7 +124,14 @@ def _snapshot(
         _entity(person, state, start + timedelta(minutes=left))
         for person, state in people.items()
     ] + [
-        _entity(plug, state, start - timedelta(hours=3))
+        _entity(
+            plug,
+            state,
+            start
+            + (
+                timedelta(hours=-3) if switched is None else timedelta(minutes=switched)
+            ),
+        )
         for plug, state in plugs.items()
     ]
     return validate_snapshot(
@@ -433,8 +445,6 @@ def test_a_plug_home_assistant_no_longer_hears_from_is_not_acted_on(
 
 def test_an_ordinary_finding_is_still_judged_by_its_age() -> None:
     """Only a rule that says so skips the age test."""
-    from dataclasses import replace  # noqa: PLC0415
-
     finding = replace(
         _rule(delay_min=0).evaluate(_snapshot(0))[0], standing_condition=False
     )
@@ -1402,3 +1412,238 @@ def test_plug_alerts_come_after_the_event_groups() -> None:
     )
     output = SentinelCorrelator().correlate([plug, door, network])
     assert output == [network, door, plug]
+
+
+# ---------------------------------------------------------------------------
+# The dry run reports a plug once per trip (#789)
+# ---------------------------------------------------------------------------
+
+
+def _reported(rule: PlugOnWhileAwayRule, minutes: int, **snapshot: Any) -> list[str]:
+    """Return the plugs the rule reports *minutes* into the trip."""
+    return [
+        entity_id
+        for finding in rule.evaluate(_snapshot(minutes, **snapshot))
+        for entity_id in finding.triggering_entities
+    ]
+
+
+def _dry_run_reports(rule: PlugOnWhileAwayRule, minutes: int, **snapshot: Any) -> None:
+    """Report what is on *minutes* into the trip, as a delivered dry run does."""
+    for finding in rule.evaluate(_snapshot(minutes, **snapshot)):
+        rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+
+def test_a_plug_the_dry_run_reported_is_not_reported_again_on_the_trip() -> None:
+    """Live would have turned it off: its alert could not come back."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 11) == []
+    assert _reported(rule, 300) == []
+
+
+def test_a_plug_not_reported_by_a_dry_run_keeps_coming_back() -> None:
+    """An ordinary alert is a standing one, as before."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+
+    assert _reported(rule, 10) == [_DRIER]
+    assert _reported(rule, 300) == [_DRIER]
+
+
+def test_the_next_trip_reports_the_plug_again() -> None:
+    """A new trip with the plug still on is a new report."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    rule.evaluate(_snapshot(20, people={"person.ann": "home"}, left=20))
+    rule.evaluate(_snapshot(30, left=30))
+
+    assert _reported(rule, 39, left=30) == []
+    assert _reported(rule, 40, left=30) == [_DRIER]
+
+
+def test_another_plug_in_the_room_is_reported_without_the_first() -> None:
+    """Only the plug not yet reported is named, and it gets its own action."""
+    iron = "switch.iron"
+    rule = _rule(delay_min=10, plugs=(_DRIER, iron))
+    rule.evaluate(_snapshot(0, plugs={_DRIER: "on", iron: "off"}))
+    _dry_run_reports(rule, 10, plugs={_DRIER: "on", iron: "off"})
+
+    findings = rule.evaluate(_snapshot(20, plugs={_DRIER: "on", iron: "on"}))
+
+    assert [f.triggering_entities for f in findings] == [[iron]]
+    assert findings[0].actions[0].entity_ids == (iron,)
+
+
+def test_a_dry_run_report_for_a_trip_that_ended_is_not_kept() -> None:
+    """The finding was built on a trip that is over: the new trip reports it."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+    rule.evaluate(_snapshot(20, people={"person.ann": "home"}, left=20))
+    rule.evaluate(_snapshot(30, left=30))
+
+    rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+    assert _reported(rule, 40, left=30) == [_DRIER]
+
+
+@pytest.mark.parametrize(
+    ("would_execute", "sent", "again"),
+    [
+        (True, True, []),
+        # A notifier that reports nothing did not drop it.
+        (True, None, []),
+        # The notifier dropped the push: nobody saw the line.
+        (True, False, [_DRIER]),
+        # No dry-run line on the alert: it stays a standing alert.
+        (False, True, [_DRIER]),
+        (None, True, [_DRIER]),
+    ],
+)
+def test_the_engine_notes_only_a_dry_run_alert_that_went_out(
+    would_execute: bool | None,  # noqa: FBT001
+    sent: bool | None,  # noqa: FBT001
+    again: list[str],
+) -> None:
+    """The plug is held back only once its dry-run line reached the user."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTONOMY_LEVEL: 2,
+        },
+    )
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+
+    engine._note_dry_run_sent(finding, would_execute=would_execute, sent=sent)
+
+    assert _reported(rule, 20) == again
+
+
+def test_the_engine_notes_no_dry_run_for_another_rules_finding() -> None:
+    """Another rule's finding naming a listed plug holds nothing back."""
+    engine = _engine(object(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    finding = replace(rule.evaluate(_snapshot(10))[0], type="other_rule")
+
+    engine._note_dry_run_sent(finding, would_execute=True, sent=True)
+
+    assert _reported(rule, 20) == [_DRIER]
+
+
+def test_a_reported_plug_that_was_off_and_is_on_again_is_reported() -> None:
+    """After a real action, a plug turned on again would be acted on again."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 20, plugs={_DRIER: "off"}, switched=15) == []
+    assert _reported(rule, 30, switched=25) == [_DRIER]
+
+
+def test_a_reported_plug_off_and_on_between_two_runs_is_reported() -> None:
+    """No run saw it off: its last change says it was."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 11) == []
+    assert _reported(rule, 12, switched=11) == [_DRIER]
+
+
+def test_a_plug_off_and_on_while_its_alert_was_prepared_is_not_held_back() -> None:
+    """The alert was about the plug as the run saw it: on again is new."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+
+    rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+    assert _reported(rule, 11, switched=10) == [_DRIER]
+    # The next alert, with no change after it, is the one that holds it back.
+    _dry_run_reports(rule, 12, switched=10)
+    assert _reported(rule, 13, switched=10) == []
+
+
+def test_a_reported_plug_turned_off_and_on_while_the_trip_is_paused() -> None:
+    """A pause keeps the trip, not a plug that changed during it."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    paused = {"person.ann": "unknown"}
+    assert _reported(rule, 20, people=paused, left=20) == []
+    assert _reported(rule, 30, left=30, switched=25) == [_DRIER]
+
+
+@pytest.mark.parametrize(
+    ("level", "stopped", "dry_run", "again"),
+    [
+        (2, False, True, []),
+        (3, False, True, []),
+        # The level was lowered, or a raised one ran out.
+        (1, False, True, [_DRIER]),
+        (2, True, True, [_DRIER]),
+        (2, False, False, [_DRIER]),
+    ],
+)
+def test_a_reported_plug_is_held_back_only_while_the_dry_run_is_in_force(
+    level: int,
+    stopped: bool,  # noqa: FBT001
+    dry_run: bool,  # noqa: FBT001
+    again: list[str],
+) -> None:
+    """With the dry run ended, a plug still on is a standing alert again."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTONOMY_LEVEL: 2,
+        },
+    )
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+    assert _reported(rule, 11) == []
+
+    engine._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = dry_run
+    with (
+        patch.object(engine, "get_autonomy_level", return_value=level),
+        patch.object(engine, "actions_stopped", return_value=stopped),
+    ):
+        assert _reported(rule, 12) == again
+    # Back in force, the plug is still the one already reported.
+    engine._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
+    assert _reported(rule, 13) == []
+
+
+def test_a_raised_level_that_runs_out_ends_the_hold() -> None:
+    """Nothing calls the engine when an override expires: the run reads it."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {
+            CONF_SENTINEL_AWAY_PLUGS: [_DRIER],
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True,
+            CONF_SENTINEL_AUTONOMY_LEVEL: 1,
+        },
+    )
+    engine.set_autonomy_level("plug-entry", 2)
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+    assert _reported(rule, 11) == []
+
+    with patch.object(
+        dt_util, "utcnow", return_value=dt_util.utcnow() + timedelta(days=2)
+    ):
+        assert _reported(rule, 12) == [_DRIER]

@@ -1150,6 +1150,39 @@ async def test_a_finding_whose_action_runs_is_never_triaged(
     service.triage.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("dry_run", "would_execute"), [(True, True), (False, None)])
+async def test_the_dispatch_tells_the_dry_run_what_went_out(
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,  # noqa: FBT001
+    would_execute: bool | None,  # noqa: FBT001
+) -> None:
+    """After the push, with its result: the plug rule reports once per trip."""
+    engine, _audit, _service = _triaged_engine(monkeypatch)
+    cast("Any", engine)._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = dry_run
+    finding = replace(
+        _standing_finding("drier", "appliance_power_duration"),
+        actions=(FindingAction("switch.turn_off", ("switch.drier",)),),
+    )
+    noted = MagicMock()
+
+    with (
+        patch.object(
+            engine._execution_service,
+            "evaluate_canary",
+            return_value=_acting_result(ACTION_POLICY_AUTO_EXECUTE),
+        ),
+        patch.object(
+            engine,
+            "_auto_execute",
+            AsyncMock(return_value={"status": "success", "actions": []}),
+        ),
+        patch.object(engine, "_note_dry_run_sent", noted),
+    ):
+        await _dispatch_triaged(engine, finding, datetime.now(UTC))
+
+    noted.assert_called_once_with(finding, would_execute=would_execute, sent=None)
+
+
 async def test_a_finding_whose_action_is_refused_is_triaged_like_any_other(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

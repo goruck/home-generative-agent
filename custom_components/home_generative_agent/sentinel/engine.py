@@ -559,6 +559,7 @@ class SentinelEngine:
                 default=RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN,
             ),
             is_entity_excluded=self._entity_excluded_for_type,
+            dry_run_in_force=self._dry_run_in_force,
         )
         self._plug_wake: Callable[[], None] | None = None
         self._plug_wake_at: datetime | None = None
@@ -1679,6 +1680,51 @@ class SentinelEngine:
         dropped like one that ended before its action (see ``_ended``).
         """
         return outcome["status"] == "stopped" and self._ended(finding)
+
+    def _dry_run_in_force(self) -> bool:
+        """
+        Return True while a dry run can report what Sentinel would have done.
+
+        Read at each run: a level lowered by service, one that ran out, or a
+        stop of automatic actions ends it with no reload, and a plug the dry
+        run held back is then a standing alert again.
+        """
+        return (
+            # Read as the dispatch reads it, so the two cannot disagree.
+            bool(
+                self._options.get(
+                    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+                    RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
+                )
+            )
+            and self._entry_id is not None
+            and self.get_autonomy_level(self._entry_id) >= MIN_AUTO_EXECUTE_LEVEL
+            and not self.actions_stopped()
+        )
+
+    def _note_dry_run_sent(
+        self, finding: AnomalyFinding, *, would_execute: bool | None, sent: object
+    ) -> None:
+        """
+        Keep a plug the dry run reported from being reported again this trip.
+
+        Live execution would have turned it off, and its alert could not come
+        back. Only once the alert with the line went out: one the notifier
+        dropped is built again by a later run.
+        """
+        if (
+            would_execute
+            and sent is not False
+            and finding.type == PlugOnWhileAwayRule.rule_id
+        ):
+            self._plug_rule.note_dry_run(
+                [
+                    entity_id
+                    for action in executable_actions(finding)
+                    for entity_id in action.entity_ids
+                ],
+                finding.evidence.get("away_since"),
+            )
 
     def _count_dry_run(
         self, exec_result: Any, now: datetime, *, would_execute: bool | None
@@ -3633,6 +3679,7 @@ class SentinelEngine:
                 action_outcome=action_outcome,
             ),
         )
+        self._note_dry_run_sent(finding, would_execute=canary_would_execute, sent=sent)
         if recorded and await self._audit_store.async_complete_action_record(
             exec_result.execution_id or "",
             explanation,
