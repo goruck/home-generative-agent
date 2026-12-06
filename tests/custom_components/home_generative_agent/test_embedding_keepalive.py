@@ -16,7 +16,6 @@ from custom_components.home_generative_agent.const import (
     CONF_OLLAMA_EMBEDDING_KEEPALIVE,
     DOMAIN,
     KEEPALIVE_SENTINEL,
-    RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
 )
 from custom_components.home_generative_agent.core import fallback as fallback_module
 from custom_components.home_generative_agent.core.subentry_resolver import (
@@ -49,23 +48,17 @@ def test_a_cold_load_has_a_minute() -> None:
         cast("Any", hga_component)._default_model_data,
     ],
 )
-def test_an_ollama_embeddings_feature_defaults_to_a_keepalive(defaults: Any) -> None:
-    """The form offers the keep-alive, and no context size: that one is fixed."""
-    model_data = defaults("embedding", "ollama")
-
-    assert (
-        model_data[CONF_FEATURE_MODEL_KEEPALIVE]
-        == RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE
-    )
-    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in model_data
-
-
-@pytest.mark.parametrize("provider_type", ["openai", "gemini", "openai_compatible"])
-def test_no_other_embedding_provider_gets_a_keepalive(provider_type: str) -> None:
-    """Keep-alive is Ollama's."""
-    model_data = feature_subentry_flow._default_model_data("embedding", provider_type)
+@pytest.mark.parametrize(
+    "provider_type", ["ollama", "openai", "gemini", "openai_compatible"]
+)
+def test_a_new_embeddings_feature_stores_no_keepalive(
+    defaults: Any, provider_type: str
+) -> None:
+    """Nothing is sent until someone sets one, on a new install or Basic setup too."""
+    model_data = defaults("embedding", provider_type)
 
     assert CONF_FEATURE_MODEL_KEEPALIVE not in model_data
+    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in model_data
 
 
 @pytest.mark.parametrize("keepalive", [0, 600, KEEPALIVE_SENTINEL])
@@ -90,7 +83,7 @@ def test_a_feature_saved_before_the_setting_names_no_keepalive() -> None:
 
 
 async def _keepalives_at_setup(
-    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: int | None
+    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: float | None
 ) -> dict[str, Any]:
     """Set up with a primary and a fallback Ollama server; return each's keep-alive."""
     entry = MockConfigEntry(domain=DOMAIN, data={})
@@ -137,3 +130,15 @@ async def test_without_the_setting_no_keepalive_is_sent(
     seen = await _keepalives_at_setup(hass, monkeypatch, None)
 
     assert seen == {"http://ollama": None, FALLBACK_URL: None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored", "sent"), [(300.0, 300), (300.5, 300), (-1.0, -1)])
+async def test_a_keepalive_stored_as_a_float_is_sent_whole(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, stored: float, sent: int
+) -> None:
+    """The client refuses 300.5, and a refused client is no embeddings at all."""
+    seen = await _keepalives_at_setup(hass, monkeypatch, stored)
+
+    assert seen == {"http://ollama": sent, FALLBACK_URL: sent}
+    assert all(type(value) is int for value in seen.values())
