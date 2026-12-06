@@ -965,7 +965,7 @@ class SentinelEngine:
             for lacking, text in (
                 (
                     self._base_autonomy_level() < MIN_AUTO_EXECUTE_LEVEL,
-                    "the autonomy level is under 2",
+                    "the configured autonomy level is under 2",
                 ),
                 (
                     not self._options.get(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES),

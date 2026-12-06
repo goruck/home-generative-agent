@@ -1425,7 +1425,7 @@ async def test_the_form_after_an_error_keeps_the_dry_run_settings(
     [
         (
             {CONF_SENTINEL_AUTONOMY_LEVEL: 1},
-            "under 2; no automatic action is allowed; no plug is listed",
+            "level is under 2; no automatic action is allowed; no plug is listed",
         ),
         (
             {
