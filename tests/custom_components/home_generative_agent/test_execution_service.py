@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.home_generative_agent.const import (
     ACTION_POLICY_AUTO_EXECUTE,
     ACTION_POLICY_PROMPT_USER,
+    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
     CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
     CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     CONF_SENTINEL_AUTO_EXECUTION_ENABLED,
@@ -22,6 +23,7 @@ from custom_components.home_generative_agent.const import (
     DATA_QUALITY_UNAVAILABLE,
 )
 from custom_components.home_generative_agent.sentinel.execution import (
+    ExecutionState,
     SentinelExecutionService,
 )
 from custom_components.home_generative_agent.sentinel.models import (
@@ -646,3 +648,63 @@ def test_commit_auto_execute_enables_future_duplicate_block() -> None:
     assert first.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
     assert second.action_policy_path == ACTION_POLICY_PROMPT_USER
     assert second.block_reason == "idempotency_duplicate"
+
+
+# ---------------------------------------------------------------------------
+# Counts that outlive the service, and the stop (#789)
+# ---------------------------------------------------------------------------
+
+
+def test_the_hourly_count_is_kept_for_the_next_service() -> None:
+    """An options save builds a new service; the hour does not start again."""
+    opts = {**_FULL_OPTIONS, CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 1}
+    state = ExecutionState()
+    snapshot = _make_snapshot(last_changed="2025-01-01T00:59:50+00:00")
+    finding = _make_finding(anomaly_id="a1", suggested_actions=["light.turn_off"])
+    first = SentinelExecutionService(opts, state=state)
+    allowed = first.evaluate_canary(finding, snapshot, 2, _NOW)
+    assert allowed.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+    first.commit_auto_execute(cast("str", allowed.execution_id), _NOW)
+
+    second = SentinelExecutionService(dict(opts), state=state)
+    other = _make_finding(anomaly_id="a2", suggested_actions=["light.turn_off"])
+
+    assert second.evaluate_canary(other, snapshot, 2, _NOW).block_reason == (
+        "rate_limit_exceeded"
+    )
+    # Without the shared state it would run.
+    fresh = SentinelExecutionService(dict(opts))
+    assert fresh.evaluate_canary(other, snapshot, 2, _NOW).block_reason is None
+
+
+def test_a_dry_run_and_live_execution_count_apart() -> None:
+    """What a dry run would have run costs no live action its place."""
+    opts = {**_FULL_OPTIONS, CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 1}
+    state = ExecutionState()
+    snapshot = _make_snapshot(last_changed="2025-01-01T00:59:50+00:00")
+    finding = _make_finding(anomaly_id="a1", suggested_actions=["light.turn_off"])
+    dry = SentinelExecutionService(
+        {**opts, CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: True}, state=state
+    )
+    would = dry.evaluate_canary(finding, snapshot, 2, _NOW)
+    dry.commit_auto_execute(cast("str", would.execution_id), _NOW)
+    # The dry run meets its own limit, as live execution would.
+    assert dry.evaluate_canary(finding, snapshot, 2, _NOW).block_reason == (
+        "rate_limit_exceeded"
+    )
+
+    live = SentinelExecutionService(dict(opts), state=state)
+
+    assert live.evaluate_canary(finding, snapshot, 2, _NOW).block_reason is None
+
+
+def test_a_stop_leaves_every_action_to_the_user() -> None:
+    svc = SentinelExecutionService(_FULL_OPTIONS)
+    svc.is_stopped = lambda: True
+    snapshot = _make_snapshot(last_changed="2025-01-01T00:59:50+00:00")
+    finding = _make_finding(anomaly_id="a1", suggested_actions=["light.turn_off"])
+
+    result = svc.evaluate_canary(finding, snapshot, 3, _NOW)
+
+    assert result.action_policy_path == ACTION_POLICY_PROMPT_USER
+    assert result.block_reason == "actions_stopped"

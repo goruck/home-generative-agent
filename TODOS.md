@@ -1297,6 +1297,8 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 **Dead since #789 item 9:** the correlator keeps every finding that carries an action out of a group (`_kept_apart`, `sentinel/correlator.py`), so in `_dispatch_compound` `_run_actions`, `_ended` and `_ended_in_the_call` are never reached and `_nameable` is always true (`_record_action` and `_confirm` still run, with nothing to do). Nothing enforces this in `CompoundFinding.from_findings`; `_dispatch_compound` logs a warning if a constituent has an action. Remove the dead path, or keep it tested, when that file is next reworked.
 
+**Dry run, from the review of #789 step 5 (2026-12-05):** a dry run is counted (`SentinelEngine._count_dry_run`) before its alert is known to go out. When level 0 is set while the explanation runs, the push is dropped (`_abandon_for_silence`) but the count and the idempotency key stay, so the repeat reads `idempotency_duplicate` and the "would have run" line is never shown for that finding. Live execution is right to keep the count (the action ran); the dry run could give it back.
+
 **Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
 
 **Effort:** S

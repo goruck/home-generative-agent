@@ -43,7 +43,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -77,7 +77,7 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.snapshot.schema import entity_last_heard
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
     from datetime import datetime
 
     from homeassistant.core import HomeAssistant
@@ -186,31 +186,94 @@ class ActionPolicyResult:
     block_reason: str | None
 
 
+@dataclass
+class ExecutionCounts:
+    """What the hourly limit and the idempotency window count, in one mode."""
+
+    # UTC datetimes of recent actions that ran, or would have in a dry run.
+    recent_action_times: list[datetime] = field(default_factory=list)
+    # Idempotency keys seen within the current time window.
+    idempotency_seen: set[str] = field(default_factory=set)
+    # Monotonic timestamp of last idempotency window reset.
+    idempotency_window_reset_at: float = field(default_factory=time.monotonic)
+
+
+@dataclass
+class ExecutionState:
+    """
+    The counts of live execution and of the dry run, kept apart.
+
+    Held by the caller, not the service, so that it outlives the service:
+    an options save reloads the entry and builds a new service, and a fresh
+    count there would let the hour's actions run again (#789). Apart, so
+    that what a dry run would have run never costs a live action its place
+    once the dry run is turned off.
+    """
+
+    live: ExecutionCounts = field(default_factory=ExecutionCounts)
+    dry_run: ExecutionCounts = field(default_factory=ExecutionCounts)
+
+
+def _never_stopped() -> bool:
+    return False
+
+
 class SentinelExecutionService:
     """
     Stateful execution policy evaluator for Sentinel.
 
     Holds in-memory state for rate limiting and idempotency.  A single
     instance should be created per config entry and reused across engine
-    cycles.
+    cycles; pass *state* to keep the counts across instances.
     """
 
     def __init__(
-        self, options: dict[str, Any], *, hass: HomeAssistant | None = None
+        self,
+        options: dict[str, Any],
+        *,
+        hass: HomeAssistant | None = None,
+        state: ExecutionState | None = None,
     ) -> None:
         """Initialize with the resolved runtime options dict."""
         self._options = options
         # Read to extend the Critical Action rules to device classes, names
         # and groups, as the PIN gate does (#773).
         self._hass = hass
-        # UTC datetimes of recent successful auto-execute approvals (for rate limiting).
-        self._recent_action_times: list[datetime] = []
-        # Idempotency keys seen within the current time window.
-        self._idempotency_seen: set[str] = set()
+        self._states = state if state is not None else ExecutionState()
         # What could not be read of the guarded relays, as last logged.
         self._unread_relays_logged: tuple[str, ...] = ()
-        # Monotonic timestamp of last idempotency window reset.
-        self._idempotency_window_reset_at: float = time.monotonic()
+        # True while automatic actions are stopped (set by the engine): the
+        # gate then leaves every action to the user, at any level.
+        self.is_stopped: Callable[[], bool] = _never_stopped
+
+    @property
+    def _state(self) -> ExecutionCounts:
+        """Return the counts of the mode the options are in."""
+        dry_run = self._options.get(
+            CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+            RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
+        )
+        return self._states.dry_run if dry_run else self._states.live
+
+    @property
+    def _recent_action_times(self) -> list[datetime]:
+        return self._state.recent_action_times
+
+    @_recent_action_times.setter
+    def _recent_action_times(self, value: list[datetime]) -> None:
+        self._state.recent_action_times = value
+
+    @property
+    def _idempotency_seen(self) -> set[str]:
+        return self._state.idempotency_seen
+
+    @property
+    def _idempotency_window_reset_at(self) -> float:
+        return self._state.idempotency_window_reset_at
+
+    @_idempotency_window_reset_at.setter
+    def _idempotency_window_reset_at(self, value: float) -> None:
+        self._state.idempotency_window_reset_at = value
 
     # ---------------------------------------------------------------------- #
     # Public API
@@ -221,7 +284,10 @@ class SentinelExecutionService:
         Record a live auto-execution after its service calls were made.
 
         Called by the engine, never by the gate, so that the hourly limit and
-        the idempotency window count actions that ran, not approvals.
+        the idempotency window count actions that ran, not approvals. In a
+        dry run the engine calls it where the action would have run, so the
+        dry run shows the limits as live execution would meet them; the two
+        modes count apart (see ``ExecutionState``).
         """
         window_start = now - timedelta(hours=1)
         self._recent_action_times = [
@@ -250,8 +316,9 @@ class SentinelExecutionService:
         Canary (dry-run) mode gets the same answer live execution would, so a
         dry-run review needs no switch that could act; the engine runs
         nothing in that mode. Nothing is counted or remembered here: the
-        engine calls ``commit_auto_execute`` once a live action has run. Not
-        a coroutine; it performs no I/O.
+        engine calls ``commit_auto_execute`` once a live action has run, or
+        where a dry run would have run it. Not a coroutine; it performs no
+        I/O.
         """
 
         def _left_to_user(reason: str) -> ActionPolicyResult:
@@ -266,6 +333,10 @@ class SentinelExecutionService:
         # 1. Autonomy level gate — auto-execute requires level 2+.
         if autonomy_level < MIN_AUTO_EXECUTE_LEVEL:
             return _left_to_user("autonomy_level_below_2")
+
+        # 1b. Stopped by the user: holds past the lowered level's duration.
+        if self.is_stopped():
+            return _left_to_user("actions_stopped")
 
         # 2. Auto-execution gate. Off: nothing to decide, the user is notified
         # as at level 1.
