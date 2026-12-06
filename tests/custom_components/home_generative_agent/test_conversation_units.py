@@ -668,10 +668,10 @@ async def test_tool_index_delta_hashes_skip_a_build_adopted_meanwhile(
 
 
 @pytest.mark.asyncio
-async def test_tool_index_delta_past_its_budget_is_a_quiet_retry(
+async def test_tool_index_delta_past_its_budget_warns_without_a_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A model still loading at the budget is retried next turn, with no traceback."""
+    """A model still loading at the budget is retried next turn, and said so."""
     rd = MagicMock()
     rd.tool_content_hashes = {}
 
@@ -689,8 +689,35 @@ async def test_tool_index_delta_past_its_budget_is_a_quiet_retry(
         )
 
     assert rd.tool_content_hashes == {}
-    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert "retrying next turn" in caplog.text
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert "retrying next turn" in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_tool_index_delta_timeout_of_another_kind_keeps_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only the budget's own timeout is expected; a store's is a failure."""
+    rd = MagicMock()
+    rd.tool_content_hashes = {}
+
+    with (
+        patch(
+            f"{_CONV}.gather_store_puts_in_chunks",
+            new=AsyncMock(side_effect=TimeoutError("socket timed out")),
+        ),
+        patch(f"{_CONV}.async_dispatcher_send"),
+        caplog.at_level(logging.DEBUG, logger=_CONV),
+    ):
+        await HGAConversationEntity._async_write_tool_index_delta(
+            MagicMock(), rd, [AsyncMock()], {"key": "hash"}
+        )
+
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
 
 
 @pytest.mark.asyncio

@@ -83,7 +83,7 @@ def test_a_feature_saved_before_the_setting_names_no_keepalive() -> None:
 
 
 async def _keepalives_at_setup(
-    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: float | None
+    hass: Any, monkeypatch: pytest.MonkeyPatch, keepalive: Any
 ) -> dict[str, Any]:
     """Set up with a primary and a fallback Ollama server; return each's keep-alive."""
     entry = MockConfigEntry(domain=DOMAIN, data={})
@@ -133,7 +133,10 @@ async def test_without_the_setting_no_keepalive_is_sent(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("stored", "sent"), [(300.0, 300), (300.5, 300), (-1.0, -1)])
+@pytest.mark.parametrize(
+    ("stored", "sent"),
+    [(300.0, 300), (300.4, 300), (-1.0, -1), (0.0, 0), (-5, -1), (5000, 900)],
+)
 async def test_a_keepalive_stored_as_a_float_is_sent_whole(
     hass: Any, monkeypatch: pytest.MonkeyPatch, stored: float, sent: int
 ) -> None:
@@ -142,3 +145,14 @@ async def test_a_keepalive_stored_as_a_float_is_sent_whole(
 
     assert seen == {"http://ollama": sent, FALLBACK_URL: sent}
     assert all(type(value) is int for value in seen.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [float("nan"), float("inf"), "300", True])
+async def test_a_keepalive_that_is_no_number_of_seconds_is_not_sent(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, stored: Any
+) -> None:
+    """Setup goes on, with the server's own default, rather than fail on it."""
+    seen = await _keepalives_at_setup(hass, monkeypatch, stored)
+
+    assert seen == {"http://ollama": None, FALLBACK_URL: None}

@@ -1344,10 +1344,15 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             # model (#757) or one of the wrong vector size (#755) only shows up
             # as failed writes on every memory search and a failed tool index.
             error, placeholders = refusal
+            shown = dict(user_input)
+            if category == "embedding":
+                # A cleared keep-alive is not in the input, and a key that is
+                # not there leaves the stored value in the field (#1151).
+                shown.setdefault(CONF_FEATURE_MODEL_KEEPALIVE, None)
             return self.async_show_form(
                 step_id="feature_model",
                 data_schema=self.add_suggested_values_to_schema(
-                    vol.Schema(schema), user_input
+                    vol.Schema(schema), shown
                 ),
                 errors={"base": error},
                 description_placeholders={
