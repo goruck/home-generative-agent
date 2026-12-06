@@ -9,6 +9,7 @@ the action gate will see once they are on.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
@@ -433,8 +434,6 @@ def test_a_plug_home_assistant_no_longer_hears_from_is_not_acted_on(
 
 def test_an_ordinary_finding_is_still_judged_by_its_age() -> None:
     """Only a rule that says so skips the age test."""
-    from dataclasses import replace  # noqa: PLC0415
-
     finding = replace(
         _rule(delay_min=0).evaluate(_snapshot(0))[0], standing_condition=False
     )
@@ -1402,3 +1401,151 @@ def test_plug_alerts_come_after_the_event_groups() -> None:
     )
     output = SentinelCorrelator().correlate([plug, door, network])
     assert output == [network, door, plug]
+
+
+# ---------------------------------------------------------------------------
+# The dry run reports a plug once per trip (#789)
+# ---------------------------------------------------------------------------
+
+
+def _reported(rule: PlugOnWhileAwayRule, minutes: int, **snapshot: Any) -> list[str]:
+    """Return the plugs the rule reports *minutes* into the trip."""
+    return [
+        entity_id
+        for finding in rule.evaluate(_snapshot(minutes, **snapshot))
+        for entity_id in finding.triggering_entities
+    ]
+
+
+def _dry_run_reports(rule: PlugOnWhileAwayRule, minutes: int, **snapshot: Any) -> None:
+    """Report what is on *minutes* into the trip, as a delivered dry run does."""
+    for finding in rule.evaluate(_snapshot(minutes, **snapshot)):
+        rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+
+def test_a_plug_the_dry_run_reported_is_not_reported_again_on_the_trip() -> None:
+    """Live would have turned it off: its alert could not come back."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 11) == []
+    assert _reported(rule, 300) == []
+
+
+def test_a_plug_not_reported_by_a_dry_run_keeps_coming_back() -> None:
+    """An ordinary alert is a standing one, as before."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+
+    assert _reported(rule, 10) == [_DRIER]
+    assert _reported(rule, 300) == [_DRIER]
+
+
+def test_the_next_trip_reports_the_plug_again() -> None:
+    """A new trip with the plug still on is a new report."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    rule.evaluate(_snapshot(20, people={"person.ann": "home"}, left=20))
+    rule.evaluate(_snapshot(30, left=30))
+
+    assert _reported(rule, 39, left=30) == []
+    assert _reported(rule, 40, left=30) == [_DRIER]
+
+
+def test_a_reported_plug_that_was_off_and_is_on_again_is_reported() -> None:
+    """After a real action, a plug turned on again would be acted on again."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 20, plugs={_DRIER: "off"}) == []
+    assert _reported(rule, 30) == [_DRIER]
+
+
+def test_a_reported_plug_that_drops_out_for_a_moment_stays_reported() -> None:
+    """Unavailable is not off: the plug was never seen turned off."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    assert _reported(rule, 20, plugs={_DRIER: "unavailable"}) == []
+    assert _reported(rule, 30) == []
+
+
+def test_another_plug_in_the_room_is_reported_without_the_first() -> None:
+    """Only the plug not yet reported is named, and it gets its own action."""
+    iron = "switch.iron"
+    rule = _rule(delay_min=10, plugs=(_DRIER, iron))
+    rule.evaluate(_snapshot(0, plugs={_DRIER: "on", iron: "off"}))
+    _dry_run_reports(rule, 10, plugs={_DRIER: "on", iron: "off"})
+
+    findings = rule.evaluate(_snapshot(20, plugs={_DRIER: "on", iron: "on"}))
+
+    assert [f.triggering_entities for f in findings] == [[iron]]
+    assert findings[0].actions[0].entity_ids == (iron,)
+
+
+def test_a_dry_run_report_for_a_trip_that_ended_is_not_kept() -> None:
+    """The finding was built on a trip that is over: the new trip reports it."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+    rule.evaluate(_snapshot(20, people={"person.ann": "home"}, left=20))
+    rule.evaluate(_snapshot(30, left=30))
+
+    rule.note_dry_run(finding.triggering_entities, finding.evidence["away_since"])
+
+    assert _reported(rule, 40, left=30) == [_DRIER]
+
+
+@pytest.mark.parametrize(
+    ("would_execute", "sent", "again"),
+    [
+        (True, True, []),
+        # The notifier dropped the push: nobody saw the line.
+        (True, False, [_DRIER]),
+        # No dry-run line on the alert: it stays a standing alert.
+        (False, True, [_DRIER]),
+        (None, True, [_DRIER]),
+    ],
+)
+def test_the_engine_notes_only_a_dry_run_alert_that_went_out(
+    would_execute: bool | None,  # noqa: FBT001
+    sent: bool,  # noqa: FBT001
+    again: list[str],
+) -> None:
+    """The plug is held back only once its dry-run line reached the user."""
+    engine = _engine(object(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    finding = rule.evaluate(_snapshot(10))[0]
+
+    engine._note_dry_run_sent(finding, would_execute=would_execute, sent=sent)
+
+    assert _reported(rule, 20) == again
+
+
+def test_the_engine_notes_no_dry_run_for_another_rules_finding() -> None:
+    """Another rule's finding naming a listed plug holds nothing back."""
+    engine = _engine(object(), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    rule.evaluate(_snapshot(0))
+    finding = replace(rule.evaluate(_snapshot(10))[0], type="other_rule")
+
+    engine._note_dry_run_sent(finding, would_execute=True, sent=True)
+
+    assert _reported(rule, 20) == [_DRIER]
+
+
+def test_a_reported_plug_turned_off_while_the_trip_is_paused_is_reported() -> None:
+    """The plug is seen off on every run, not only on the ones that report."""
+    rule = _rule(delay_min=10)
+    rule.evaluate(_snapshot(0))
+    _dry_run_reports(rule, 10)
+
+    paused = {"person.ann": "unknown"}
+    assert _reported(rule, 20, people=paused, plugs={_DRIER: "off"}, left=20) == []
+    assert _reported(rule, 30, left=30) == [_DRIER]

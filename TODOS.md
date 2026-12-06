@@ -1299,10 +1299,9 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 **Dry run, from the review of #789 step 5 (2026-12-05):** a dry run is counted (`SentinelEngine._count_dry_run`) before its alert is known to go out. When level 0 is set while the explanation runs, the push is dropped (`_abandon_for_silence`) but the count and the idempotency key stay, so the repeat reads `idempotency_duplicate` and the "would have run" line is never shown for that finding. Live execution is right to keep the count (the action ran); the dry run could give it back. The same holds when the notifier drops the push as a repeat (`async_notify` returns False), and no audit record carries the count's execution id on either path, so a slot of the hourly limit can be spent with nothing to account for it (Codex, step 6 review).
 
-**Dry run, from the review of #789 step 6 (2026-12-05):** three gaps left open when the dry run was put in the settings form.
+**Dry run, from the review of #789 step 6 (2026-12-05):** two gaps left open when the dry run was put in the settings form.
 - The repeat guard is a fixed wall-clock bucket (`SentinelExecutionService._compute_execution_id`, `int(time.time() / window)`), not a rolling window: the same finding at 12:14 and 12:16 gets two ids across a boundary and is counted twice. Cooldowns and the pending prompt hide it at default settings. Track an expiry per execution identity instead.
 - After the explanation is awaited, `_dispatch_item` re-reads only the level (`_is_passive`). A dry-run finding whose condition ended meanwhile (someone came home), or whose actions were stopped meanwhile, still goes out with its line. Live re-checks inside the call; the dry run has no call. Re-check `_ended` and `actions_stopped` before `async_notify` and drop the line.
-- A finding the dry run already reported comes back with the line each time its prompt ends, counting again and skipping triage, where live would have acted once. Remember per trip which targets the dry run "turned off" and report them once, if field use shows the repeats mislead.
 
 **Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
 
