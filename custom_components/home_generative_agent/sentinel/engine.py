@@ -117,7 +117,7 @@ from custom_components.home_generative_agent.snapshot.upnp import (
 
 from . import owed as owed_alerts
 from .alarm_enrichment import async_enrich_alarm_last_changed
-from .autonomy import autonomy_level, override_minutes
+from .autonomy import autonomy_level, dry_run, override_minutes
 from .baseline import CYCLICAL_LOAD_HINTS
 from .correlator import SentinelCorrelator
 from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
@@ -559,6 +559,7 @@ class SentinelEngine:
                 default=RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN,
             ),
             is_entity_excluded=self._entity_excluded_for_type,
+            dry_run_in_force=self._dry_run_in_force,
         )
         self._plug_wake: Callable[[], None] | None = None
         self._plug_wake_at: datetime | None = None
@@ -781,10 +782,6 @@ class SentinelEngine:
         _AUTONOMY_OVERRIDES[entry_id] = (level, expires_at)
         _OVERRIDE_BASES[entry_id] = base_level
         self._set_actions_stopped(level, base_level)
-        # What the dry run reported is forgotten with any change of level: a
-        # plug it left out is a standing alert again once the dry run stops,
-        # and is reported again when it resumes.
-        self._plug_rule.forget_dry_run()
         # Level 0 silences every finding alert until it ends: say so louder.
         LOGGER.log(
             logging.WARNING if level == 0 else logging.INFO,
@@ -1684,6 +1681,21 @@ class SentinelEngine:
         """
         return outcome["status"] == "stopped" and self._ended(finding)
 
+    def _dry_run_in_force(self) -> bool:
+        """
+        Return True while a dry run can report what Sentinel would have done.
+
+        Read at each run: a level lowered by service, one that ran out, or a
+        stop of automatic actions ends it with no reload, and a plug the dry
+        run held back is then a standing alert again.
+        """
+        return (
+            dry_run(self._options.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE))
+            and self._entry_id is not None
+            and self.get_autonomy_level(self._entry_id) >= MIN_AUTO_EXECUTE_LEVEL
+            and not self.actions_stopped()
+        )
+
     def _note_dry_run_sent(
         self, finding: AnomalyFinding, *, would_execute: bool | None, sent: object
     ) -> None:
@@ -2082,9 +2094,6 @@ class SentinelEngine:
             # When this was reported, not when the state last changed: a
             # person can come home with no change of state (#1140).
             self._plug_rule.note_home(new_state.last_updated, entity_id)
-        if new_state.state == "off" and entity_id in self._plug_rule.plugs:
-            # Told now: off and on again between two runs is in no snapshot.
-            self._plug_rule.note_off(entity_id)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id

@@ -6,7 +6,7 @@ import logging
 from datetime import timedelta
 from typing import TYPE_CHECKING
 
-from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.const import STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.util import dt as dt_util
 
 from custom_components.home_generative_agent.const import (
@@ -71,9 +71,10 @@ class PlugOnWhileAwayRule:
     the trip forgets it).
 
     A plug the dry run of automatic actions reported is not reported again
-    on the same trip, as a plug Sentinel had really turned off could not be.
-    It is reported again once it has been off and is on again, or on the next
-    trip. Kept in memory too.
+    on the same trip while the dry run is in force, as a plug Sentinel had
+    really turned off could not be. It is reported again once its state has
+    changed and it is on again (turned off and on, or lost and found), or on
+    the next trip. Kept in memory too.
     """
 
     rule_id = "plug_on_while_away"
@@ -85,6 +86,7 @@ class PlugOnWhileAwayRule:
         plugs: Iterable[object] = (),
         delay_min: int = DEFAULT_DELAY_MIN,
         is_entity_excluded: Callable[[str, str], bool] | None = None,
+        dry_run_in_force: Callable[[], bool] | None = None,
     ) -> None:
         """Keep the user's plug list and how long the home must be empty."""
         self.plugs: frozenset[str] = frozenset(
@@ -94,6 +96,7 @@ class PlugOnWhileAwayRule:
         )
         self._delay = timedelta(minutes=max(0, delay_min))
         self._is_entity_excluded = is_entity_excluded
+        self._dry_run_in_force = dry_run_in_force
         # When the current trip started, or None between trips.
         self._away_since: datetime | None = None
         # The latest time someone was seen home, from the engine's state
@@ -105,13 +108,14 @@ class PlugOnWhileAwayRule:
         # Plugs the user turned back on with Undo, left alone until the trip
         # ends: turning them off again would undo the user's own answer.
         self._left_on: set[str] = set()
-        # Plugs the dry run said it would have turned off this trip: live
-        # execution would have left them off, so they are not reported again
-        # until they have been off, or the trip ends.
-        self._dry_run_reported: set[str] = set()
-        # Listed plugs seen turning off since the last run began: a finding
-        # built before that no longer says what the plug is doing.
-        self._turned_off: set[str] = set()
+        # Plugs the dry run said it would have turned off this trip, each with
+        # the last change of state it was reported at: live execution would
+        # have left them off, so they are not reported again until their
+        # state has changed, or the trip ends.
+        self._dry_run_reported: dict[str, str | None] = {}
+        # Each plug's last change of state in the snapshot of the last run:
+        # what a finding of that run was built from.
+        self._seen_changed: dict[str, str | None] = {}
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
@@ -158,26 +162,10 @@ class PlugOnWhileAwayRule:
         """
         started = self._away_since
         if started is not None and started.isoformat() == away_since:
-            # Not one turned off while its alert was prepared: if it is on
-            # again, that is a new report.
-            self._dry_run_reported.update(
-                {entity_id.lower() for entity_id in entity_ids} - self._turned_off
-            )
-
-    def note_off(self, entity_id: str) -> None:
-        """
-        Record that a listed plug turned off, from the engine's state events.
-
-        A plug off and on again between two runs, which no snapshot shows, is
-        reported again as live execution would act on it again.
-        """
-        entity_id = entity_id.lower()
-        self._dry_run_reported.discard(entity_id)
-        self._turned_off.add(entity_id)
-
-    def forget_dry_run(self) -> None:
-        """Forget what the dry run reported: its plugs are reported as before."""
-        self._dry_run_reported.clear()
+            for entity_id in entity_ids:
+                plug = entity_id.lower()
+                if plug in self._seen_changed:
+                    self._dry_run_reported[plug] = self._seen_changed[plug]
 
     def _end_trip(self) -> None:
         self._away_since = None
@@ -203,17 +191,11 @@ class PlugOnWhileAwayRule:
             dt_util.parse_datetime(snapshot["derived"]["now"]) or dt_util.utcnow()
         )
         self.evaluated_at = now
-        self._turned_off.clear()
-        if self._dry_run_reported:
-            # A reported plug that has been off since would have been turned
-            # on again after a real action: it is reported like any other.
-            # Read on every run, so one turned off while the trip is paused
-            # counts, and one whose state event was missed.
-            self._dry_run_reported -= {
-                entity["entity_id"]
-                for entity in snapshot["entities"]
-                if entity["state"] == STATE_OFF
-            }
+        self._seen_changed = {
+            entity["entity_id"]: entity["last_changed"]
+            for entity in snapshot["entities"]
+            if entity["entity_id"] in self.plugs
+        }
         if not self._known_empty(snapshot, now) or self._away_since is None:
             return []
         away = now - self._away_since
@@ -227,7 +209,7 @@ class PlugOnWhileAwayRule:
                 if entity["entity_id"] in self.plugs
                 and entity["state"] == STATE_ON
                 and entity["entity_id"] not in self._left_on
-                and entity["entity_id"] not in self._dry_run_reported
+                and not self._dry_run_holds(entity)
                 and not self._excluded(entity["entity_id"])
             ),
             key=lambda entity: entity["entity_id"],
@@ -315,6 +297,22 @@ class PlugOnWhileAwayRule:
                     "%s has no device tracker: give it one, or remove it.",
                     entity_id,
                 )
+
+    def _dry_run_holds(self, entity: SnapshotEntity) -> bool:
+        """
+        Return True for a plug the dry run reported and that has not changed.
+
+        Read from the plug's own last change, not from state events: a plug
+        off and on again between two runs has changed whichever run sees it.
+        Only while the dry run is in force: with the level lowered, or
+        automatic actions stopped, the plug is a standing alert like any other.
+        """
+        entity_id = entity["entity_id"]
+        return (
+            entity_id in self._dry_run_reported
+            and self._dry_run_reported[entity_id] == entity["last_changed"]
+            and (self._dry_run_in_force is None or self._dry_run_in_force())
+        )
 
     def _excluded(self, entity_id: str) -> bool:
         return bool(
