@@ -117,7 +117,7 @@ from custom_components.home_generative_agent.snapshot.upnp import (
 
 from . import owed as owed_alerts
 from .alarm_enrichment import async_enrich_alarm_last_changed
-from .autonomy import autonomy_level, dry_run, override_minutes
+from .autonomy import autonomy_level, override_minutes
 from .baseline import CYCLICAL_LOAD_HINTS
 from .correlator import SentinelCorrelator
 from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
@@ -1690,7 +1690,13 @@ class SentinelEngine:
         run held back is then a standing alert again.
         """
         return (
-            dry_run(self._options.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE))
+            # Read as the dispatch reads it, so the two cannot disagree.
+            bool(
+                self._options.get(
+                    CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
+                    RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
+                )
+            )
             and self._entry_id is not None
             and self.get_autonomy_level(self._entry_id) >= MIN_AUTO_EXECUTE_LEVEL
             and not self.actions_stopped()

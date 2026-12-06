@@ -202,6 +202,9 @@ class PlugOnWhileAwayRule:
         if away < self._delay:
             return []
 
+        # Read once per run: a raised level that runs out between two plugs
+        # must not split one room's alert.
+        in_force = self._dry_run_in_force is None or self._dry_run_in_force()
         on = sorted(
             (
                 entity
@@ -209,7 +212,7 @@ class PlugOnWhileAwayRule:
                 if entity["entity_id"] in self.plugs
                 and entity["state"] == STATE_ON
                 and entity["entity_id"] not in self._left_on
-                and not self._dry_run_holds(entity)
+                and not (in_force and self._dry_run_holds(entity))
                 and not self._excluded(entity["entity_id"])
             ),
             key=lambda entity: entity["entity_id"],
@@ -304,14 +307,14 @@ class PlugOnWhileAwayRule:
 
         Read from the plug's own last change, not from state events: a plug
         off and on again between two runs has changed whichever run sees it.
-        Only while the dry run is in force: with the level lowered, or
-        automatic actions stopped, the plug is a standing alert like any other.
+        The caller applies it only while the dry run is in force: with the
+        level lowered, or automatic actions stopped, the plug is a standing
+        alert like any other.
         """
         entity_id = entity["entity_id"]
         return (
             entity_id in self._dry_run_reported
             and self._dry_run_reported[entity_id] == entity["last_changed"]
-            and (self._dry_run_in_force is None or self._dry_run_in_force())
         )
 
     def _excluded(self, entity_id: str) -> bool:
