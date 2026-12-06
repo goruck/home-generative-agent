@@ -3492,6 +3492,14 @@ class SentinelEngine:
         one window's rules first alerted at different times, and would
         otherwise each come due, and push, on its own.
         """
+        if any(constituent.actions for constituent in compound.constituent_findings):
+            # The correlator keeps these out of groups (#789): only the shown
+            # part's action can run here, and another's would be lost.
+            LOGGER.warning(
+                "Sentinel grouped alert %s has a part with an action; "
+                "only the shown part's action can run.",
+                compound.compound_id,
+            )
         suppress_kwargs = _build_suppress_kwargs(self._options, snapshot)
         effective_autonomy = (
             0
