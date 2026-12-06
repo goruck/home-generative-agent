@@ -2631,8 +2631,7 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
             hass,
             "canary_would_run",
             actions=service,
-            targets=", ".join(_canary_names(dict.fromkeys(entity_ids), states))
-            or notif_msg(hass, "fallback_unknown_entity"),
+            targets=_targets(entity_ids, states, hass),
         )
         for service, entity_ids in by_service.items()
     )

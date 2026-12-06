@@ -152,9 +152,6 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_SENTINEL_APPLIANCE_DURATION_MIN,
     RECOMMENDED_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
     RECOMMENDED_SENTINEL_AUTH_IP_RETENTION_DAYS,
-    RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
-    RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
-    RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR,
     RECOMMENDED_SENTINEL_AUTONOMY_LEVEL,
     RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN,
     RECOMMENDED_SENTINEL_AWAY_PLUGS,
@@ -198,6 +195,11 @@ from ..const import (  # noqa: TID252
     SUBENTRY_TYPE_FEATURE,
     SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_SENTINEL,
+)
+from ..sentinel.autonomy import (  # noqa: TID252
+    actions_per_hour,
+    allowed_action_services,
+    dry_run,
 )
 from .db_utils import build_postgres_uri
 from .subentry_types import FeatureConfig, ModelProviderConfig, ProviderType
@@ -506,23 +508,16 @@ def _apply_sentinel_options(
     # Sentinel subentry alone, so a value an older build or a hand edit left
     # in the entry options changes nothing.
     options[CONF_SENTINEL_AUTO_EXECUTION_ENABLED] = False
-    action_defaults: dict[str, Any] = {
-        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE: (
-            RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE
-        ),
-        CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: list(
-            RECOMMENDED_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES
-        ),
-        CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: (
-            RECOMMENDED_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR
-        ),
-    }
     stored = dict(sentinel_subentry.data) if sentinel_subentry is not None else {}
-    for key, value in action_defaults.items():
-        options[key] = stored.get(key, value)
-    # Only a stored True is a dry run: text left by a hand edit is not.
-    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = (
-        options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] is True
+    # Read as the form stores them: a hand edit cannot widen what is allowed.
+    options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = dry_run(
+        stored.get(CONF_SENTINEL_AUTO_EXEC_CANARY_MODE)
+    )
+    options[CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES] = allowed_action_services(
+        stored.get(CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES)
+    )
+    options[CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR] = actions_per_hour(
+        stored.get(CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR)
     )
 
     if sentinel_subentry is None:

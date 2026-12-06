@@ -53,7 +53,7 @@ Runtime overrides from `sentinel_set_autonomy_level` are TTL-bounded (**Autonomy
 
 #### Dry run of automatic actions
 
-Sentinel does not act on its own yet ([#789](https://github.com/goruck/home-generative-agent/issues/789)). The dry run shows what it would do, so you can judge it before it can. With the dry run on, an alert whose action would have run carries one more line, for example *"Dry run: Sentinel would have run switch.turn_off on Drier, Iron."* Nothing is called. The alert is otherwise the same, and its buttons still work.
+Sentinel does not act on its own yet ([#789](https://github.com/goruck/home-generative-agent/issues/789)). The dry run shows what it would do, so you can judge it before it can. With the dry run on, an alert whose action would have run carries one more line, for example *"Dry run: Sentinel would have run switch.turn_off on Drier, Iron."* Sentinel calls nothing. The alert is otherwise the same and keeps its buttons: **Execute** still hands the suggested action to the conversation agent, as on any alert, so tapping it does switch the plugs.
 
 The one action today is turning off the [plugs you listed](#built-in-static-rules) once everyone has been away. To see it, in Sentinel's Advanced setup:
 
@@ -62,9 +62,16 @@ The one action today is turning off the [plugs you listed](#built-in-static-rule
 3. Turn on **Dry run of automatic actions** (`sentinel_auto_exec_canary_mode`).
 4. Set **Autonomy level** to 2 (level 3 does the same today).
 
-The dry run answers as live execution would: it applies the same checks and reports nothing they refuse. An action is left to you, with no dry-run line, when its service is not allowed, when a target is missing or unavailable, when the data behind the finding is stale, when it is a critical action (see the table above), when the hourly limit is reached (**Most automatic actions per hour**, `sentinel_auto_execute_max_actions_per_hour`, default 5; the dry run counts what it would have run), when the same alert's action was already counted in the last 15 minutes, or when automatic actions are [stopped](#autonomy-levels). The finding's audit record says which: `canary_would_execute` is true when the action would have run, and `action_block_reason` names the check that refused it. If the condition ends before the alert goes out (someone came home), there is no alert at all.
+The dry run answers as live execution would: it applies the same checks and reports nothing they refuse. An action is left to you, with no dry-run line, when its service is not allowed, when a target is missing or unavailable, when the data behind the finding is stale, when it is a critical action (see the table above), when the hourly limit is reached (**Most automatic actions per hour**, `sentinel_auto_execute_max_actions_per_hour`, default 5; the dry run counts what it would have run), when the same alert's action was already counted moments before (a repeat guard of about 15 minutes), or when automatic actions are [stopped](#autonomy-levels). The finding's audit record says which: `canary_would_execute` is true when the action would have run, and `action_block_reason` names the check that refused it. If someone comes home before the alert is prepared, there is no alert at all. If the dry run is on and can report nothing (the level is under 2, no action is allowed, or no plug is listed), a warning in the log says so at start-up.
 
-A finding whose action would have run skips LLM triage, as it will when Sentinel acts, so with the dry run on you get that alert even if triage would have dropped it. The dry run, the allowed actions and the hourly limit are kept across Basic setup re-runs.
+Where the dry run differs from Sentinel acting:
+
+- **It repeats.** Nothing is switched, so the plug stays on and its alert comes back like any standing alert (after its cooldown and pending prompt, 4 hours by default, or sooner when another listed plug in the area turns on). Each repeat carries the line again and counts toward the hourly limit. Sentinel acting would have turned the plug off the first time.
+- **Those alerts skip LLM triage**, as they will when Sentinel acts, so with the dry run on you get them even if triage would have dropped them.
+- **The emergency stop ends it.** With a configured level of 2 or 3, lowering the level with `sentinel_set_autonomy_level` (to 0 for a quiet evening, say) [stops automatic actions](#autonomy-levels), and the dry-run lines with them, after the lowered level ends. Set level 2 or 3 with the service again to get them back; `sensor.sentinel_health` shows `automatic_actions_stopped` meanwhile.
+- **The line is in English, Czech or Simplified Chinese**, following Home Assistant's language; other languages get the English line.
+
+The dry run, the allowed actions and the hourly limit are kept across Basic setup re-runs. A value edited by hand outside what the form offers is read as the form would store it.
 
 ---
 

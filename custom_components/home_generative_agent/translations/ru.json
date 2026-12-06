@@ -407,7 +407,7 @@
     },
     "sentinel_auto_execute_allowed_services": {
       "options": {
-        "switch.turn_off": "Выключить розетку из списка, оставленную включённой, когда никого нет дома (switch.turn_off)"
+        "switch_turn_off": "Выключить розетку из списка, оставленную включённой, когда никого нет дома (switch.turn_off)"
       }
     }
   },
