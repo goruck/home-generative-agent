@@ -3064,6 +3064,20 @@ def _threshold_rule(**params: object) -> dict[str, object]:
     }
 
 
+def _env_candidate(
+    summary: str, entity_id: str = "sensor.crawlspace_temperature"
+) -> dict[str, Any]:
+    return {
+        "candidate_id": "crawlspace_freeze_risk",
+        "title": "Crawlspace Freeze Risk",
+        "summary": summary,
+        "pattern": f"{entity_id} state",
+        "suggested_type": "environment",
+        "confidence_hint": 0.7,
+        "evidence_paths": [f"entities[entity_id={entity_id}].state"],
+    }
+
+
 def test_a_freeze_rule_and_an_overheat_rule_on_one_sensor_are_two_rules() -> None:
     """One key for both would drop the second proposal as a duplicate."""
     high = rule_semantic_key(_threshold_rule(threshold=35))
@@ -3074,6 +3088,93 @@ def test_a_freeze_rule_and_an_overheat_rule_on_one_sensor_are_two_rules() -> Non
         "|entities=sensor.crawlspace_temperature"
     )
     assert low == (
-        "v1|subject=sensor|predicate=power_threshold_below"
-        "|entities=sensor.crawlspace_temperature"
+        "v1|subject=sensor|predicate=power_threshold_below|night=any|home=any"
+        "|scope=any|entities=sensor.crawlspace_temperature"
     )
+
+
+def test_a_freeze_proposal_keys_apart_from_the_other_kinds() -> None:
+    """A freeze warning was dropped as a duplicate of either other (#958)."""
+    freeze = candidate_semantic_key(_env_candidate("Temperature drops below 3."))
+    overheat = candidate_semantic_key(_env_candidate("Temperature rises above 35."))
+    unusual = candidate_semantic_key(_env_candidate("Temperature is unusual."))
+
+    assert freeze is not None
+    assert "predicate=power_threshold_below" in freeze
+    assert freeze not in {overheat, unusual}
+
+
+@pytest.mark.parametrize(
+    "summary",
+    [
+        "Temperature drops below 3.",
+        "Temperature drops below 3 at night.",
+        "Temperature drops below 3 while nobody is home.",
+    ],
+)
+def test_a_low_side_rule_covers_its_own_proposal(summary: str) -> None:
+    """Without it the approved rule is proposed again and again."""
+    candidate = _env_candidate(summary)
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.params.get("below") is True
+
+    rule_key = rule_semantic_key(normalized.as_dict())
+    candidate_key = candidate_semantic_key(candidate)
+
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_an_unusual_value_rule_does_not_cover_a_freeze_proposal() -> None:
+    """It did, so the freeze warning could never be promoted (#958 review)."""
+    baseline_rule = {
+        "rule_id": "r",
+        "template_id": "baseline_deviation",
+        "params": {"entity_id": "sensor.crawlspace_temperature"},
+    }
+    rule_key = rule_semantic_key(baseline_rule)
+    freeze = candidate_semantic_key(_env_candidate("Temperature drops below 3."))
+    unusual = candidate_semantic_key(_env_candidate("Temperature is unusual."))
+
+    assert rule_key is not None
+    assert freeze is not None
+    assert unusual is not None
+    assert not rule_key_covers_candidate_key(rule_key, freeze)
+    assert rule_key_covers_candidate_key(rule_key, unusual)
+
+
+@pytest.mark.parametrize(
+    ("summary", "entity_id"),
+    [
+        ("Temperature drops below 3.", "sensor.crawlspace_temperature"),
+        ("Temperature below \u201318.", "sensor.freezer_temperature"),
+        ("Temperature rises above 35.", "sensor.crawlspace_temperature"),
+        ("Temperature exceeds 100, at night.", "sensor.crawlspace_temperature"),
+        ("Below 5 or above 30.", "sensor.crawlspace_temperature"),
+        ("Temperature normally stays below 25.", "sensor.crawlspace_temperature"),
+        ("Temperature under 50 percent of normal.", "sensor.crawlspace_temperature"),
+        ("Drops below 2 standard deviations.", "sensor.crawlspace_temperature"),
+        ("Changes rapidly in under 30 seconds.", "sensor.crawlspace_temperature"),
+        ("Temperature below " + "9" * 400, "sensor.crawlspace_temperature"),
+        ("Washer power drops below 5 W.", "sensor.washer_power"),
+        ("Heater power lost: drops below 3.", "sensor.crawlspace_temperature"),
+        ("Humidity is unusual.", "sensor.bath_humidity"),
+    ],
+)
+def test_the_key_names_the_side_exactly_when_the_rule_has_it(
+    summary: str, entity_id: str
+) -> None:
+    """The key module mirrors the normalizer's reading of the threshold."""
+    candidate = _env_candidate(summary, entity_id)
+    normalized = normalize_candidate(candidate)
+    low_side_rule = (
+        normalized is not None
+        and normalized.template_id == "sensor_threshold_condition"
+        and normalized.params.get("below") is True
+    )
+
+    key = candidate_semantic_key(candidate) or ""
+
+    assert ("predicate=power_threshold_below" in key) is low_side_rule

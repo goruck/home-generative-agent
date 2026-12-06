@@ -2825,3 +2825,23 @@ def test_a_reading_that_is_not_finite_fires_neither_side(state: str) -> None:
     """Minus infinity is under every threshold and infinity over every one."""
     assert not _threshold_findings(state, {"threshold": 3, "below": True})
     assert not _threshold_findings(state, {"threshold": 3})
+
+
+def test_a_high_side_finding_is_what_it_was_before_the_low_side() -> None:
+    """No new evidence key on it, so its alert id does not change (#958)."""
+    high = _threshold_findings("40", {"threshold": 35.0})
+    low = _threshold_findings("2", {"threshold": 3.0, "below": True})
+
+    assert len(high) == 1
+    assert "below" not in high[0].evidence
+    assert len(low) == 1
+    assert low[0].evidence["below"] is True
+    assert low[0].anomaly_id != high[0].anomaly_id
+
+
+def test_a_low_side_rule_at_zero_fires_under_zero_only() -> None:
+    """Zero is an ordinary low-side limit: a freeze warning."""
+    limit = {"threshold": 0.0, "below": True}
+    assert _threshold_findings("-0.5", limit)
+    assert not _threshold_findings("0", limit)
+    assert not _threshold_findings("0.5", limit)

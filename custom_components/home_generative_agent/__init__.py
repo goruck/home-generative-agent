@@ -1287,27 +1287,45 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         }
 
     existing_rule = rule_registry.find_rule(normalized.rule_id)
+    replaced_template = ""
     if existing_rule is not None:
-        overlapping_entities = sorted(
-            set(_rule_entity_ids(normalized.params)).intersection(
-                _rule_entity_ids(existing_rule.get("params") or {})
+        existing_template = str(existing_rule.get("template_id") or "")
+        if existing_template == normalized.template_id:
+            overlapping_entities = sorted(
+                set(_rule_entity_ids(normalized.params)).intersection(
+                    _rule_entity_ids(existing_rule.get("params") or {})
+                )
             )
-        )
-        await proposal_store.async_update_status(
-            candidate_id,
-            "covered_by_existing_rule",
-            notes,
-            extra={
-                "covered_rule_id": normalized.rule_id,
+            await proposal_store.async_update_status(
+                candidate_id,
+                "covered_by_existing_rule",
+                notes,
+                extra={
+                    "covered_rule_id": normalized.rule_id,
+                    "overlapping_entity_ids": overlapping_entities,
+                },
+            )
+            return {
+                "status": "covered_by_existing_rule",
+                "candidate_id": candidate_id,
+                "rule_id": normalized.rule_id,
                 "overlapping_entity_ids": overlapping_entities,
-            },
+            }
+        # The rule under this id is of another kind: the proposal reads
+        # differently now than when it was approved (a "drops below 3" rule
+        # registered as an unusual-value rule before #958). The user is
+        # approving the proposal as it reads today, so it takes the place of
+        # the old rule; calling the old one a cover would leave them with a
+        # rule that does something else.
+        await rule_registry.async_remove_rule(normalized.rule_id)
+        replaced_template = existing_template
+        LOGGER.info(
+            "Approved proposal %s replaces rule %s: %s becomes %s.",
+            candidate_id,
+            normalized.rule_id,
+            existing_template or "unknown template",
+            normalized.template_id,
         )
-        return {
-            "status": "covered_by_existing_rule",
-            "candidate_id": candidate_id,
-            "rule_id": normalized.rule_id,
-            "overlapping_entity_ids": overlapping_entities,
-        }
 
     rule_spec = normalized.as_dict()
     rule_spec["created_at"] = dt_util.utcnow().isoformat()
@@ -1323,11 +1341,14 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         sentinel = entry.runtime_data.sentinel
         if sentinel is not None:
             await sentinel.async_run_now()
-        return {
+        result = {
             "status": "ok",
             "candidate_id": candidate_id,
             "rule_id": rule_spec["rule_id"],
         }
+        if replaced_template:
+            result["replaced_template_id"] = replaced_template
+        return result
 
     await proposal_store.async_update_status(
         candidate_id,

@@ -4034,8 +4034,9 @@ def test_motion_named_covers_stay_entries() -> None:
         ("crawlspace temperature drops below 3", (3.0, True)),
         ("humidity under 30% for over 2 hours", (30.0, True)),
         ("freezer temperature below -18", (-18.0, True)),
+        ("freezer temperature below \u201318 c", (-18.0, True)),
         ("temperature < 0", (0.0, True)),
-        ("power <= 5 w", (5.0, True)),
+        ("temperature <= 5 c", (5.0, True)),
         ("at or below 1,5", (1.5, True)),
         ("below \u22125,5", (-5.5, True)),
         ("less than 1,000 ppm", (1000.0, True)),
@@ -4043,25 +4044,55 @@ def test_motion_named_covers_stay_entries() -> None:
         ("temperature drops below 3.", (3.0, True)),
         ("power exceeds 100, at night", (100.0, False)),
         ("power exceeds 1500.", (1500.0, False)),
-        # The side named first is the rule.
+        # Both sides named: the high side, as before the low side was read.
         ("above 30 or below 5", (30.0, False)),
-        ("below 5 or above 30", (5.0, True)),
+        ("below 5 or above 30", (30.0, False)),
+        ("usually under 30, exceeds 40", (40.0, False)),
         # The high side is what it was.
         ("co2 exceeds 1,000 ppm", (1000.0, False)),
         ("above 0", None),
-        # Not thresholds: a duration, part of a word, a share of something.
+        # Not readings: a duration, a statistic, a multiple, a share.
         ("on for under 30 minutes", None),
         ("less than 2 hours", None),
+        ("changes in under 30 seconds", None),
+        ("recovers in under 10 sec", None),
+        ("below 24h baseline", None),
+        ("falls below 7-day average", None),
+        ("less than 2 days", None),
+        ("drops below 2 standard deviations", None),
+        ("under 3 sigma", None),
+        ("below 5th percentile", None),
+        ("below 2x the usual", None),
+        ("under 50% of normal", None),
+        ("below 80 percent of normal", None),
+        ("above 150% of normal", None),
+        ("over 30 seconds", None),
+        ("above 2 standard deviations", None),
+        # Part of a word, or no number at all.
         ("thunder 5", None),
-        ("power under 50% of normal", None),
         ("below the usual level", None),
+        # The normal range, not the alert.
+        ("humidity normally stays below 60%; flag deviations", None),
+        ("fails to drop below 25 overnight", None),
+        ("is never below 5", None),
+        ("doesn't fall under 10", None),
+        # ... but only inside its own clause.
+        ("normally steady. alert when it drops below 3", (3.0, True)),
+        # A number too long to be a float is no threshold.
+        ("below " + "9" * 400, None),
     ],
 )
 def test_the_threshold_and_its_side_are_read_from_the_text(
     text: str, expected: tuple[float, bool] | None
 ) -> None:
     """A low-side threshold is a rule of its own, not a baseline (#958)."""
-    assert _extract_threshold(text) == expected
+    assert _extract_threshold(text, low_side=True) == expected
+
+
+def test_a_power_candidate_gets_no_low_side_threshold() -> None:
+    """An idle appliance is "power below 5 W"; the rule would always fire."""
+    assert _extract_threshold("power drops below 5 w", low_side=False) is None
+    assert _extract_threshold("power above 5 w", low_side=False) == (5.0, False)
 
 
 def _crawlspace_candidate(summary: str) -> dict[str, object]:
@@ -4099,3 +4130,38 @@ def test_a_high_side_rule_keeps_the_params_it_had() -> None:
     assert normalized.template_id == "sensor_threshold_condition"
     assert normalized.params["threshold"] == 35.0
     assert "below" not in normalized.params
+
+
+@pytest.mark.parametrize(
+    ("entity_id", "summary"),
+    [
+        ("sensor.washer_power", "Washer power drops below 5 W."),
+        ("sensor.fridge_power", "Fridge power below 10 W for over 2 hours."),
+        ("sensor.house_energy", "Daily energy below 1 kWh."),
+        # Power wording on an environmental sensor keeps the old route too.
+        ("sensor.crawlspace_temperature", "Heater power lost: drops below 3."),
+    ],
+)
+def test_low_side_power_wording_does_not_become_a_threshold_rule(
+    entity_id: str, summary: str
+) -> None:
+    """The low side is for environmental readings only (#958 review)."""
+    candidate = _crawlspace_candidate(summary)
+    candidate["pattern"] = f"{entity_id} state"
+    candidate["evidence_paths"] = [f"entities[entity_id={entity_id}].state"]
+
+    normalized = normalize_candidate(candidate)
+
+    assert normalized is None or normalized.template_id != "sensor_threshold_condition"
+
+
+def test_a_described_normal_range_does_not_become_the_alert() -> None:
+    """A rule from "normally stays below 60%" would fire on every reading."""
+    candidate = _crawlspace_candidate(
+        "Crawlspace temperature normally stays below 25; flag unusual values."
+    )
+
+    normalized = normalize_candidate(candidate)
+
+    assert normalized is not None
+    assert normalized.template_id != "sensor_threshold_condition"

@@ -773,3 +773,34 @@ def test_compact_fallback_names_the_motion_sensor_not_the_alarm_panel() -> None:
     text = _compact_fallback(finding)
     assert text.startswith("Motion at night, alarm disarmed: Backyard Motion.")
     assert "Home Alarm" not in text
+
+
+@pytest.mark.parametrize(
+    ("finding_type", "below", "label"),
+    [
+        ("crawlspace_freeze_risk", True, "Sensor below threshold"),
+        ("crawlspace_freeze_risk", None, "Sensor above threshold"),
+        # A rule named after the template itself still gets its side.
+        ("sensor_threshold_condition", True, "Sensor below threshold"),
+    ],
+)
+def test_a_low_side_threshold_explanation_does_not_say_above(
+    finding_type: str,
+    below: bool | None,  # noqa: FBT001
+    label: str,
+) -> None:
+    """The label followed the template, whatever side the rule watched (#958)."""
+    finding = AnomalyFinding(
+        anomaly_id="freeze-1",
+        type=finding_type,
+        severity="low",
+        confidence=0.7,
+        triggering_entities=["sensor.crawlspace_temperature"],
+        evidence={
+            "template_id": "sensor_threshold_condition",
+            **({"below": True} if below else {}),
+        },
+        suggested_actions=[],
+        is_sensitive=False,
+    )
+    assert _display_type(finding) == label

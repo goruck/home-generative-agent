@@ -57,6 +57,12 @@ class DummyRuleRegistry:
             self._rules.append(rule_spec)
         return self._add_result
 
+    async def async_remove_rule(self, rule_id: str) -> bool:
+        kept = [rule for rule in self._rules if rule.get("rule_id") != rule_id]
+        removed = len(kept) != len(self._rules)
+        self._rules = kept
+        return removed
+
     async def async_set_rule_enabled(self, rule_id: str, *, enabled: bool) -> bool:
         _ = (rule_id, enabled)
         return True
@@ -1369,3 +1375,87 @@ async def test_network_inventory_services(
     assert (await handlers["sentinel_get_network_inventory"](_call({})))[
         "status"
     ] == "unavailable"
+
+
+def _freeze_proposal_record() -> dict[str, Any]:
+    return {
+        "candidate_id": "crawlspace_freeze_risk",
+        "candidate": {
+            "candidate_id": "crawlspace_freeze_risk",
+            "title": "Crawlspace Freeze Risk",
+            "summary": "Crawlspace temperature drops below 3.",
+            "pattern": "sensor.crawlspace_temperature state",
+            "suggested_type": "environment",
+            "confidence_hint": 0.7,
+            "evidence_paths": [
+                "entities[entity_id=sensor.crawlspace_temperature].state"
+            ],
+        },
+        "notes": "",
+        "status": "approved",
+    }
+
+
+@pytest.mark.asyncio
+async def test_approving_again_replaces_a_rule_of_another_kind(hass) -> None:
+    """
+    The old unusual-value rule was called a cover (#958 review).
+
+    A "drops below 3" proposal approved before #958 registered a
+    baseline_deviation rule under the id the proposal still maps to.
+    """
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(_freeze_proposal_record())
+    old_rule = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "baseline_deviation",
+        "params": {"entity_id": "sensor.crawlspace_temperature"},
+        "enabled": True,
+    }
+    registry = DummyRuleRegistry(rules=[old_rule])
+    sentinel = SimpleNamespace(async_run_now=AsyncMock(return_value=True))
+    entry = _make_entry(
+        proposal_store=proposal_store, rule_registry=registry, sentinel=sentinel
+    )
+
+    response = await _hga_component._approve_rule_proposal(
+        entry, candidate_id="crawlspace_freeze_risk"
+    )
+
+    assert response["status"] == "ok"
+    assert response["replaced_template_id"] == "baseline_deviation"
+    rules = registry.list_rules()
+    assert [rule["template_id"] for rule in rules] == ["sensor_threshold_condition"]
+    assert rules[0]["rule_id"] == "crawlspace_freeze_risk"
+    assert rules[0]["params"]["below"] is True
+    assert rules[0]["params"]["threshold"] == 3.0
+
+
+@pytest.mark.asyncio
+async def test_approving_again_keeps_a_rule_of_the_same_kind(hass) -> None:
+    """Only a rule of another kind is replaced; the same kind is a cover."""
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(_freeze_proposal_record())
+    current_rule = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "sensor_threshold_condition",
+        "params": {
+            "sensor_entity_id": "sensor.crawlspace_temperature",
+            "threshold": 5.0,
+            "below": True,
+        },
+        "enabled": True,
+    }
+    registry = DummyRuleRegistry(rules=[current_rule])
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+
+    response = await _hga_component._approve_rule_proposal(
+        entry, candidate_id="crawlspace_freeze_risk"
+    )
+
+    assert response["status"] == "covered_by_existing_rule"
+    assert registry.list_rules() == [current_rule]

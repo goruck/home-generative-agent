@@ -350,3 +350,11 @@ def test_notif_language_resolves_base_language_and_falls_back() -> None:
     assert notif_language(_fake_hass("cs")) == "cs"
     assert notif_language(_fake_hass("cs-CZ")) == "cs"
     assert notif_language(_fake_hass("de")) == "en"
+
+
+def test_the_low_side_threshold_label_is_translated():
+    """Each language that names the high side names the low side (#958)."""
+    key = "type_sensor_threshold_condition_below"
+    assert notif_msg(_fake_hass("en"), key) == "Sensor below threshold"
+    assert notif_msg(_fake_hass("cs"), key) == "Senzor klesl pod práh"
+    assert notif_msg(_fake_hass("zh-Hans"), key) == "传感器低于阈值"

@@ -235,15 +235,16 @@ def _display_type(finding: AnomalyFinding) -> str:
     template label so explanations never show raw candidate slugs
     (issue #516 review).
     """
-    if finding.type in _KNOWN_TYPE_LABELS:
-        return _KNOWN_TYPE_LABELS[finding.type]
     template_id = str(finding.evidence.get("template_id") or "")
     if (
         template_id == "sensor_threshold_condition"
         and finding.evidence.get("below") is True
     ):
         # A low-side rule (#958): "above threshold" would say the opposite.
+        # Before the type lookup, which a rule named after the template hits.
         return "Sensor below threshold"
+    if finding.type in _KNOWN_TYPE_LABELS:
+        return _KNOWN_TYPE_LABELS[finding.type]
     if template_id in _KNOWN_TYPE_LABELS:
         # A custom rule's own name is its only description (see notifier).
         if template_id in RULE_NAMED_TEMPLATES and not finding.type.startswith(

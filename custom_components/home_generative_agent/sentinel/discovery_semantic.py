@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -106,10 +107,16 @@ _ENVIRONMENTAL_SIGNAL_TERMS = (
 # sensor_threshold_condition (context-carrying params) and everything else to
 # the context-free statistical templates, so the key's context collapse must
 # flip on the same detector.
+# Mirrors proposal_templates._NOT_A_READING (#958 review).
+_NOT_A_READING = (
+    r"(?!\s*-?\s*(?:hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s|days?|d|weeks?"
+    r"|wks?|months?|x|times|sigma|std|standard deviations?|st|nd|rd|th)\b)"
+    r"(?!\s*(?:%|percent)\s*of\b)"
+    r"(?!\d|[.,]\d)"
+)
 _NUMERIC_THRESHOLD_RE = re.compile(
     r"(?:>|above|exceeds?|over|more than|greater than)\s*"
-    r"(\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?)"
-    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?!\d|[.,]\d)"
+    r"(\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?)" + _NOT_A_READING
 )
 
 
@@ -129,30 +136,83 @@ def _has_environmental_signal(text_or_entity_id: str) -> bool:
 # value, zero and negatives included.
 _LOW_THRESHOLD_RE = re.compile(
     r"(?:<=?|(?<![a-z])(?:below|under|beneath|less than|lower than))\s*"
-    r"([-\u2212]?(?:\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?))"
-    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?!\d|[.,]\d)"
-    # "under 50% of normal" is a share of something, not a reading.
-    r"(?!\s*%\s*of\b)"
+    r"([-\u2212\u2013\u2011]?(?:\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?))"
+    + _NOT_A_READING
+)
+# Mirrors proposal_templates._LOW_SIDE_NORMAL_PATTERN and its lookback.
+_LOW_SIDE_NORMAL_RE = re.compile(
+    r"(?:n't|\b(?:normally|usually|typically|generally|always|stays?|staying"
+    r"|remains?|remaining|keeps?|kept|never|not|fails? to|failing to|without))"
+    r"\b[^.;:!?]*$"
+)
+_LOW_SIDE_LOOKBACK = 60
+# Mirrors proposal_templates._POWER_ENERGY_TERMS exactly: a power or energy
+# candidate gets no low-side threshold rule. Not _POWER_ANOMALY_TERMS, whose
+# two deltas would break the parity this check needs.
+_LOW_SIDE_POWER_TERMS = (
+    "power",
+    "energy",
+    "watt",
+    "consumption",
+    "usage",
+    "kilowatt",
 )
 
 
-def _has_numeric_threshold(text: str) -> bool:
-    """Mirror of proposal_templates._extract_threshold's success path."""
-    if _LOW_THRESHOLD_RE.search(text):
-        return True
-    match = _NUMERIC_THRESHOLD_RE.search(text)
-    if not match:
-        return False
-    raw = match.group(1)
-    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", raw):
+def _threshold_number(raw: str) -> float | None:
+    """Mirror of proposal_templates._threshold_value."""
+    raw = re.sub("[\u2212\u2013\u2011]", "-", raw)
+    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+", raw):
         raw = raw.replace(",", "")
     else:
         raw = raw.replace(",", ".")
     try:
         value = float(raw)
     except ValueError:
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _has_low_threshold(text: str) -> bool:
+    """Mirror of proposal_templates._low_threshold_value's success path."""
+    for match in _LOW_THRESHOLD_RE.finditer(text):
+        before = text[max(0, match.start() - _LOW_SIDE_LOOKBACK) : match.start()]
+        if _LOW_SIDE_NORMAL_RE.search(before):
+            continue
+        if _threshold_number(match.group(1)) is not None:
+            return True
+    return False
+
+
+def _threshold_side(text: str, *, low_side: bool) -> str | None:
+    """
+    Mirror of proposal_templates._extract_threshold: "above", "below" or None.
+
+    ``low_side`` is the normalizer's environmental-and-not-power verdict;
+    see _low_side_allowed.
+    """
+    match = _NUMERIC_THRESHOLD_RE.search(text)
+    high = _threshold_number(match.group(1)) if match else None
+    if high is not None and high > 0:
+        return "above"
+    if low_side and _has_low_threshold(text):
+        return "below"
+    return None
+
+
+def _low_side_allowed(text: str, entity_ids: list[str], *, environmental: bool) -> bool:
+    """Return True when the normalizer would read a low-side threshold."""
+    if not environmental:
         return False
-    return value > 0
+    named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
+    return not (
+        _contains_any(text, _LOW_SIDE_POWER_TERMS)
+        or any(
+            _contains_any(entity_id, _LOW_SIDE_POWER_TERMS)
+            for entity_id in entity_ids
+            if entity_id.startswith("sensor.") and entity_id not in named_battery_ids
+        )
+    )
 
 
 # Mirrors proposal_templates._STALENESS_TERMS for the environmental leg's
@@ -286,6 +346,7 @@ def _resolve_night_home(
     predicate: str,
     *,
     environmental: bool,
+    low_side: bool,
 ) -> tuple[str, str]:
     """
     Resolve the key's night/home fields, applying context-free overrides.
@@ -312,7 +373,7 @@ def _resolve_night_home(
         presence_signal(evidence_paths, text)
     ]
     if predicate == "low_battery" or _environmental_context_collapses(
-        text, predicate=predicate, environmental=environmental
+        text, predicate=predicate, environmental=environmental, low_side=low_side
     ):
         night = "any"
         home = "any"
@@ -324,6 +385,7 @@ def _environmental_context_collapses(
     *,
     predicate: str,
     environmental: bool,
+    low_side: bool,
 ) -> bool:
     """
     Return True when an env candidate's night/home context must collapse.
@@ -341,7 +403,7 @@ def _environmental_context_collapses(
     return (
         predicate == "power_anomaly"
         and environmental
-        and not _has_numeric_threshold(text)
+        and _threshold_side(text, low_side=low_side) is None
     )
 
 
@@ -862,9 +924,25 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         text, predicate, entities, sensor_ids, environmental=has_environmental_signal
     )
 
-    night, home = _resolve_night_home(
-        evidence_paths, text, predicate, environmental=has_environmental_signal
+    low_side = _low_side_allowed(
+        text, entity_ids, environmental=has_environmental_signal
     )
+    night, home = _resolve_night_home(
+        evidence_paths,
+        text,
+        predicate,
+        environmental=has_environmental_signal,
+        low_side=low_side,
+    )
+    if (
+        predicate == "power_anomaly"
+        and _threshold_side(text, low_side=low_side) == "below"
+    ):
+        # A low-side threshold candidate keys apart from a high-side or a
+        # statistical one on the same sensor, and equal to the rule it
+        # registers (#958): a freeze warning is not a duplicate of an
+        # overheat warning, and its own rule covers it.
+        predicate = "power_threshold_below"
     if subject == "unknown" and _contains_any(text, ("window", "windows")):
         subject = "entry_window"
     if predicate == "unknown" and "open" in text:
@@ -1059,14 +1137,23 @@ def rule_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         sensor_id = str(params.get("sensor_entity_id", ""))
         if not sensor_id:
             return None
-        # A freeze rule and an overheat rule on one sensor are two rules; the
-        # high side keeps the key it had before #958.
-        predicate = (
-            "power_threshold_below"
-            if params.get("below") is True
-            else "power_threshold"
-        )
-        return f"v1|subject=sensor|predicate={predicate}|entities={sensor_id}"
+        if params.get("below") is True:
+            # A low-side rule (#958) keys as its candidate does, context
+            # included, so the rule covers a later proposal of the same idea.
+            # The high side keeps the short key it had before.
+            night = "1" if params.get("require_night") else "any"
+            home = (
+                "0"
+                if params.get("require_away")
+                else "1"
+                if params.get("require_home")
+                else "any"
+            )
+            return (
+                f"v1|subject=sensor|predicate=power_threshold_below|night={night}|"
+                f"home={home}|scope=any|entities={sensor_id}"
+            )
+        return f"v1|subject=sensor|predicate=power_threshold|entities={sensor_id}"
     if template_id == "entity_state_duration":
         entity_id = str(params.get("entity_id", ""))
         target_state = str(params.get("target_state", ""))
@@ -1542,14 +1629,14 @@ def _env_sanitizer_gate_passes(key: str, candidate: dict[str, Any]) -> bool:
     # Threshold prose routes to sensor_threshold_condition; clause removal
     # would swallow the threshold phrase and silently reroute the rule
     # (cross-model adversarial, reproduced) — thresholds pass untouched.
-    if _has_numeric_threshold(text):
-        return False
     evidence_paths = _string_list(candidate.get("evidence_paths"))
     entity_ids = _extract_entity_ids(evidence_paths)
     named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
-    return _has_environmental_candidate_signal(
+    environmental = _has_environmental_candidate_signal(
         text, entity_ids, named_battery_ids, "sensor"
     )
+    low_side = _low_side_allowed(text, entity_ids, environmental=environmental)
+    return environmental and _threshold_side(text, low_side=low_side) is None
 
 
 def sanitize_environmental_candidate(

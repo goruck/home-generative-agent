@@ -1759,7 +1759,9 @@ That satisfies all three cases at once: different devices with identical prose s
 
 **Why:** Pre-existing shape shared with power thresholds (accepted base parity in the #540/#541 ships), but the #541 environmental prompt explicitly encourages threshold candidates for dangerous extremes, materially increasing incidence. Confirmed by ship red-team review (2026-08-11, reproduced); docs/sentinel.md discloses the residual.
 
-**How to apply:** Emit a `power_threshold` candidate predicate when the statistical leg detects threshold prose, and teach `rule_key_covers_candidate_key` to strip context for `power_threshold` rule keys the way it does for `|template=` keys — with a re-proposal-expectation note for existing pending threshold candidates whose keys migrate.
+The low side (#958) no longer has this gap: a low-side candidate keys `predicate=power_threshold_below` with its context and its rule keys the same way. The high side keeps the short key described here.
+
+**How to apply:** Do for the high side what the low side does. Emit a `power_threshold` candidate predicate when the statistical leg detects threshold prose, and teach `rule_key_covers_candidate_key` to strip context for `power_threshold` rule keys the way it does for `|template=` keys — with a re-proposal-expectation note for existing pending threshold candidates whose keys migrate.
 
 **Effort:** M
 **Priority:** P2
