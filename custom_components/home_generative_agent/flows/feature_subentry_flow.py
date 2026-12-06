@@ -1284,7 +1284,7 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             keepalive_default = existing_model.get(
                 CONF_FEATURE_MODEL_KEEPALIVE
             ) or defaults.get(CONF_FEATURE_MODEL_KEEPALIVE)
-            if keepalive_default is not None:
+            if keepalive_default is not None and category != "embedding":
                 schema[
                     vol.Optional(
                         CONF_FEATURE_MODEL_KEEPALIVE,
@@ -1295,6 +1295,29 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
                         min=KEEPALIVE_SENTINEL,
                         max=KEEPALIVE_MAX_SECONDS,
                         step=1,
+                    )
+                )
+
+            if category == "embedding":
+                # Empty until set (#1151): no keep-alive is sent then, so the
+                # server's own default (or OLLAMA_KEEP_ALIVE) applies, and a
+                # save for another reason changes nothing. A box, since a
+                # slider cannot be left empty; zero is a value, shown as one.
+                schema[
+                    vol.Optional(
+                        CONF_FEATURE_MODEL_KEEPALIVE,
+                        description={
+                            "suggested_value": existing_model.get(
+                                CONF_FEATURE_MODEL_KEEPALIVE
+                            )
+                        },
+                    )
+                ] = NumberSelector(
+                    NumberSelectorConfig(
+                        min=KEEPALIVE_SENTINEL,
+                        max=KEEPALIVE_MAX_SECONDS,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
                     )
                 )
 
@@ -1321,10 +1344,15 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             # model (#757) or one of the wrong vector size (#755) only shows up
             # as failed writes on every memory search and a failed tool index.
             error, placeholders = refusal
+            shown = dict(user_input)
+            if category == "embedding":
+                # A cleared keep-alive is not in the input, and a key that is
+                # not there leaves the stored value in the field (#1151).
+                shown.setdefault(CONF_FEATURE_MODEL_KEEPALIVE, None)
             return self.async_show_form(
                 step_id="feature_model",
                 data_schema=self.add_suggested_values_to_schema(
-                    vol.Schema(schema), user_input
+                    vol.Schema(schema), shown
                 ),
                 errors={"base": error},
                 description_placeholders={

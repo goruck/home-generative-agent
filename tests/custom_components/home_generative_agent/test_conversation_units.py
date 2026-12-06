@@ -668,6 +668,59 @@ async def test_tool_index_delta_hashes_skip_a_build_adopted_meanwhile(
 
 
 @pytest.mark.asyncio
+async def test_tool_index_delta_past_its_budget_warns_without_a_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A model still loading at the budget is retried next turn, and said so."""
+    rd = MagicMock()
+    rd.tool_content_hashes = {}
+
+    async def _still_loading(_tasks: Any) -> None:
+        await asyncio.sleep(3600)
+
+    with (
+        patch(f"{_CONV}.gather_store_puts_in_chunks", new=_still_loading),
+        patch(f"{_CONV}._TOOL_INDEX_DELTA_TIMEOUT_S", 0.01),
+        patch(f"{_CONV}.async_dispatcher_send"),
+        caplog.at_level(logging.DEBUG, logger=_CONV),
+    ):
+        await HGAConversationEntity._async_write_tool_index_delta(
+            MagicMock(), rd, [AsyncMock()], {"key": "hash"}
+        )
+
+    assert rd.tool_content_hashes == {}
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.levelno == logging.WARNING
+    assert record.exc_info is None
+    assert "retrying next turn" in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_tool_index_delta_timeout_of_another_kind_keeps_its_traceback(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only the budget's own timeout is expected; a store's is a failure."""
+    rd = MagicMock()
+    rd.tool_content_hashes = {}
+
+    with (
+        patch(
+            f"{_CONV}.gather_store_puts_in_chunks",
+            new=AsyncMock(side_effect=TimeoutError("socket timed out")),
+        ),
+        patch(f"{_CONV}.async_dispatcher_send"),
+        caplog.at_level(logging.DEBUG, logger=_CONV),
+    ):
+        await HGAConversationEntity._async_write_tool_index_delta(
+            MagicMock(), rd, [AsyncMock()], {"key": "hash"}
+        )
+
+    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert record.levelno == logging.ERROR
+    assert record.exc_info is not None
+
+
+@pytest.mark.asyncio
 async def test_run_tool_index_background_failure_sets_flag() -> None:
     """Indexing failure sets tool_index_failed=True and resets tool_indexing_in_progress."""
     rd = MagicMock()

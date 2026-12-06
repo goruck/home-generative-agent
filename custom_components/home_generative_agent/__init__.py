@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -124,6 +125,7 @@ from .const import (
     CONF_OLLAMA_CHAT_KEEPALIVE,
     CONF_OLLAMA_CHAT_MODEL,
     CONF_OLLAMA_CHAT_URL,
+    CONF_OLLAMA_EMBEDDING_KEEPALIVE,
     CONF_OLLAMA_EMBEDDING_MODEL,
     CONF_OLLAMA_REASONING,
     CONF_OLLAMA_SENTINEL_CONTEXT_SIZE,
@@ -194,6 +196,8 @@ from .const import (
     HGA_CARD_STATIC_PATH,
     HGA_CARD_STATIC_PATH_LEGACY,
     HGA_FRONTEND_CARDS,
+    KEEPALIVE_MAX_SECONDS,
+    KEEPALIVE_SENTINEL,
     LOW_BATTERY_SENSORS_TEMPLATE,
     MODEL_CATEGORY_SPECS,
     NO_DATABASE_ENROLL_MESSAGE,
@@ -3280,6 +3284,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         CONF_OLLAMA_EMBEDDING_MODEL, RECOMMENDED_OLLAMA_EMBEDDING_MODEL
     )
 
+    # Unset, no keep-alive is sent and the server's own default applies (#1151).
+    # The form stores a float, and the client takes whole seconds only: 300.5
+    # would fail every Ollama embedding client's validation. Anything that is
+    # not a number of seconds is not sent, and the rest is kept in the form's
+    # range.
+    stored_embedding_keepalive = options.get(CONF_OLLAMA_EMBEDDING_KEEPALIVE)
+    ollama_embedding_keepalive: int | None = None
+    if (
+        isinstance(stored_embedding_keepalive, (int, float))
+        and not isinstance(stored_embedding_keepalive, bool)
+        and math.isfinite(stored_embedding_keepalive)
+    ):
+        ollama_embedding_keepalive = max(
+            KEEPALIVE_SENTINEL,
+            min(KEEPALIVE_MAX_SECONDS, round(stored_embedding_keepalive)),
+        )
+
     def _build_ollama_embeddings(url: str) -> OllamaEmbeddings | None:
         """Build Ollama embeddings at ``url``, or None if the client fails."""
         try:
@@ -3287,6 +3308,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
                 model=ollama_embedding_model,
                 base_url=url,
                 num_ctx=EMBEDDING_MODEL_CTX,
+                keep_alive=ollama_embedding_keepalive,
                 sync_client_kwargs=_ollama_httpx_client_kwargs(),
                 async_client_kwargs=_ollama_httpx_client_kwargs(),
             )

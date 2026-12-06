@@ -164,6 +164,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 |---|---|---|
 | `RECOMMENDED_EMBEDDING_MODEL_PROVIDER` | `ollama` | Default provider for embeddings |
 | `RECOMMENDED_OLLAMA_EMBEDDING_MODEL` | `mxbai-embed-large` | Ollama embedding model |
+| `CONF_OLLAMA_EMBEDDING_KEEPALIVE` | *(unset)* | Seconds to keep the Ollama embedding model loaded (0 to 900, or -1 to never unload). No default: while unset no keep-alive is sent and the server's own applies |
 | `RECOMMENDED_OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | OpenAI embedding model |
 | `RECOMMENDED_GEMINI_EMBEDDING_MODEL` | `gemini-embedding-001` | Gemini embedding model |
 | `RECOMMENDED_OPENAI_COMPATIBLE_EMBEDDING_MODEL` | `text-embedding-3-small` | OpenAI-compatible embedding model |
@@ -176,6 +177,8 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 | `EMBEDDING_MODEL_DIMS` | `const.py` | `1024` | Default vector dimensions for Ollama/OpenAI/Gemini embeddings |
 | `EMBEDDING_MODEL_CTX` | `const.py` | `512` | Maximum input token length for embedding queries |
 | `EMBEDDING_INDEX_TEXT_MAX_CHARS` | `agent/rag_embedding_text.py` | `1200` | Maximum characters embedded per vector-store content row (tool index) |
+| `EMBEDDING_CALL_TIMEOUT_S` | `core/fallback.py` | `60` (s) | How long one embedding provider may take to answer, plus `EMBEDDING_TIMEOUT_PER_TEXT_S` (0.25 s) per text. Leaves room for a cold model load (#1151) |
+| `EMBEDDING_TIMEOUT_HOLD_S` | `core/fallback.py` | `60` (s) | How long an embedding provider that timed out is skipped (#969) |
 
 **Supported model lists:**
 
