@@ -701,6 +701,44 @@ async def test_live_auto_execute_rate_limit_blocks(
 
 
 @pytest.mark.asyncio
+async def test_stopped_actions_are_left_to_the_user(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stop holds at the configured level: alerted, nothing run (#789)."""
+    engine, hass = _make_ae_engine(monkeypatch)
+    cast("Any", engine)._suppression.state.actions_stopped = {"at": "x", "base": 2}
+
+    await engine._run_once()
+
+    hass.services.async_call.assert_not_called()
+    audit = cast("DummyAudit", cast("Any", engine)._audit_store)
+    assert audit.calls[0]["action_policy_path"] == "prompt_user"
+    assert audit.calls[0]["action_block_reason"] == "actions_stopped"
+    notifier = cast("DummyNotifier", cast("Any", engine)._notifier)
+    assert len(notifier.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its counts are shared with the engine that replaced it."""
+    engine, _hass = _make_ae_engine(monkeypatch)
+    result = MagicMock(execution_id="exec-1")
+    counts = cast("Any", engine)._execution_service._states.live
+
+    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=None)
+    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=False)
+    assert counts.recent_action_times == []
+    cast("Any", engine)._stopped = True
+    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
+    assert counts.recent_action_times == []
+    cast("Any", engine)._stopped = False
+    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
+    assert len(counts.recent_action_times) == 1
+
+
+@pytest.mark.asyncio
 async def test_a_dry_run_meets_the_hourly_limit_as_live_execution_would(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

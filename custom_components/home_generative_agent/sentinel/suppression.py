@@ -886,7 +886,18 @@ class SuppressionManager:
         self._store = Store(hass, STORE_VERSION, STORE_KEY)
         self._state = SuppressionState()
         self._read_only = False
+        self._load_failed = False
         self._latch = StopLatch("Sentinel")
+
+    @property
+    def load_failed(self) -> bool:
+        """
+        Return True when the stored state could not be read at load.
+
+        What was stored is then unknown, a stop of automatic actions
+        included, and the next save replaces it (#789).
+        """
+        return self._load_failed
 
     @property
     def state(self) -> SuppressionState:
@@ -909,6 +920,8 @@ class SuppressionManager:
         try:
             data = await self._store.async_load()
         except (HomeAssistantError, OSError, ValueError):
+            LOGGER.warning("Sentinel suppression state could not be read.")
+            self._load_failed = True
             return
         if not isinstance(data, dict):
             return
@@ -942,14 +955,15 @@ class SuppressionManager:
             self._latch = latch
         self._latch.close()
 
-    async def async_save(self) -> None:
-        """Persist suppression state to storage."""
+    async def async_save(self) -> bool:
+        """Persist suppression state to storage; return True when it was written."""
         if self._latch.refuses("suppression state save"):
-            return
+            return False
         if self._read_only:
             LOGGER.debug("Suppression state is read-only; skipping save.")
-            return
+            return False
         try:
             await self._store.async_save(self._state.as_dict())
         except (HomeAssistantError, OSError, ValueError):
-            return
+            return False
+        return True

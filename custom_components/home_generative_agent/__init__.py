@@ -445,7 +445,7 @@ from .sentinel.discovery_semantic import (
 )
 from .sentinel.discovery_store import DiscoveryStore
 from .sentinel.dynamic_rules import evaluate_dynamic_rule
-from .sentinel.engine import SentinelEngine, pending_prompt_ttl_from
+from .sentinel.engine import SentinelEngine, forget_entry, pending_prompt_ttl_from
 from .sentinel.evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     NETWORK_POSTURE_STATIC_RULES,
@@ -5450,10 +5450,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             return {"status": "unavailable", "entry_id": entry.entry_id}
 
         sentinel.set_autonomy_level(entry.entry_id, level, pin=pin)
+        saved = await sentinel.async_save_stop()
         # Show the new level on the health sensor now, not after the next run:
         # a level 0 that silences Sentinel must be visible at once (#783).
         async_dispatcher_send(hass, SIGNAL_SENTINEL_RUN_COMPLETE)
-        return {"status": "ok", "entry_id": entry.entry_id, "level": level}
+        stopped = sentinel.actions_stopped()
+        if not saved:
+            # The level is set and the stop holds for now; the caller must
+            # not take it for one that survives a restart (#789).
+            msg = (
+                f"Autonomy level set to {level}, but Sentinel could not save "
+                f"that automatic actions are {'stopped' if stopped else 'resumed'}"
+                ": a restart will forget it. Call the service again."
+            )
+            raise HomeAssistantError(msg)
+        return {
+            "status": "ok",
+            "entry_id": entry.entry_id,
+            "level": level,
+            "automatic_actions_stopped": stopped,
+        }
 
     _register_entry_service(
         hass,
@@ -6001,6 +6017,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     Every one is keyed by entry_id, so a remove-and-re-add (new entry_id)
     would otherwise leave the old ones standing until a restart.
     """
+    forget_entry(entry.entry_id)
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_retired_model_issue(hass, entry.entry_id)

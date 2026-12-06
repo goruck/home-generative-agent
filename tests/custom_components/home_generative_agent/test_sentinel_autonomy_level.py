@@ -576,3 +576,155 @@ def test_stopping_actions_is_logged(
     engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
     engine.set_autonomy_level("test-entry-1", 1)
     assert "automatic actions stopped" in caplog.text
+
+
+def _with_state(engine: SentinelEngine, state: SuppressionState) -> SentinelEngine:
+    cast("Any", engine)._suppression._state = state
+    return engine
+
+
+def test_a_record_from_another_configured_level_does_not_block_a_new_stop() -> None:
+    """Review of #789 step 5: the new stop was dropped, with nothing logged."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 0)
+    state = cast("Any", engine)._suppression.state
+    _AUTONOMY_OVERRIDES.clear()
+    engine_module._OVERRIDE_BASES.clear()
+
+    # The configured level is changed, which lifts the stop; the record stays
+    # when the engine was not started in between.
+    lowered = _with_state(_make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2}), state)
+    assert not _stopped(lowered)
+    lowered.set_autonomy_level("test-entry-1", 0)
+
+    assert _stopped(lowered)
+    assert state.actions_stopped["base"] == 2
+
+
+def test_a_second_stop_keeps_the_first_ones_time() -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 0)
+    first = dict(cast("Any", engine)._suppression.state.actions_stopped)
+
+    engine.set_autonomy_level("test-entry-1", 1)
+
+    assert cast("Any", engine)._suppression.state.actions_stopped == first
+
+
+def test_a_level_that_acts_with_no_stop_logs_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 2)
+    assert "automatic actions" not in caplog.text
+    assert not cast("Any", engine)._stop_unsaved
+
+    engine.set_autonomy_level("test-entry-1", 0)
+    engine.set_autonomy_level("test-entry-1", 3)
+    assert "automatic actions resumed" in caplog.text
+
+
+def test_start_drops_a_record_from_another_configured_level() -> None:
+    """Left there, it would be in force again if the level were set back."""
+    state = SuppressionState(actions_stopped={"at": "x", "base": 3})
+    engine = _with_state(_make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2}), state)
+
+    cast("Any", engine)._settle_stop_at_start()
+
+    assert state.actions_stopped == {}
+    back = _with_state(_make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3}), state)
+    assert not _stopped(back)
+
+
+def test_start_keeps_a_stop_in_force() -> None:
+    state = SuppressionState(actions_stopped={"at": "x", "base": 3})
+    engine = _with_state(_make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3}), state)
+    cast("Any", engine)._settle_stop_at_start()
+    assert state.actions_stopped == {"at": "x", "base": 3}
+
+
+@pytest.mark.parametrize(("level", "stops"), [(3, True), (2, True), (1, False)])
+def test_an_unreadable_saved_state_stops_actions_at_start(
+    level: int,
+    stops: bool,  # noqa: FBT001
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A stop may have been lost with the file, and the next save replaces it."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: level})
+    cast("Any", engine)._suppression._load_failed = True
+
+    cast("Any", engine)._settle_stop_at_start()
+
+    assert _stopped(engine) is stops
+    assert ("could not be read" in caplog.text) is stops
+
+
+@pytest.mark.parametrize("base", ["3", None, True, 2.0])
+def test_a_stop_whose_level_cannot_be_read_is_in_force(base: object) -> None:
+    state = SuppressionState.from_dict({"actions_stopped": {"at": "x", "base": base}})
+    engine = _with_state(_make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2}), state)
+    assert _stopped(engine)
+
+
+@pytest.mark.parametrize("stored", ["yes", ["a"], None, 3])
+def test_a_stored_stop_that_is_no_mapping_reads_as_none(stored: object) -> None:
+    assert SuppressionState.from_dict({"actions_stopped": stored}).actions_stopped == {}
+    assert SuppressionState.from_dict({}).actions_stopped == {}
+
+
+async def test_a_stop_that_cannot_be_saved_is_reported_and_tried_again(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    results = [False, True]
+    saves: list[bool] = []
+
+    async def _save() -> bool:
+        saves.append(results[len(saves)])
+        return saves[-1]
+
+    cast("Any", engine)._suppression.async_save = _save
+    # Nothing to save before a stop.
+    assert await engine.async_save_stop() is True
+    assert saves == []
+
+    engine.set_autonomy_level("test-entry-1", 0)
+    assert await engine.async_save_stop() is False
+    assert "could not save" in caplog.text
+    # Stopping again changes nothing, and still retries the save.
+    engine.set_autonomy_level("test-entry-1", 0)
+    assert await engine.async_save_stop() is True
+    assert await engine.async_save_stop() is True
+    assert saves == [False, True]
+
+
+def test_a_removed_entry_is_forgotten() -> None:
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 3})
+    engine.set_autonomy_level("test-entry-1", 1)
+    assert "test-entry-1" in engine_module._EXECUTION_STATES
+
+    engine_module.forget_entry("test-entry-1")
+
+    assert "test-entry-1" not in _AUTONOMY_OVERRIDES
+    assert "test-entry-1" not in engine_module._OVERRIDE_BASES
+    assert "test-entry-1" not in engine_module._EXECUTION_STATES
+
+
+def test_the_counts_are_shared_by_the_engines_of_one_entry() -> None:
+    """An options save builds a new engine; the hour does not start again."""
+    first = cast("Any", _make_engine())._execution_service._states
+    second = cast("Any", _make_engine())._execution_service._states
+    assert first is second
+
+    def _no_entry() -> Any:
+        return SentinelEngine(
+            hass=cast("HomeAssistant", _HASS),
+            options={},
+            suppression=DummySuppression(),
+            notifier=cast("SentinelNotifier", DummyNotifier()),
+            audit_store=cast("AuditStore", DummyAudit()),
+            explainer=None,
+        )
+
+    assert _no_entry()._execution_service._states is not first
+    assert engine_module._EXECUTION_STATES.keys() == {"test-entry-1"}

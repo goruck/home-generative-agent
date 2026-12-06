@@ -348,6 +348,14 @@ _OVERRIDE_BASES: dict[str, int] = {}
 # hour again (#789). In memory only: a restart does.
 _EXECUTION_STATES: dict[str, ExecutionState] = {}
 
+
+def forget_entry(entry_id: str) -> None:
+    """Drop what is kept per entry across reloads, once the entry is removed."""
+    _AUTONOMY_OVERRIDES.pop(entry_id, None)
+    _OVERRIDE_BASES.pop(entry_id, None)
+    _EXECUTION_STATES.pop(entry_id, None)
+
+
 # ---------------------------------------------------------------------------
 # Entity → anomaly-type mapping for event-driven triggering
 # ---------------------------------------------------------------------------
@@ -524,6 +532,8 @@ class SentinelEngine:
             ),
         )
         self._execution_service.is_stopped = self.actions_stopped
+        # A stop or resume of automatic actions not yet written to storage.
+        self._stop_unsaved = False
         self._log_limiter = RepeatingLogLimiter(LOGGER)
         self._rule_entity_exclusions = _parse_rule_entity_exclusions(
             options.get(CONF_SENTINEL_RULE_ENTITY_EXCLUSIONS)
@@ -797,16 +807,25 @@ class SentinelEngine:
             stopped = {}
         else:
             return
-        if bool(stopped) == bool(state.actions_stopped):
-            # Stopped again while stopped: the first time is kept.
+        if stopped and self.actions_stopped():
+            # Stopped again while stopped: the first time is kept. The stop
+            # in force, not any record: one left from another configured
+            # level must not keep a new stop from being set.
             return
+        if not stopped and not state.actions_stopped:
+            return
+        was_stopped = self.actions_stopped()
         state.actions_stopped = stopped
-        LOGGER.warning(
-            "Sentinel automatic actions %s for entry %s.",
-            "stopped until a level of 2 or 3 is set again" if stopped else "resumed",
-            self._entry_id,
-        )
-        self._hass.async_create_task(self._suppression.async_save())
+        # Saved by the caller (see async_save_stop): this is not a coroutine.
+        self._stop_unsaved = True
+        if bool(stopped) != was_stopped:
+            LOGGER.warning(
+                "Sentinel automatic actions %s for entry %s.",
+                "stopped until a level of 2 or 3 is set again"
+                if stopped
+                else "resumed",
+                self._entry_id,
+            )
 
     def actions_stopped(self) -> bool:
         """
@@ -814,10 +833,70 @@ class SentinelEngine:
 
         A stop set over a configured level that has since changed no longer
         applies, like an override (#783): setting the level in the options
-        is saying what Sentinel may do.
+        is saying what Sentinel may do. A record whose level cannot be read
+        (a hand-edited file) is in force at every level.
         """
         stopped = self._suppression.state.actions_stopped
-        return bool(stopped) and stopped.get("base") == self._base_autonomy_level()
+        if not stopped:
+            return False
+        base = stopped.get("base")
+        if isinstance(base, bool) or not isinstance(base, int):
+            return True
+        return base == self._base_autonomy_level()
+
+    async def async_save_stop(self) -> bool:
+        """
+        Save a stop or resume of automatic actions; False when it was not saved.
+
+        A stop that is not saved holds only until a restart, so the caller
+        must say so. Tried again on every call until a save succeeds.
+        """
+        if not self._stop_unsaved:
+            return True
+        if await self._suppression.async_save():
+            self._stop_unsaved = False
+            return True
+        LOGGER.error(
+            "Sentinel could not save that automatic actions are %s for entry %s; "
+            "a restart will forget it.",
+            "stopped" if self.actions_stopped() else "resumed",
+            self._entry_id,
+        )
+        return False
+
+    def _settle_stop_at_start(self) -> None:
+        """
+        Bring the stored stop in line with the configured level, at start.
+
+        A record left from another configured level is dropped: left there
+        it would come back into force if the level were ever set back. When
+        the stored state could not be read, a stop may have been lost with
+        it, so one is set: the next save would replace the unread file.
+        """
+        state = self._suppression.state
+        base = self._base_autonomy_level()
+        if state.actions_stopped and not self.actions_stopped():
+            state.actions_stopped = {}
+            self._stop_unsaved = True
+        elif (
+            getattr(self._suppression, "load_failed", False)
+            and base >= MIN_AUTO_EXECUTE_LEVEL
+            and not state.actions_stopped
+        ):
+            state.actions_stopped = {
+                "at": dt_util.utcnow().isoformat(),
+                "base": base,
+                "why": "state_unreadable",
+            }
+            self._stop_unsaved = True
+            LOGGER.warning(
+                "Sentinel's saved state could not be read, so a stop of "
+                "automatic actions may have been lost: they are stopped for "
+                "entry %s.",
+                self._entry_id,
+            )
+        if self._stop_unsaved:
+            self._hass.async_create_task(self.async_save_stop())
 
     def _require_stored_pin(self) -> tuple[str, str]:
         """
@@ -1570,6 +1649,24 @@ class SentinelEngine:
         """
         return outcome["status"] == "stopped" and self._ended(finding)
 
+    def _count_dry_run(
+        self, exec_result: Any, now: datetime, *, would_execute: bool | None
+    ) -> None:
+        """
+        Count an action a dry run would have run, where it would have run.
+
+        So the dry run meets the hourly limit and the repeat window as live
+        execution would. Not from a run that outlived stop(): live execution
+        refuses to act then, and the counts are shared with the engine that
+        replaced this one.
+        """
+        if (
+            would_execute
+            and exec_result.execution_id is not None
+            and not self._stopping("dry-run count")
+        ):
+            self._execution_service.commit_auto_execute(exec_result.execution_id, now)
+
     async def _run_actions(
         self, finding: AnomalyFinding, execution_id: str | None, now: datetime
     ) -> dict[str, Any]:
@@ -1694,6 +1791,7 @@ class SentinelEngine:
                 f" until {override[1].isoformat()}" if override else "",
             )
 
+        self._settle_stop_at_start()
         if self.actions_stopped():
             LOGGER.warning(
                 "Sentinel automatic actions are stopped for entry %s (since %s): "
@@ -3374,8 +3472,8 @@ class SentinelEngine:
         )
 
         # Execution policy, decided before any model is asked. The evaluator
-        # changes no state; live execution is committed only after the HA
-        # service call was made.
+        # changes no state; an action is counted only once it ran, or where
+        # a dry run would have run it.
         canary_mode = bool(
             self._options.get(
                 CONF_SENTINEL_AUTO_EXEC_CANARY_MODE,
@@ -3435,10 +3533,7 @@ class SentinelEngine:
 
         # Canary: record would_auto_execute without acting.
         canary_would_execute: bool | None = will_act if canary_mode else None
-        if canary_would_execute and exec_result.execution_id is not None:
-            # Counted where the action would have run, so the dry run meets
-            # the hourly limit and the repeat window as live execution would.
-            self._execution_service.commit_auto_execute(exec_result.execution_id, now)
+        self._count_dry_run(exec_result, now, would_execute=canary_would_execute)
 
         # Live auto-execute: call HA services when policy approves and canary is off.
         action_outcome: dict[str, Any] | None = None
@@ -3622,8 +3717,8 @@ class SentinelEngine:
                 RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
             )
         )
-        # The evaluator changes no state; live execution is committed only
-        # after the HA service call was made.
+        # The evaluator changes no state; an action is counted only once it
+        # ran, or where a dry run would have run it.
         exec_result = self._execution_service.evaluate_canary(
             best, snapshot, effective_autonomy, now
         )
@@ -3689,6 +3784,7 @@ class SentinelEngine:
             canary_would_execute = (
                 exec_result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
             )
+        self._count_dry_run(exec_result, now, would_execute=canary_would_execute)
 
         explanation = None
         if (explainer := self._explainer_for(explain_enabled, best)) is not None:

@@ -1292,6 +1292,8 @@ Two more things hold only because the plug rule is the one rule with an action, 
 - `acted` (`SentinelEngine._notice_kwargs`) means every entry in `finding.actions` ran, and `_build_actions` then drops Execute, which hands `finding.suggested_actions` to the agent. A rule that suggests more than it runs would lose the button for the rest; a finding that suggests `arm_alarm` keeps "Arm Alarm" although its action ran.
 - The action line and the canary line name the targets and are appended outside `_redact_if_sensitive`. A sensitive finding with an action would show a device name in the push and the persistent notification.
 
+**Dry run, from the review of #789 step 5 (2026-12-05):** a dry run is counted (`SentinelEngine._count_dry_run`) before its alert is known to go out. When level 0 is set while the explanation runs, the push is dropped (`_abandon_for_silence`) but the count and the idempotency key stay, so the repeat reads `idempotency_duplicate` and the "would have run" line is never shown for that finding. Live execution is right to keep the count (the action ran); the dry run could give it back.
+
 **Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
 
 **Effort:** S

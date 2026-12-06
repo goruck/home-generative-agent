@@ -316,8 +316,9 @@ class SentinelExecutionService:
         Canary (dry-run) mode gets the same answer live execution would, so a
         dry-run review needs no switch that could act; the engine runs
         nothing in that mode. Nothing is counted or remembered here: the
-        engine calls ``commit_auto_execute`` once a live action has run. Not
-        a coroutine; it performs no I/O.
+        engine calls ``commit_auto_execute`` once a live action has run, or
+        where a dry run would have run it. Not a coroutine; it performs no
+        I/O.
         """
 
         def _left_to_user(reason: str) -> ActionPolicyResult:
