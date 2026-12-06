@@ -124,6 +124,7 @@ from .const import (
     CONF_OLLAMA_CHAT_KEEPALIVE,
     CONF_OLLAMA_CHAT_MODEL,
     CONF_OLLAMA_CHAT_URL,
+    CONF_OLLAMA_EMBEDDING_KEEPALIVE,
     CONF_OLLAMA_EMBEDDING_MODEL,
     CONF_OLLAMA_REASONING,
     CONF_OLLAMA_SENTINEL_CONTEXT_SIZE,
@@ -225,6 +226,7 @@ from .const import (
     RECOMMENDED_OLLAMA_CHAT_KEEPALIVE,
     RECOMMENDED_OLLAMA_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
+    RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
     RECOMMENDED_OLLAMA_EMBEDDING_MODEL,
     RECOMMENDED_OLLAMA_REASONING,
     RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
@@ -1652,11 +1654,13 @@ def _default_model_data(category: str, provider_type: str) -> dict[str, Any]:
             "vlm": RECOMMENDED_OLLAMA_VLM_KEEPALIVE,
             "summarization": RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
             "sentinel": RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE,
+            "embedding": RECOMMENDED_OLLAMA_EMBEDDING_KEEPALIVE,
         }
         keepalive = keepalive_map.get(category)
         if keepalive is not None:
             model_data[CONF_FEATURE_MODEL_KEEPALIVE] = keepalive
-        if category in keepalive_map:
+        # The embedding model's context size is fixed (EMBEDDING_MODEL_CTX).
+        if category in keepalive_map and category != "embedding":
             model_data[CONF_FEATURE_MODEL_CONTEXT_SIZE] = (
                 RECOMMENDED_OLLAMA_CONTEXT_SIZE
             )
@@ -3275,6 +3279,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         CONF_OLLAMA_EMBEDDING_MODEL, RECOMMENDED_OLLAMA_EMBEDDING_MODEL
     )
 
+    # Unset, no keep-alive is sent and the server's own default applies (#1151).
+    ollama_embedding_keepalive = options.get(CONF_OLLAMA_EMBEDDING_KEEPALIVE)
+
     def _build_ollama_embeddings(url: str) -> OllamaEmbeddings | None:
         """Build Ollama embeddings at ``url``, or None if the client fails."""
         try:
@@ -3282,6 +3289,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
                 model=ollama_embedding_model,
                 base_url=url,
                 num_ctx=EMBEDDING_MODEL_CTX,
+                keep_alive=ollama_embedding_keepalive,
                 sync_client_kwargs=_ollama_httpx_client_kwargs(),
                 async_client_kwargs=_ollama_httpx_client_kwargs(),
             )

@@ -41,6 +41,8 @@ from custom_components.home_generative_agent.const import (
     CONF_EXPLAIN_ENABLED,
     CONF_FEATURE_FALLBACK_PROVIDER_IDS,
     CONF_FEATURE_MODEL,
+    CONF_FEATURE_MODEL_CONTEXT_SIZE,
+    CONF_FEATURE_MODEL_KEEPALIVE,
     CONF_FEATURE_MODEL_NAME,
     CONF_FEATURE_MODEL_REASONING,
     CONF_FEATURE_MODEL_REASONING_BUDGET,
@@ -6395,6 +6397,34 @@ async def test_feature_flow_accepts_model_pulled_while_form_open(
     )
 
     assert result.get("type") == "abort"
+
+
+@pytest.mark.asyncio
+async def test_embedding_feature_form_offers_and_saves_a_keepalive(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Ollama Embeddings feature has a keep-alive and no context size (#1151)."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": ["mxbai-embed-large:latest"]})
+    entry, feature = _ollama_embedding_entry()
+    flow = _thinking_flow(hass, entry, feature)
+    await flow.async_step_user()
+    await flow.async_step_embedding({"model_provider_id": "prov1"})
+
+    form = await flow.async_step_feature_model()
+    fields = {str(key): key for key in cast("Any", form)["data_schema"].schema}
+    result = await flow.async_step_feature_model(
+        {
+            CONF_FEATURE_MODEL_NAME: "mxbai-embed-large",
+            CONF_FEATURE_MODEL_KEEPALIVE: -1,
+        }
+    )
+
+    assert fields[CONF_FEATURE_MODEL_KEEPALIVE].default() == 300
+    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in fields
+    assert result.get("type") == "abort"
+    saved = feature.data[CONF_FEATURE_MODEL]
+    assert saved[CONF_FEATURE_MODEL_KEEPALIVE] == -1
+    assert CONF_FEATURE_MODEL_CONTEXT_SIZE not in saved
 
 
 @pytest.mark.asyncio
