@@ -3223,3 +3223,28 @@ def test_a_low_side_rule_covers_a_proposal_citing_two_sensors() -> None:
 
     assert rule_key is not None
     assert rule_key == candidate_key
+
+
+@pytest.mark.parametrize(
+    "extra_path",
+    [
+        # Not sensors: the normalizer does not count them as power evidence.
+        "entities[entity_id=switch.heater_power].state",
+        "entities[entity_id=sensor.crawlspace_temperature].attributes.power_source",
+        "entities[entity_id=binary_sensor.mains_power].state",
+        # A second sensor in dot notation: the rule may land on it.
+        "sensor.attic_temperature.state",
+        "attic_temperature",
+    ],
+)
+def test_the_low_side_key_reads_evidence_as_the_normalizer_does(
+    extra_path: str,
+) -> None:
+    """Whatever else is cited, the rule and the key agree."""
+    candidate = _env_candidate("Temperature drops below 3 at night.")
+    candidate["evidence_paths"] = [*candidate["evidence_paths"], extra_path]
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.params.get("below") is True
+
+    assert rule_semantic_key(normalized.as_dict()) == candidate_semantic_key(candidate)

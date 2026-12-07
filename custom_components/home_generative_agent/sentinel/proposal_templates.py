@@ -157,12 +157,14 @@ _LOW_THRESHOLD_PATTERN = re.compile(
 # NORMAL range and not the alert: "normally stays below 60%", "never under
 # 5", "fails to drop below 25". A rule built from it would fire on every
 # ordinary reading, so the number is not read (#958 review). Kept to words
-# that say "normal" outright: "stays below 3", "not heated and drops below
-# 3" and "remains below 30%" are alerts as often as not. Mirrored by
+# that say "normal" outright, and ended by a comma or an alert word
+# ("normally around 20, alert if it drops below 3"): "stays below 3", "not
+# heated and drops below 3" and "remains below 30%" are alerts as often as
+# not. Mirrored by
 # discovery_semantic._LOW_SIDE_NORMAL_RE.
 _LOW_SIDE_NORMAL_PATTERN = re.compile(
-    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)"
-    r"\b[^.;:!?]*$"
+    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)\b"
+    r"(?:(?!\b(?:alert|warn|notify|flag|if|when)\b)[^.;:!?,])*$"
 )
 _LOW_SIDE_LOOKBACK = 60
 _MAX_PERCENT = 100.0

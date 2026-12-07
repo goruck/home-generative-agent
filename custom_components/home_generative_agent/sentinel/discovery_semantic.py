@@ -142,8 +142,8 @@ _LOW_THRESHOLD_RE = re.compile(
 )
 # Mirrors proposal_templates._LOW_SIDE_NORMAL_PATTERN and its lookback.
 _LOW_SIDE_NORMAL_RE = re.compile(
-    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)"
-    r"\b[^.;:!?]*$"
+    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)\b"
+    r"(?:(?!\b(?:alert|warn|notify|flag|if|when)\b)[^.;:!?,])*$"
 )
 _LOW_SIDE_LOOKBACK = 60
 # Mirrors proposal_templates._POWER_ENERGY_TERMS exactly: a power or energy
@@ -200,44 +200,55 @@ def _threshold_side(text: str, *, low_side: bool) -> str | None:
     return None
 
 
+def _normalizer_sensor_ids(evidence_paths: list[str]) -> list[str]:
+    """
+    Return the non-battery sensor ids the normalizer collects, sorted.
+
+    Its collector reads shapes _extract_entity_ids does not: a dot-notation
+    path (``sensor.heater_power.state``) and a domainless legacy id
+    (``heater_power``). The low side has to see the same sensors, or the key
+    and the rule part ways on which route and which sensor (#958 review).
+    """
+    entity_ids = list(_extract_entity_ids(evidence_paths))
+    for path in evidence_paths:
+        if path.startswith("entities[") or "entity_ids contains " in path:
+            continue
+        match = _BARE_BRACKET_TOKEN_RE.match(path.strip(_EVIDENCE_QUOTE_CHARS))
+        if match and match.group(1).split(".", 1)[0] in _BARE_BRACKET_DOMAINS:
+            entity_ids.append(match.group(1))
+    return sorted(
+        {
+            entity_id
+            for entity_id in entity_ids
+            if (entity_id.startswith("sensor.") or "." not in entity_id)
+            and "battery" not in entity_id.lower()
+        }
+    )
+
+
 def _low_side_allowed(
     text: str, evidence_paths: list[str], *, environmental: bool
 ) -> bool:
-    """
-    Return True when the normalizer would read a low-side threshold.
-
-    The evidence is read as raw paths, not as resolved entity ids: the
-    normalizer's sensor collector also takes shapes this module's does not
-    (a domainless ``heater_power``, a bare ``sensor.heater_power.state``),
-    and a power sensor it sees there sends the candidate down the
-    statistical route.
-    """
+    """Return True when the normalizer would read a low-side threshold."""
     if not environmental:
         return False
-    if _contains_any(text, _LOW_SIDE_POWER_TERMS):
-        return False
-    for path in evidence_paths:
-        lowered = path.lower()
-        if "battery" in lowered or "binary_sensor." in lowered:
-            continue
-        if _contains_any(lowered, _LOW_SIDE_POWER_TERMS):
-            return False
-    return True
+    return not (
+        _contains_any(text, _LOW_SIDE_POWER_TERMS)
+        or any(
+            _contains_any(entity_id, _LOW_SIDE_POWER_TERMS)
+            for entity_id in _normalizer_sensor_ids(evidence_paths)
+        )
+    )
 
 
-def _low_side_sensor(entity_ids: list[str]) -> list[str]:
+def _low_side_sensor(evidence_paths: list[str]) -> list[str]:
     """
     Return the one sensor a low-side rule lands on, as the normalizer picks it.
 
-    The first non-battery ``sensor.*`` id in order, one named for an
-    environmental reading before any other.
+    The first in order, one named for an environmental reading before any
+    other.
     """
-    named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
-    sensor_ids = sorted(
-        entity_id
-        for entity_id in set(entity_ids)
-        if entity_id.startswith("sensor.") and entity_id not in named_battery_ids
-    )
+    sensor_ids = _normalizer_sensor_ids(evidence_paths)
     sensor_ids.sort(key=lambda entity_id: not _has_environmental_signal(entity_id))
     return sensor_ids[:1]
 
@@ -972,7 +983,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "power_threshold_below"
         # The rule holds one sensor; key on that one, not on every sensor
         # the candidate cites, or the rule never covers its own proposal.
-        entities = _low_side_sensor(entity_ids) or entities
+        entities = _low_side_sensor(evidence_paths) or entities
     if subject == "unknown" and _contains_any(text, ("window", "windows")):
         subject = "entry_window"
     if predicate == "unknown" and "open" in text:

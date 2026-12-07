@@ -4080,6 +4080,8 @@ def test_motion_named_covers_stay_entries() -> None:
         ("when not home, alert if temperature drops below 3", (3.0, True)),
         ("garage is not heated and temperature drops below 3", (3.0, True)),
         ("alert when temperature stays below 10", (10.0, True)),
+        ("normally around 20 c, alert if temperature drops below 3 c", (3.0, True)),
+        ("normally steady but alert when it drops below 3", (3.0, True)),
         # Statistics in their short spellings.
         ("falls below -2\u03c3 relative to its daily mean", None),
         ("falls below 2 sd from its mean", None),

@@ -650,6 +650,16 @@ def _rule_entity_ids(params: dict[str, Any]) -> list[str]:
     return sorted(set(entity_ids))
 
 
+def _rule_devices(params: dict[str, Any]) -> set[str]:
+    """Return every device a rule names, the plain ``entity_id`` included."""
+    devices = set(_rule_entity_ids(params))
+    # The statistical and duration templates name their one device this way.
+    plain_entity_id = params.get("entity_id")
+    if isinstance(plain_entity_id, str) and plain_entity_id:
+        devices.add(plain_entity_id)
+    return devices
+
+
 def _candidate_entity_ids(candidate: dict[str, Any]) -> list[str]:
     explain = explain_normalize_candidate(candidate)
     normalized = explain.normalized
@@ -1306,14 +1316,10 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     replaced_template = ""
     if existing_rule is not None:
         existing_template = str(existing_rule.get("template_id") or "")
-        existing_params = existing_rule.get("params") or {}
-        existing_entities = set(_rule_entity_ids(existing_params))
-        # The statistical templates name their one sensor plain "entity_id".
-        plain_entity_id = existing_params.get("entity_id")
-        if isinstance(plain_entity_id, str) and plain_entity_id:
-            existing_entities.add(plain_entity_id)
         overlapping_entities = sorted(
-            existing_entities.intersection(_rule_entity_ids(normalized.params))
+            _rule_devices(existing_rule.get("params") or {}).intersection(
+                _rule_devices(normalized.params)
+            )
         )
         # Another kind of rule about the same device is the same idea read
         # differently; with no device in common the shared id is a

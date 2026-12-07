@@ -1495,3 +1495,38 @@ async def test_approving_again_keeps_a_rule_of_the_same_kind(hass) -> None:
 
     assert response["status"] == "covered_by_existing_rule"
     assert registry.list_rules() == [current_rule]
+
+
+@pytest.mark.asyncio
+async def test_a_threshold_rule_gives_way_to_the_statistical_reading(hass) -> None:
+    """The other direction: "above 2 standard deviations" was threshold 2."""
+    proposal_store = ProposalStore(hass)
+    record = _freeze_proposal_record()
+    record["candidate"]["summary"] = (
+        "Crawlspace temperature rises above 2 standard deviations from its mean."
+    )
+    await proposal_store.async_append(record)
+    old_rule = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "sensor_threshold_condition",
+        "params": {
+            "sensor_entity_id": "sensor.crawlspace_temperature",
+            "threshold": 2.0,
+        },
+    }
+    registry = DummyRuleRegistry(rules=[old_rule])
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+
+    response = await _hga_component._approve_rule_proposal(
+        entry, candidate_id="crawlspace_freeze_risk"
+    )
+
+    assert response["status"] == "ok"
+    assert response["replaced_template_id"] == "sensor_threshold_condition"
+    assert [rule["template_id"] for rule in registry.list_rules()] == [
+        "baseline_deviation"
+    ]
