@@ -375,6 +375,19 @@ _ANY_HOUR_TEXT_PATTERN = re.compile(
     r"|24/7|around the clock|regardless of (?:the )?time"
     r"|not (?:just|only) (?:at )?night|including night(?:time)?)\b"
 )
+# Inactivity wording ("no motion for 24 hours", "without movement",
+# "inactivity", "has not detected motion"): the candidate asks to alert on the
+# *absence* of motion. The away-motion templates fire when motion is detected,
+# so routing such a candidate there would register the opposite rule, and
+# drop its duration (issue #1162). No inactivity template exists, so these
+# stay unsupported.
+_INACTIVITY_TEXT_PATTERN = re.compile(
+    r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:any\s+)?(?:motion|movement)\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+    r"|(?:\bnot|\bnever|n't)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+(?:any\s+)?"
+    r"(?:motion|movement)\b"
+)
 
 
 @dataclass(frozen=True)
@@ -1255,6 +1268,9 @@ def _is_away_motion_candidate(  # noqa: PLR0913
         and not battery_sensor_ids
         and presence == "away"
         and _contains_any(text, ("motion", "vmd"))
+        # "No motion for N hours while away" asks for the opposite of a
+        # motion-detected rule (issue #1162).
+        and not _INACTIVITY_TEXT_PATTERN.search(text)
         and not _ALARM_TEXT_PATTERN.search(text)
         and not _contains_any(text, ("unavailable", "offline", "unreachable"))
         and not _has_low_battery_signal(text, slug_text)

@@ -2747,6 +2747,74 @@ def test_issue_518_staleness_prose_stays_unsupported() -> None:
         )
 
 
+def _issue_1162_candidate(title: str, summary: str) -> dict[str, object]:
+    """Inactivity candidate from issue #1162: no motion while nobody is home."""
+    return {
+        "candidate_id": "hallway_no_motion_while_away",
+        "title": title,
+        "summary": summary,
+        # A neutral pattern, so the title and summary alone decide the routing.
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_ids contains binary_sensor.hallway_motion].state",
+            "not derived.anyone_home",
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("title", "summary"),
+    [
+        (
+            "No motion for 24 hours while away",
+            (
+                "binary_sensor.hallway_motion reports no motion for 24 hours "
+                "while no one is home."
+            ),
+        ),
+        (
+            "Hallway quiet while away",
+            (
+                "binary_sensor.hallway_motion has not detected motion for 12 hours "
+                "while nobody is home."
+            ),
+        ),
+        (
+            "Hallway inactivity while away",
+            "Flags inactivity on binary_sensor.hallway_motion when no one is home.",
+        ),
+        (
+            "No movement at night while away",
+            "binary_sensor.hallway_motion sees no movement at night while away.",
+        ),
+    ],
+)
+def test_issue_1162_inactivity_is_not_a_motion_rule(title: str, summary: str) -> None:
+    """
+    An inactivity proposal must not register a motion-detected rule.
+
+    The away-motion templates fire when motion *is* detected and have no
+    duration, so "no motion for N hours" would become its opposite. No
+    inactivity template exists, so the candidate stays unsupported.
+    """
+    result = explain_normalize_candidate(_issue_1162_candidate(title, summary))
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+def test_issue_1162_detected_motion_still_maps() -> None:
+    """The same evidence with detected-motion wording keeps the away template."""
+    candidate = _issue_1162_candidate(
+        "Motion while away",
+        "binary_sensor.hallway_motion detects motion while no one is home.",
+    )
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_while_away"
+    assert normalized.params["motion_entity_ids"] == ["binary_sensor.hallway_motion"]
+
+
 def test_issue_518_open_entry_prose_stays_unsupported() -> None:
     """A prose open-window condition must not collapse into a motion rule."""
     candidate = _issue_518_candidate()
