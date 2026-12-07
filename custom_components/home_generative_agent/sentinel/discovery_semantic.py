@@ -19,14 +19,14 @@ from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TE
 from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     canonicalize_evidence_path,
-    environmental_class_entity_ids,
-    motion_class_entity_ids,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
     network_posture_keys,
     night_signal,
     presence_signal,
+    usable_environmental_class_entity_ids,
+    usable_motion_class_entity_ids,
 )
 
 _SEMANTIC_KEY_CONTEXT_RE = re.compile(r"\|(?:template|night|home|scope)=[^|]+")
@@ -253,9 +253,14 @@ def _low_side_sensor(
     as one by device class) before any other.
     """
     sensor_ids = _normalizer_sensor_ids(evidence_paths)
+    # A name outranks a device class, as in the normalizer's sort.
     sensor_ids.sort(
         key=lambda entity_id: (
-            not (_has_environmental_signal(entity_id) or entity_id in env_class_ids)
+            0
+            if _has_environmental_signal(entity_id)
+            else 1
+            if entity_id in env_class_ids
+            else 2
         )
     )
     return sensor_ids[:1]
@@ -715,8 +720,11 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     # Device classes the discovery engine recorded for the cited sensors:
     # the normalizer reads the same field, so a sensor named in the home's
     # language keys as the rule it registers (issues #961, #962).
-    motion_class_ids = motion_class_entity_ids(candidate)
-    env_class_ids = environmental_class_entity_ids(candidate)
+    # Gated exactly as the normalizer gates them.
+    motion_class_ids = usable_motion_class_entity_ids(candidate, text)
+    env_class_ids = usable_environmental_class_entity_ids(
+        candidate, low_battery=_has_low_battery_signal(text, slug_text)
+    )
 
     def is_motion(entity_id: str) -> bool:
         return _is_motion_named(entity_id) or entity_id in motion_class_ids
@@ -1699,12 +1707,18 @@ def _env_sanitizer_gate_passes(key: str, candidate: dict[str, Any]) -> bool:
     evidence_paths = _string_list(candidate.get("evidence_paths"))
     entity_ids = _extract_entity_ids(evidence_paths)
     named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
+    env_class_ids = usable_environmental_class_entity_ids(
+        candidate,
+        low_battery=_has_low_battery_signal(
+            text, str(candidate.get("candidate_id", "")).lower()
+        ),
+    )
     environmental = _has_environmental_candidate_signal(
         text,
         entity_ids,
         named_battery_ids,
         "sensor",
-        environmental_class_entity_ids(candidate),
+        env_class_ids,
     )
     low_side = _low_side_allowed(text, evidence_paths, environmental=environmental)
     return environmental and _threshold_side(text, low_side=low_side) is None

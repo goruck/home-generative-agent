@@ -536,7 +536,7 @@ class HgaProposalsCard extends HTMLElement {
     // no English name to match. Mirrors motion_class_entity_ids in
     // sentinel/evidence_paths.py (issue #961).
     const recordedClasses = candidate?.evidence_device_classes;
-    const motionClassIds = new Set(
+    const allMotionClassIds = new Set(
       recordedClasses && typeof recordedClasses === "object"
         ? Object.keys(recordedClasses).filter(
             (entityId) =>
@@ -545,6 +545,12 @@ class HgaProposalsCard extends HTMLElement {
           )
         : []
     );
+    // A motion sensor by class is the subject only when the text is about
+    // motion; mirrors usable_motion_class_entity_ids.
+    const motionClassIds =
+      text.includes("motion") || text.includes("vmd")
+        ? allMotionClassIds
+        : new Set();
     // Word-bounded so "indoor"/"outdoor"/"doorbell" don't read as entries;
     // mirrors _ENTRY_TEXT_PATTERN in proposal_templates.py.
     const entryTextRe = /\b(?:doors?|windows?|entry|entries)\b/;
@@ -591,7 +597,8 @@ class HgaProposalsCard extends HTMLElement {
         (entityId) =>
           (entityId.startsWith("binary_sensor.") || entityId.startsWith("cover.")) &&
           !nonEntryIdTokens.some((token) => entityId.includes(token)) &&
-          !motionClassIds.has(entityId)
+          // Whatever the text says: mirrors the server's text fallback.
+          !allMotionClassIds.has(entityId)
       );
       entryIdsFromText = entryIds.length > 0;
     }

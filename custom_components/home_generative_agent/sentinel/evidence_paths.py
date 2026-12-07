@@ -422,8 +422,14 @@ def evidence_device_classes(candidate: object) -> dict[str, str]:
     return classes
 
 
+# A door, window or other contact a candidate cites, in a path of any shape.
+_CONTACT_EVIDENCE_RE = re.compile(
+    r"(?<![a-z0-9_.])(?:binary_sensor|cover)\.[a-z0-9_]+", re.IGNORECASE
+)
+
+
 def motion_class_entity_ids(candidate: object) -> frozenset[str]:
-    """Return the cited binary sensors Home Assistant reports as motion."""
+    """Return every cited binary sensor Home Assistant reports as motion."""
     return frozenset(
         entity_id
         for entity_id, device_class in evidence_device_classes(candidate).items()
@@ -431,8 +437,48 @@ def motion_class_entity_ids(candidate: object) -> frozenset[str]:
     )
 
 
-def environmental_class_entity_ids(candidate: object) -> frozenset[str]:
-    """Return the cited sensors Home Assistant reports as environmental."""
+def usable_motion_class_entity_ids(candidate: object, text: str) -> frozenset[str]:
+    """
+    Return the motion sensors by class, when the candidate is about motion.
+
+    Every motion route in the normalizer needs "motion" or "vmd" in the
+    text. Without it a cited motion sensor is context, and treating it as
+    the subject would key a temperature proposal as a motion one (review of
+    #961). ``text`` is the lowercased prose the caller routes on.
+    """
+    if "motion" not in text and "vmd" not in text:
+        return frozenset()
+    return motion_class_entity_ids(candidate)
+
+
+def usable_environmental_class_entity_ids(
+    candidate: object, *, low_battery: bool
+) -> frozenset[str]:
+    """
+    Return the environmental sensors by class, when the class may route.
+
+    The class stands in for an English name only on a candidate that is
+    about sensors alone. It must not route:
+
+    - a low-battery candidate: its battery sensor may have no English name
+      either, and the environmental route would then put the rule on the
+      thermometer the battery belongs to;
+    - a candidate that cites a binary sensor or a cover: that may be a door
+      or window contact named in the home's language, which the keying side
+      cannot tell from context, and the candidate would lose its night and
+      occupancy conditions as an environmental one.
+
+    Both keep what the candidate did before the class was recorded (review
+    of #962). ``low_battery`` is the caller's own low-battery verdict.
+    """
+    if low_battery or not isinstance(candidate, dict):
+        return frozenset()
+    paths = cast("dict[object, object]", candidate).get("evidence_paths")
+    if isinstance(paths, list) and any(
+        isinstance(path, str) and _CONTACT_EVIDENCE_RE.search(path)
+        for path in cast("list[object]", paths)
+    ):
+        return frozenset()
     return frozenset(
         entity_id
         for entity_id, device_class in evidence_device_classes(candidate).items()

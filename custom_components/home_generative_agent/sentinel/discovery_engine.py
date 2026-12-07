@@ -212,11 +212,15 @@ def _battery_level_entity_ids(
     return entity_ids
 
 
-# A motion or environmental sensor a candidate may name, in an evidence path
-# of any shape or in its prose. The lookbehind keeps "sensor.x" from matching
-# inside "binary_sensor.x".
+# A motion or environmental sensor in an evidence path of any shape. The
+# lookbehind keeps "sensor.x" from matching inside "binary_sensor.x".
 _CLASSED_ENTITY_RE = re.compile(
-    r"(?<![a-z0-9_.])((?:binary_sensor|sensor)\.[a-z0-9_]+)"
+    r"(?<![a-z0-9_.])((?:binary_sensor|sensor)\.[a-z0-9_]+)", re.IGNORECASE
+)
+# In prose only a binary sensor is looked up: that is all the normalizer's
+# text fallback takes from prose (issue #518).
+_PROSE_CLASSED_ENTITY_RE = re.compile(
+    r"(?<![a-z0-9_.])(binary_sensor\.[a-z0-9_]+)", re.IGNORECASE
 )
 
 
@@ -231,28 +235,29 @@ def _record_evidence_device_classes(
     sensor or ``sensor.podkrovi_teplota`` a temperature. Live state metadata
     can, the same way _is_battery_level_entity reads it. Only motion binary
     sensors and environmental sensors are recorded, and only entities the
-    candidate itself names.
+    candidate itself names: in an evidence path, or for a binary sensor in
+    its prose too.
+
+    An ID is recorded as the candidate writes it, since the readers compare
+    it with the path token as written, and in lower case, as prose is read.
 
     Whatever the model put in the field is dropped first: the field decides
     which rule a proposal becomes, so only this function may write it.
     """
-    surfaces = [
-        str(candidate.get(field, ""))
-        for field in ("title", "summary", "pattern", "suggested_type")
-    ]
+    named: set[str] = set()
+    for field in ("title", "summary", "pattern", "suggested_type"):
+        named.update(_PROSE_CLASSED_ENTITY_RE.findall(str(candidate.get(field, ""))))
     evidence_paths = candidate.get("evidence_paths")
     if isinstance(evidence_paths, list):
-        surfaces.extend(path for path in evidence_paths if isinstance(path, str))
+        for path in evidence_paths:
+            if isinstance(path, str):
+                named.update(_CLASSED_ENTITY_RE.findall(path))
     classes: dict[str, str] = {}
-    entity_ids = {
-        match.group(1)
-        for surface in surfaces
-        for match in _CLASSED_ENTITY_RE.finditer(surface.lower())
-    }
     # Some tests build the engine around a bare object.
     states = getattr(hass, "states", None)
     if states is not None:
-        for entity_id in sorted(entity_ids):
+        for written in sorted(named):
+            entity_id = written.lower()
             attributes = getattr(states.get(entity_id), "attributes", None)
             if isinstance(attributes, Mapping):
                 device_class = recordable_device_class(
@@ -260,12 +265,13 @@ def _record_evidence_device_classes(
                 )
                 if device_class is not None:
                     classes[entity_id] = device_class
+                    classes[written] = device_class
     if not classes and EVIDENCE_DEVICE_CLASSES_KEY not in candidate:
         return candidate
     recorded = dict(candidate)
     recorded.pop(EVIDENCE_DEVICE_CLASSES_KEY, None)
     if classes:
-        recorded[EVIDENCE_DEVICE_CLASSES_KEY] = classes
+        recorded[EVIDENCE_DEVICE_CLASSES_KEY] = dict(sorted(classes.items()))
     return recorded
 
 

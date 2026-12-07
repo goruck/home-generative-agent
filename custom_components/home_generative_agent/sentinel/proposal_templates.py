@@ -23,7 +23,6 @@ from .evidence_paths import (
     NOT_ANYONE_HOME_TEXT_PATTERN,
     PresenceSignal,
     diurnal_class_entity_ids,
-    environmental_class_entity_ids,
     has_derived_path,
     is_derived_path,
     motion_class_entity_ids,
@@ -33,6 +32,8 @@ from .evidence_paths import (
     network_posture_keys,
     night_signal,
     presence_signal,
+    usable_environmental_class_entity_ids,
+    usable_motion_class_entity_ids,
 )
 
 SUPPORTED_TEMPLATES = {
@@ -448,8 +449,14 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # What Home Assistant says a cited sensor is, recorded by the discovery
     # engine: a motion sensor or an environmental reading whose entity ID is
     # in the home's language carries no English name to match (#961, #962).
-    motion_class_ids = motion_class_entity_ids(candidate)
-    env_class_ids = environmental_class_entity_ids(candidate)
+    # Each counts only where the name it stands in for would: see the two
+    # helpers in evidence_paths.py.
+    all_motion_class_ids = motion_class_entity_ids(candidate)
+    motion_class_ids = usable_motion_class_entity_ids(candidate, text)
+    env_class_ids = usable_environmental_class_entity_ids(
+        candidate, low_battery=_has_low_battery_signal(text, slug_text)
+    )
+    diurnal_class_ids = diurnal_class_entity_ids(candidate) & env_class_ids
     lock_ids = _find_entity_ids(evidence_paths, "lock")
     alarm_id = _find_entity_id(evidence_paths, "alarm_control_panel")
     entry_ids = _find_entry_entity_ids(evidence_paths, motion_class_ids)
@@ -475,7 +482,11 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # Skipped when lock/alarm entities resolved: lock candidates routinely
         # say "door" ("front door lock"), and a promoted non-entry sensor
         # would defeat the `not entry_ids` guards on those branches.
-        entry_ids = _find_text_entry_entity_ids(evidence_paths, text, motion_class_ids)
+        # Every motion sensor by class, whatever the text says: none of
+        # them is the door or window the prose names.
+        entry_ids = _find_text_entry_entity_ids(
+            evidence_paths, text, all_motion_class_ids
+        )
         entry_ids_from_text = bool(entry_ids)
     motion_ids = _find_motion_entity_ids(evidence_paths, motion_class_ids)
     if not motion_ids:
@@ -1099,14 +1110,18 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # (Codex adversarial review, reproduced; also fixes the same shape
         # for power candidates). Stable sort keeps the alphabetical order
         # within each group.
+        # A name outranks a device class: a class decides only among
+        # sensors no name picked, so a power proposal that also cites a
+        # thermometer named in the home's language stays on the power sensor
+        # (review of #962).
         preferred_sensor_ids = sorted(
             non_battery_sensor_ids,
             key=lambda s: (
-                not (
-                    _has_power_energy_signal(s)
-                    or _has_environmental_signal(s)
-                    or s in env_class_ids
-                )
+                0
+                if _has_power_energy_signal(s) or _has_environmental_signal(s)
+                else 1
+                if s in env_class_ids
+                else 2
             ),
         )
         sensor_id = preferred_sensor_ids[0]
@@ -1172,7 +1187,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         if (
             _is_cyclical_load(sensor_id)
             or _has_diurnal_env_signal(text, sensor_id)
-            or sensor_id in diurnal_class_entity_ids(candidate)
+            or sensor_id in diurnal_class_ids
             or _contains_any(text, ("time_of_day", "time-of-day", "time of day"))
         ):
             default_rule_id = f"sensor_tod_{sensor_id.replace('.', '_')}"

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -274,6 +275,181 @@ def test_sanitizer_keeps_the_recorded_classes() -> None:
     assert sanitized["evidence_device_classes"] == _TEMPERATURE_CLASSES
 
 
+# --- a class counts only where the English name would (review) -------------
+
+
+def _without_classes(candidate: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in candidate.items() if k != "evidence_device_classes"}
+
+
+def _assert_same_as_without_classes(candidate: dict[str, Any]) -> None:
+    plain = _without_classes(candidate)
+    assert explain_normalize_candidate(candidate) == explain_normalize_candidate(plain)
+    assert candidate_semantic_key(candidate) == candidate_semantic_key(plain)
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {
+            "candidate_id": "low_battery_attic_thermometer",
+            "title": "Low battery on attic thermometer",
+            "summary": "Battery level is below 20% on the attic thermometer.",
+            "pattern": "low_battery",
+        },
+        {
+            "candidate_id": "podkrovi_low_battery",
+            "title": "Slaba baterie v podkrovi",
+            "summary": "Baterie klesla pod 20 %.",
+            "pattern": "low_battery",
+        },
+    ],
+)
+def test_low_battery_candidate_is_not_routed_by_a_thermometer_class(
+    candidate: dict[str, Any],
+) -> None:
+    """The rule must not land on the thermometer the battery belongs to."""
+    full = _with(
+        {
+            **candidate,
+            "confidence_hint": 0.6,
+            "evidence_paths": [
+                "entities[entity_id=sensor.podkrovi_teplota].state",
+                "entities[entity_id=sensor.podkrovi_baterie].state",
+            ],
+        },
+        _TEMPERATURE_CLASSES,
+    )
+    assert explain_normalize_candidate(full).normalized is None
+    _assert_same_as_without_classes(full)
+
+
+def test_power_candidate_stays_on_the_power_named_sensor() -> None:
+    candidate = _with(
+        {
+            "candidate_id": "heater_power_high",
+            "title": "Heater power high",
+            "summary": "Heater power draw above 1500 W while the attic is warm.",
+            "pattern": "threshold",
+            "confidence_hint": 0.6,
+            "evidence_paths": [
+                "entities[entity_id=sensor.topeni_power].state",
+                "entities[entity_id=sensor.podkrovi_teplota].state",
+            ],
+        },
+        _TEMPERATURE_CLASSES,
+    )
+    normalized = explain_normalize_candidate(candidate).normalized
+    assert normalized is not None
+    assert normalized.params["sensor_entity_id"] == "sensor.topeni_power"
+    assert normalized.params["threshold_unit"] == "W"
+    assert explain_normalize_candidate(candidate) == explain_normalize_candidate(
+        _without_classes(candidate)
+    )
+
+
+@pytest.mark.parametrize(
+    ("summary", "paths"),
+    [
+        (
+            "Attic temperature below 5.",
+            [
+                "entities[entity_id=sensor.podkrovi_teplota].state",
+                "entities[entity_id=binary_sensor.chodba].state",
+            ],
+        ),
+        (
+            "Attic temperature above 30, away; binary_sensor.chodba stayed off.",
+            ["entities[entity_id=sensor.podkrovi_teplota].state"],
+        ),
+        (
+            "Attic temperature changes with activity.",
+            [
+                "entities[entity_id=sensor.podkrovi_teplota].state",
+                "entities[entity_id=binary_sensor.chodba].state",
+            ],
+        ),
+    ],
+)
+def test_motion_class_is_context_when_the_text_is_not_about_motion(
+    summary: str, paths: list[str]
+) -> None:
+    """A cited motion sensor must not key a temperature proposal as motion."""
+    candidate = _with(
+        {
+            "candidate_id": "attic_reading",
+            "title": "Attic reading",
+            "summary": summary,
+            "pattern": "threshold",
+            "confidence_hint": 0.6,
+            "evidence_paths": paths,
+        },
+        {**_TEMPERATURE_CLASSES, **_MOTION_CLASSES},
+    )
+    assert explain_normalize_candidate(candidate).normalized is not None
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=motion" not in key
+    _assert_same_as_without_classes(candidate)
+
+
+@pytest.mark.parametrize(
+    ("title", "contact", "template"),
+    [
+        ("Window open at night", "binary_sensor.obyvak_okno", "open_entry_at_night"),
+        (
+            "Garage door open at night while away",
+            "cover.garaz",
+            "open_entry_at_night_while_away",
+        ),
+    ],
+)
+def test_open_entry_candidate_keeps_its_conditions_next_to_a_thermometer(
+    title: str, contact: str, template: str
+) -> None:
+    """The environmental route must not take a locale-named contact's proposal."""
+    candidate = {
+        "candidate_id": "okno_open_at_night",
+        "title": title,
+        "summary": f"{title}.",
+        "pattern": "open entry",
+        "confidence_hint": 0.7,
+        "evidence_paths": [
+            f"entities[entity_id={contact}].state",
+            "entities[entity_id=sensor.obyvak_teplota].state",
+            "derived.is_night",
+        ],
+    }
+    engine = _engine(_hass({"sensor.obyvak_teplota": "temperature"}))
+    filtered, dropped = engine._filter_novel_candidates([dict(candidate)], set())
+    assert dropped == []
+    stored = filtered[0]
+    assert stored["evidence_device_classes"] == {"sensor.obyvak_teplota": "temperature"}
+    assert "environmental_context_stripped" not in stored
+    for field in ("candidate_id", "title", "summary", "evidence_paths"):
+        assert stored[field] == candidate[field]
+    normalized = explain_normalize_candidate(stored).normalized
+    assert normalized is not None
+    assert normalized.template_id == template
+    assert stored["semantic_key"] == candidate_semantic_key(candidate)
+
+
+def test_card_mirrors_the_motion_class_gate() -> None:
+    """The card has no test harness: pin the guards its mirror depends on."""
+    card = (
+        Path(__file__).parents[3]
+        / "custom_components/home_generative_agent/www/hga-proposals-card.js"
+    ).read_text(encoding="utf-8")
+    assert "candidate?.evidence_device_classes" in card
+    assert 'recordedClasses[entityId] === "motion"' in card
+    assert (
+        'text.includes("motion") || text.includes("vmd")\n        ? allMotionClassIds'
+        in card
+    )
+    assert "!allMotionClassIds.has(entityId)" in card
+    assert card.count(" motionClassIds.has(") + card.count("!motionClassIds.has(") == 3
+
+
 # --- the recorded field ----------------------------------------------------
 
 
@@ -302,30 +478,75 @@ def test_engine_records_motion_and_environmental_classes_only() -> None:
     hass = _hass(
         {
             "binary_sensor.chodba": "motion",
+            "binary_sensor.kuchyn": "motion",
             "binary_sensor.okno": "window",
             "sensor.podkrovi_teplota": "temperature",
             "sensor.zasuvka": "power",
             "sensor.jina": "temperature",
+            "sensor.sklep": "humidity",
+            "sensor.chodba": "temperature",
         }
     )
     candidate = {
         **_MOTION,
-        "summary": "Motion near sensor.podkrovi_teplota while nobody is home.",
+        # A sensor named only in prose is not looked up; a binary sensor is.
+        "summary": "Motion at binary_sensor.kuchyn near sensor.sklep while away.",
         "evidence_paths": [
             "entities[entity_id=binary_sensor.chodba].state",
             "entities[entity_ids contains binary_sensor.okno].state",
             "sensor.zasuvka.state",
+            "sensor.podkrovi_teplota.state",
             "entities[entity_id=binary_sensor.neznamy].state",
         ],
     }
     recorded = _record_evidence_device_classes(hass, candidate)
     assert recorded["evidence_device_classes"] == {
         "binary_sensor.chodba": "motion",
+        "binary_sensor.kuchyn": "motion",
         "sensor.podkrovi_teplota": "temperature",
     }
-    # Only what the candidate names is looked up, and the input is not changed.
-    assert "sensor.jina" not in cast("Any", hass).states.asked
+    asked = cast("Any", hass).states.asked
+    # Only what the candidate names is looked up, and "sensor.chodba" is not
+    # read out of "binary_sensor.chodba".
+    assert "sensor.jina" not in asked
+    assert "sensor.sklep" not in asked
+    assert "sensor.chodba" not in asked
     assert "evidence_device_classes" not in candidate
+
+
+def test_engine_records_an_id_as_written_and_in_lower_case() -> None:
+    candidate = {
+        **_MOTION,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.Chodba].state",
+            "not derived.anyone_home",
+        ],
+    }
+    recorded = _record_evidence_device_classes(_hass(_MOTION_CLASSES), candidate)
+    assert recorded["evidence_device_classes"] == {
+        "binary_sensor.Chodba": "motion",
+        "binary_sensor.chodba": "motion",
+    }
+    normalized = explain_normalize_candidate(recorded).normalized
+    assert normalized is not None
+    assert normalized.params == {"motion_entity_ids": ["binary_sensor.Chodba"]}
+
+
+@pytest.mark.parametrize(
+    "hass",
+    [
+        SimpleNamespace(),
+        SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: None)),
+        SimpleNamespace(states=SimpleNamespace(get=lambda _entity_id: object())),
+        SimpleNamespace(
+            states=SimpleNamespace(
+                get=lambda _entity_id: SimpleNamespace(attributes="motion")
+            )
+        ),
+    ],
+)
+def test_engine_records_nothing_without_readable_state(hass: Any) -> None:
+    assert _record_evidence_device_classes(hass, _MOTION) is _MOTION
 
 
 def test_engine_drops_a_field_the_model_supplied() -> None:
