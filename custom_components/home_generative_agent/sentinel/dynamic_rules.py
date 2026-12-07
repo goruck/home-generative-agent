@@ -1312,6 +1312,9 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
     require_night = bool(params.get("require_night", False))
     require_away = bool(params.get("require_away", False))
     require_home = bool(params.get("require_home", False))
+    # Only a stored True is the low side: every rule from before #958 has
+    # no such param and stays a high-side rule.
+    below = params.get("below") is True
     if not sensor_id:
         return []
     if require_night and not snapshot["derived"]["is_night"]:
@@ -1325,7 +1328,9 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
     if not sensor:
         return []
     value = _coerce_optional_float(sensor.get("state"))
-    if value is None or value <= threshold:
+    if value is None or not math.isfinite(value):
+        return []
+    if value >= threshold if below else value <= threshold:
         return []
     evidence = {
         "rule_id": rule.get("rule_id"),
@@ -1333,6 +1338,9 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
         "sensor_entity_id": sensor_id,
         "sensor_value": value,
         "threshold": threshold,
+        # Only on a low-side finding: a high-side finding keeps the evidence,
+        # and so the alert id, it had before #958.
+        **({"below": True} if below else {}),
         "require_night": require_night,
         "require_away": require_away,
         "require_home": require_home,

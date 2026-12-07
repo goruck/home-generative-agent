@@ -650,6 +650,16 @@ def _rule_entity_ids(params: dict[str, Any]) -> list[str]:
     return sorted(set(entity_ids))
 
 
+def _rule_devices(params: dict[str, Any]) -> set[str]:
+    """Return every device a rule names, the plain ``entity_id`` included."""
+    devices = set(_rule_entity_ids(params))
+    # The statistical and duration templates name their one device this way.
+    plain_entity_id = params.get("entity_id")
+    if isinstance(plain_entity_id, str) and plain_entity_id:
+        devices.add(plain_entity_id)
+    return devices
+
+
 def _candidate_entity_ids(candidate: dict[str, Any]) -> list[str]:
     explain = explain_normalize_candidate(candidate)
     normalized = explain.normalized
@@ -1066,6 +1076,22 @@ async def _validate_low_battery_params(
     return normalized, None
 
 
+async def _forget_snooze(entry: HGAConfigEntry, rule_id: str) -> None:
+    """
+    Drop a snooze held under *rule_id*, for a rule that was just replaced.
+
+    A snooze is kept by finding type, which for an approved rule is its id.
+    The user silenced the old rule; the one they just approved in its place
+    is another rule, and inheriting the snooze would keep it silent for good.
+    """
+    suppression = getattr(entry.runtime_data, "suppression", None)
+    if suppression is None:
+        return
+    if suppression.state.snoozed_until.pop(rule_id, None) is not None:
+        await suppression.async_save()
+        LOGGER.info("Snooze of replaced rule %s cleared.", rule_id)
+
+
 async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     entry: HGAConfigEntry,
     *,
@@ -1287,32 +1313,57 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         }
 
     existing_rule = rule_registry.find_rule(normalized.rule_id)
+    replaced_template = ""
     if existing_rule is not None:
+        existing_template = str(existing_rule.get("template_id") or "")
         overlapping_entities = sorted(
-            set(_rule_entity_ids(normalized.params)).intersection(
-                _rule_entity_ids(existing_rule.get("params") or {})
+            _rule_devices(existing_rule.get("params") or {}).intersection(
+                _rule_devices(normalized.params)
             )
         )
-        await proposal_store.async_update_status(
-            candidate_id,
-            "covered_by_existing_rule",
-            notes,
-            extra={
-                "covered_rule_id": normalized.rule_id,
+        # Another kind of rule about the same device is the same idea read
+        # differently; with no device in common the shared id is a
+        # coincidence of two model-written slugs, and the old rule stands.
+        if existing_template == normalized.template_id or not overlapping_entities:
+            await proposal_store.async_update_status(
+                candidate_id,
+                "covered_by_existing_rule",
+                notes,
+                extra={
+                    "covered_rule_id": normalized.rule_id,
+                    "overlapping_entity_ids": overlapping_entities,
+                },
+            )
+            return {
+                "status": "covered_by_existing_rule",
+                "candidate_id": candidate_id,
+                "rule_id": normalized.rule_id,
                 "overlapping_entity_ids": overlapping_entities,
-            },
+            }
+        # The rule under this id is of another kind: the proposal reads
+        # differently now than when it was approved (a "drops below 3" rule
+        # registered as an unusual-value rule before #958). The user is
+        # approving the proposal as it reads today, so it takes the place of
+        # the old rule; calling the old one a cover would leave them with a
+        # rule that does something else.
+        replaced_template = existing_template
+        LOGGER.info(
+            "Approved proposal %s replaces rule %s: %s becomes %s.",
+            candidate_id,
+            normalized.rule_id,
+            existing_template or "unknown template",
+            normalized.template_id,
         )
-        return {
-            "status": "covered_by_existing_rule",
-            "candidate_id": candidate_id,
-            "rule_id": normalized.rule_id,
-            "overlapping_entity_ids": overlapping_entities,
-        }
 
     rule_spec = normalized.as_dict()
     rule_spec["created_at"] = dt_util.utcnow().isoformat()
     rule_spec["source_candidate_id"] = candidate_id
-    added = await rule_registry.async_add_rule(rule_spec)
+    if replaced_template:
+        added = await rule_registry.async_replace_rule(rule_spec)
+        if added:
+            await _forget_snooze(entry, str(rule_spec["rule_id"]))
+    else:
+        added = await rule_registry.async_add_rule(rule_spec)
     await proposal_store.async_update_status(
         candidate_id,
         "approved",
@@ -1323,11 +1374,14 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         sentinel = entry.runtime_data.sentinel
         if sentinel is not None:
             await sentinel.async_run_now()
-        return {
+        result = {
             "status": "ok",
             "candidate_id": candidate_id,
             "rule_id": rule_spec["rule_id"],
         }
+        if replaced_template:
+            result["replaced_template_id"] = replaced_template
+        return result
 
     await proposal_store.async_update_status(
         candidate_id,

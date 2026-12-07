@@ -1084,9 +1084,16 @@ def _display_type(finding: AnomalyFinding, hass: HomeAssistant | None = None) ->
     template label so notifications never show raw candidate slugs
     (issue #516 review).
     """
+    template_id = str(finding.evidence.get("template_id") or "")
+    if (
+        template_id == "sensor_threshold_condition"
+        and finding.evidence.get("below") is True
+    ):
+        # A low-side rule (#958): "above threshold" would say the opposite.
+        # Before the type lookup, which a rule named after the template hits.
+        return notif_msg(hass, "type_sensor_threshold_condition_below")
     if finding.type in _KNOWN_TYPE_LABEL_KEYS:
         return notif_msg(hass, _KNOWN_TYPE_LABEL_KEYS[finding.type])
-    template_id = str(finding.evidence.get("template_id") or "")
     if template_id in _KNOWN_TYPE_LABEL_KEYS:
         if template_id in RULE_NAMED_TEMPLATES and not finding.type.startswith(
             SEMANTIC_KEY_SLUG_PREFIX

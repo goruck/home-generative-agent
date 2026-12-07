@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -107,7 +108,7 @@ _HOURS_THRESHOLD_PATTERN = re.compile(
     r"(\d+(?:\.\d+)?)\s*(?:hour|hr)s?",
     re.IGNORECASE,
 )
-# Mirrored by discovery_semantic._NUMERIC_THRESHOLD_RE / _has_numeric_threshold
+# Mirrored by discovery_semantic._NUMERIC_THRESHOLD_RE / _threshold_side
 # (hard parity requirement, issue #541): the keying module's context-collapse
 # detector must flip on the same threshold detection as this module's
 # sensor_threshold_condition routing, including _extract_threshold_numeric's
@@ -120,11 +121,52 @@ _HOURS_THRESHOLD_PATTERN = re.compile(
 # for over 2 hours" previously registered threshold=2), and the trailing
 # digit/comma/dot lookahead stops backtracking from shaving a blocked
 # number down to its first digits ("above 30 minutes" must not read 3).
+# A dot or comma after the number blocks it only when a digit follows:
+# "drops below 3." and "exceeds 100, at night" end a sentence or a clause
+# and were not read as thresholds at all (#958).
+# What may not follow a threshold number, shared by both sides (#958 review):
+# a duration ("under 30 seconds", "below the 7-day average" has no number
+# before "day", "below 7-day average" has), a multiple or a statistic ("2x",
+# "2 standard deviations", "5th percentile"), a share ("50% of normal", but
+# "80% of the time" is a reading) and a
+# digit, which would mean the number was cut short. Mirrored by
+# discovery_semantic._NOT_A_READING; change both together.
+_NOT_A_READING = (
+    r"(?!\s*-?\s*(?:hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s|days?|d|weeks?"
+    r"|wks?|months?|x|times|sigma|\u03c3|std|stddev|sd|standard deviations?"
+    r"|st|nd|rd|th)\b)"
+    r"(?!\s*(?:%|percent)\s*of\b(?!\s+the\s+time\b))"
+    r"(?!\d|[.,]\d)"
+)
 _NUMERIC_THRESHOLD_PATTERN = re.compile(
     r"(?:>|above|exceeds?|over|more than|greater than)\s*"
-    r"(\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?)"
-    r"(?!\s*(?:hour|hr|minute|min)s?\b)(?![\d,.])"
+    r"(\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?)" + _NOT_A_READING
 )
+# The low side ("drops below 3", "under 30%", "< -5"): a freeze or dry-air
+# warning (#958). Mirrored by discovery_semantic._LOW_THRESHOLD_RE; change both
+# together. Unlike the high side it takes zero and negative values ("below
+# 0"), which are ordinary on the low side. The words need a word start:
+# "thunder 5" is not "under 5". The minus may be a hyphen, a minus sign, an
+# en dash or a non-breaking hyphen.
+_LOW_THRESHOLD_PATTERN = re.compile(
+    r"(?:<=?|(?<![a-z])(?:below|under|beneath|less than|lower than))\s*"
+    r"([-\u2212\u2013\u2011]?(?:\d{1,3}(?:,\d{3})+|\d+,\d{1,2}|\d+(?:\.\d+)?))"
+    + _NOT_A_READING
+)
+# Wording before a low-side number, in the same clause, that makes it the
+# NORMAL range and not the alert: "normally stays below 60%", "never under
+# 5", "fails to drop below 25". A rule built from it would fire on every
+# ordinary reading, so the number is not read (#958 review). Kept to words
+# that say "normal" outright, and ended by a comma or an alert word
+# ("normally around 20, alert if it drops below 3"): "stays below 3", "not
+# heated and drops below 3" and "remains below 30%" are alerts as often as
+# not. Mirrored by
+# discovery_semantic._LOW_SIDE_NORMAL_RE.
+_LOW_SIDE_NORMAL_PATTERN = re.compile(
+    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)\b"
+    r"(?:(?!\b(?:alert|warn|notify|flag|if|when)\b)[^.;:!?,])*$"
+)
+_LOW_SIDE_LOOKBACK = 60
 _MAX_PERCENT = 100.0
 _DEFAULT_DURATION_HOURS = 2.0
 _DEFAULT_STALE_HOURS = 24.0
@@ -1016,12 +1058,18 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # detectors — without this leg a promoted temperature/humidity candidate
     # would land unsupported.
     non_battery_sensor_ids = [s for s in sensor_ids if s not in battery_sensor_ids]
-    if non_battery_sensor_ids and (
-        _has_power_energy_signal(text)
-        or any(_has_power_energy_signal(eid) for eid in non_battery_sensor_ids)
-        or _environmental_statistical_signal(text, non_battery_sensor_ids)
-    ):
-        threshold = _extract_threshold_numeric(text)
+    power_signal = _has_power_energy_signal(text) or any(
+        _has_power_energy_signal(eid) for eid in non_battery_sensor_ids
+    )
+    environmental_signal = _environmental_statistical_signal(
+        text, non_battery_sensor_ids
+    )
+    if non_battery_sensor_ids and (power_signal or environmental_signal):
+        # The low side is for environmental readings only (#958).
+        limit = _extract_threshold(
+            text, low_side=environmental_signal and not power_signal
+        )
+        threshold = None if limit is None else limit[0]
         # Prefer the sensor that carries the routing signal in its ID: a
         # candidate bundling a contextual sensor with the measurement sensor
         # (sensor.a_uptime + sensor.z_attic_temperature) would otherwise
@@ -1048,6 +1096,9 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         "require_night": has_night,
                         "require_away": presence == "away",
                         "require_home": presence == "home",
+                        # Only on a low-side rule, so a high-side rule's
+                        # params stay what they were before #958.
+                        **({"below": True} if limit is not None and limit[1] else {}),
                     },
                     severity="low",
                     confidence=float(candidate.get("confidence_hint", 0.7)),
@@ -1846,14 +1897,19 @@ def _extract_threshold_hours(
 
 
 def _extract_threshold_numeric(text: str) -> float | None:
+    """Return the high-side threshold in *text*; it must be above zero."""
     match = _NUMERIC_THRESHOLD_PATTERN.search(text)
-    if not match:
-        return None
-    raw = match.group(1)
+    value = _threshold_value(match.group(1)) if match else None
+    return value if value is not None and value > 0 else None
+
+
+def _threshold_value(raw: str) -> float | None:
+    """Return the number in *raw* as a pattern's number group captured it."""
+    raw = re.sub("[\u2212\u2013\u2011]", "-", raw)
     # Comma role is decided by the pattern's disjoint arms: 3-digit groups
     # are English thousands ("1,000" -> 1000), a 1-2-digit tail is a locale
     # decimal ("20,5" -> 20.5).
-    if re.fullmatch(r"\d{1,3}(?:,\d{3})+", raw):
+    if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+", raw):
         raw = raw.replace(",", "")
     else:
         raw = raw.replace(",", ".")
@@ -1861,7 +1917,39 @@ def _extract_threshold_numeric(text: str) -> float | None:
         value = float(raw)
     except ValueError:
         return None
-    return value if value > 0 else None
+    return value if math.isfinite(value) else None
+
+
+def _low_threshold_value(text: str) -> float | None:
+    """Return the first low-side threshold in *text* that is an alert limit."""
+    for match in _LOW_THRESHOLD_PATTERN.finditer(text):
+        before = text[max(0, match.start() - _LOW_SIDE_LOOKBACK) : match.start()]
+        if _LOW_SIDE_NORMAL_PATTERN.search(before):
+            continue
+        value = _threshold_value(match.group(1))
+        if value is not None:
+            return value
+    return None
+
+
+def _extract_threshold(text: str, *, low_side: bool) -> tuple[float, bool] | None:
+    """
+    Return (threshold, below) for the numeric threshold in *text*.
+
+    ``below`` is True for the low side ("drops below 3"): the rule then
+    fires under the threshold, not over it (#958). A rule holds one
+    threshold, so a high-side number wins when the text names both sides, as
+    it did before the low side was read at all. ``low_side`` is False for a
+    power or energy candidate: "power below 5 W" describes an idle appliance,
+    which stays a statistical rule.
+    """
+    high_value = _extract_threshold_numeric(text)
+    if high_value is not None:
+        return (high_value, False)
+    if not low_side:
+        return None
+    low_value = _low_threshold_value(text)
+    return None if low_value is None else (low_value, True)
 
 
 def _extract_alarm_state(text: str) -> str | None:

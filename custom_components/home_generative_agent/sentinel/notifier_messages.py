@@ -115,6 +115,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "type_multiple_entries_open_count": "Several entries open",
         "type_open_entry_when_home": "Open entry while home",
         "type_sensor_threshold_condition": "Sensor above threshold",
+        "type_sensor_threshold_condition_below": "Sensor below threshold",
         "type_unavailable_sensors": "Sensors unavailable",
         "type_unavailable_sensors_while_home": "Sensor unavailable while home",
         "type_unknown_person_camera_no_home": "Unknown person on camera while away",
@@ -381,6 +382,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "type_multiple_entries_open_count": "Otevřeno více vstupů",
         "type_open_entry_when_home": "Otevřený vstup v přítomnosti",
         "type_sensor_threshold_condition": "Senzor překročil práh",
+        "type_sensor_threshold_condition_below": "Senzor klesl pod práh",
         "type_unavailable_sensors": "Senzory nedostupné",
         "type_unavailable_sensors_while_home": "Senzor nedostupný v přítomnosti",
         "type_unknown_person_camera_no_home": (
@@ -644,6 +646,7 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "type_multiple_entries_open_count": "多个门窗开着",
         "type_open_entry_when_home": "在家时有门窗开着",
         "type_sensor_threshold_condition": "传感器超过阈值",
+        "type_sensor_threshold_condition_below": "传感器低于阈值",
         "type_unavailable_sensors": "传感器不可用",
         "type_unavailable_sensors_while_home": "在家时传感器不可用",
         "type_unknown_person_camera_no_home": "离家时摄像头拍到陌生人",
