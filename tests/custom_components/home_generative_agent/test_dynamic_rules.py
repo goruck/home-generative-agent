@@ -2845,3 +2845,90 @@ def test_a_low_side_rule_at_zero_fires_under_zero_only() -> None:
     assert _threshold_findings("-0.5", limit)
     assert not _threshold_findings("0", limit)
     assert not _threshold_findings("0.5", limit)
+
+
+def _power_findings(
+    state: str, sensor_unit: str | None, params: dict[str, Any]
+) -> list[Any]:
+    entity = _base_entity("sensor.dishwasher_power", "sensor", state)
+    if sensor_unit is not None:
+        entity["attributes"] = {"unit_of_measurement": sensor_unit}
+    snapshot = _snapshot(
+        [entity],
+        [],
+        {
+            "now": "2026-02-01T00:00:00+00:00",
+            "timezone": "UTC",
+            "is_night": False,
+            "anyone_home": True,
+            "people_home": [],
+            "people_away": [],
+            "last_motion_by_area": {},
+        },
+    )
+    rule = {
+        "rule_id": "dishwasher_high_power",
+        "template_id": "sensor_threshold_condition",
+        "params": {"sensor_entity_id": "sensor.dishwasher_power", **params},
+        "severity": "low",
+        "confidence": 0.7,
+        "is_sensitive": False,
+        "suggested_actions": [],
+    }
+    return evaluate_dynamic_rules(snapshot, [rule])
+
+
+@pytest.mark.parametrize(
+    ("state", "sensor_unit", "threshold", "threshold_unit", "fires"),
+    [
+        # 0.5 kW is over 100 W: this never fired (#957).
+        ("0.5", "kW", 100.0, "W", True),
+        ("0.05", "kW", 100.0, "W", False),
+        # 500 W is not over 1.5 kW: this always fired.
+        ("500", "W", 1.5, "kW", False),
+        ("1600", "W", 1.5, "kW", True),
+        # A sensor with no unit reports watts by convention.
+        ("1600", None, 1.5, "kW", True),
+        ("500", None, 1.5, "kW", False),
+        # Not a power unit: compared number against number, as before.
+        ("500", "VA", 1.5, "kW", True),
+        # A unit the rule cannot read is no unit.
+        ("0.5", "kW", 100.0, "bananas", False),
+    ],
+)
+def test_a_power_threshold_is_compared_in_watts(
+    state: str,
+    sensor_unit: str | None,
+    threshold: float,
+    threshold_unit: str,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """The rule and the sensor may name different power units (#957)."""
+    findings = _power_findings(
+        state, sensor_unit, {"threshold": threshold, "threshold_unit": threshold_unit}
+    )
+
+    assert bool(findings) is fires
+
+
+def test_a_rule_without_a_unit_is_what_it_was() -> None:
+    """Every rule approved before #957: number against number, same evidence."""
+    findings = _power_findings("0.5", "kW", {"threshold": 100.0})
+    assert findings == []
+
+    findings = _power_findings("150", "kW", {"threshold": 100.0})
+    assert len(findings) == 1
+    assert "threshold_unit" not in findings[0].evidence
+    assert "sensor_unit" not in findings[0].evidence
+
+
+def test_a_converted_finding_names_both_units() -> None:
+    """The evidence shows the reading and the limit in their own units."""
+    findings = _power_findings("0.5", "kW", {"threshold": 100.0, "threshold_unit": "W"})
+
+    assert len(findings) == 1
+    evidence = findings[0].evidence
+    assert evidence["sensor_value"] == 0.5
+    assert evidence["threshold"] == 100.0
+    assert evidence["threshold_unit"] == "W"
+    assert evidence["sensor_unit"] == "kW"

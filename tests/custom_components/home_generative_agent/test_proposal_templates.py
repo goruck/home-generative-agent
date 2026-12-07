@@ -4178,3 +4178,54 @@ def test_a_described_normal_range_does_not_become_the_alert() -> None:
 
     assert normalized is not None
     assert normalized.template_id != "sensor_threshold_condition"
+
+
+def _power_candidate(summary: str) -> dict[str, object]:
+    return {
+        "candidate_id": "dishwasher_high_power",
+        "title": "Dishwasher High Power",
+        "summary": summary,
+        "pattern": "sensor.dishwasher_power state",
+        "suggested_type": "appliance",
+        "confidence_hint": 0.7,
+        "evidence_paths": ["entities[entity_id=sensor.dishwasher_power].state"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("summary", "threshold", "unit"),
+    [
+        ("Dishwasher power above 100 W.", 100.0, "W"),
+        ("Dishwasher power above 100W at night.", 100.0, "W"),
+        ("Dishwasher power exceeds 1.5 kW.", 1.5, "kW"),
+        ("Dishwasher power exceeds 1,5 kilowatts.", 1.5, "kW"),
+        ("Dishwasher power over 1,500 watts.", 1500.0, "W"),
+        ("Standby power above 500 milliwatts.", 500.0, "mW"),
+        ("Dishwasher power above 2 megawatts.", 2.0, "MW"),
+        # No unit, an ambiguous one, or one that is not power: none stored.
+        ("Dishwasher power above 100.", 100.0, None),
+        ("Dishwasher power above 500 mW.", 500.0, None),
+        ("Dishwasher power above 100 VA.", 100.0, None),
+        ("Dishwasher power above 100 wh.", 100.0, None),
+    ],
+)
+def test_a_power_threshold_keeps_the_unit_it_was_written_with(
+    summary: str, threshold: float, unit: str | None
+) -> None:
+    """Without it "100 W" was compared with a reading in kW (#957)."""
+    normalized = normalize_candidate(_power_candidate(summary))
+
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
+    assert normalized.params["threshold"] == threshold
+    assert normalized.params.get("threshold_unit") == unit
+
+
+def test_an_environmental_threshold_stores_no_power_unit() -> None:
+    """A number on a temperature sensor is never a power limit."""
+    normalized = normalize_candidate(
+        _crawlspace_candidate("Crawlspace temperature above 30 w.")
+    )
+
+    assert normalized is not None
+    assert "threshold_unit" not in normalized.params

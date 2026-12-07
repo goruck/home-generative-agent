@@ -26,6 +26,7 @@ from .models import (
     hashable_evidence,
     unknown_person_sighting_is_actionable,
 )
+from .power_units import watts_per_unit
 from .proposal_templates import SUPPORTED_TEMPLATES
 
 if TYPE_CHECKING:
@@ -1330,7 +1331,20 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
     value = _coerce_optional_float(sensor.get("state"))
     if value is None or not math.isfinite(value):
         return []
-    if value >= threshold if below else value <= threshold:
+    # A threshold with a power unit is compared in watts (#957): "above 100
+    # W" on a sensor reporting kW never fired. A sensor whose unit is not a
+    # power unit (VA, say) is compared as it was, number against number.
+    threshold_unit = params.get("threshold_unit")
+    sensor_unit = (sensor.get("attributes") or {}).get("unit_of_measurement")
+    reading, limit, converted = value, threshold, False
+    if isinstance(threshold_unit, str) and threshold_unit:
+        threshold_factor = watts_per_unit(threshold_unit)
+        sensor_factor = watts_per_unit(sensor_unit)
+        if threshold_factor is not None and sensor_factor is not None:
+            reading = value * sensor_factor
+            limit = threshold * threshold_factor
+            converted = True
+    if reading >= limit if below else reading <= limit:
         return []
     evidence = {
         "rule_id": rule.get("rule_id"),
@@ -1338,6 +1352,12 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
         "sensor_entity_id": sensor_id,
         "sensor_value": value,
         "threshold": threshold,
+        # Only when the units were used, so other findings keep their id.
+        **(
+            {"threshold_unit": threshold_unit, "sensor_unit": sensor_unit or "W"}
+            if converted
+            else {}
+        ),
         # Only on a low-side finding: a high-side finding keeps the evidence,
         # and so the alert id, it had before #958.
         **({"below": True} if below else {}),

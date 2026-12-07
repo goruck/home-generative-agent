@@ -167,6 +167,14 @@ _LOW_SIDE_NORMAL_PATTERN = re.compile(
     r"(?:(?!\b(?:alert|warn|notify|flag|if|when)\b)[^.;:!?,])*$"
 )
 _LOW_SIDE_LOOKBACK = 60
+# The power unit written after a high-side threshold ("above 1.5 kW"), read
+# so the rule can compare in watts whatever unit the sensor reports in
+# (#957). The text is lower-cased, so a bare "mw" could be milliwatts or
+# megawatts and is left unread; the spelled-out words are not ambiguous.
+_THRESHOLD_POWER_UNIT_PATTERN = re.compile(
+    r"\s*(kilowatts?|kw|milliwatts?|megawatts?|watts?|w)\b"
+)
+_THRESHOLD_POWER_UNITS = {"k": "kW", "mi": "mW", "me": "MW", "w": "W"}
 _MAX_PERCENT = 100.0
 _DEFAULT_DURATION_HOURS = 2.0
 _DEFAULT_STALE_HOURS = 24.0
@@ -1099,6 +1107,16 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         # Only on a low-side rule, so a high-side rule's
                         # params stay what they were before #958.
                         **({"below": True} if limit is not None and limit[1] else {}),
+                        # Only when the text names a power unit (#957); a
+                        # rule without it compares in the sensor's own unit.
+                        **(
+                            {"threshold_unit": power_unit}
+                            if power_signal
+                            and limit is not None
+                            and not limit[1]
+                            and (power_unit := _threshold_power_unit(text))
+                            else {}
+                        ),
                     },
                     severity="low",
                     confidence=float(candidate.get("confidence_hint", 0.7)),
@@ -1901,6 +1919,21 @@ def _extract_threshold_numeric(text: str) -> float | None:
     match = _NUMERIC_THRESHOLD_PATTERN.search(text)
     value = _threshold_value(match.group(1)) if match else None
     return value if value is not None and value > 0 else None
+
+
+def _threshold_power_unit(text: str) -> str | None:
+    """Return the power unit written after the high-side threshold, if any."""
+    match = _NUMERIC_THRESHOLD_PATTERN.search(text)
+    if match is None:
+        return None
+    unit = _THRESHOLD_POWER_UNIT_PATTERN.match(text, match.end())
+    if unit is None:
+        return None
+    word = unit.group(1)
+    for prefix, canonical in _THRESHOLD_POWER_UNITS.items():
+        if word.startswith(prefix):
+            return canonical
+    return None
 
 
 def _threshold_value(raw: str) -> float | None:
