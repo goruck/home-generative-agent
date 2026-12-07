@@ -213,15 +213,59 @@ def _battery_level_entity_ids(
 
 
 # A motion or environmental sensor in an evidence path of any shape. The
-# lookbehind keeps "sensor.x" from matching inside "binary_sensor.x".
+# lookbehind keeps "sensor.x" from matching inside "binary_sensor.x". Entity
+# IDs are lower-case ASCII; an ID written any other way names no entity, and
+# a rule on it would never resolve its sensor.
 _CLASSED_ENTITY_RE = re.compile(
-    r"(?<![a-z0-9_.])((?:binary_sensor|sensor)\.[a-z0-9_]+)", re.IGNORECASE
+    r"(?<![a-z0-9_.])((?:binary_sensor|sensor)\.[a-z0-9_]+)", re.ASCII
 )
 # In prose only a binary sensor is looked up: that is all the normalizer's
 # text fallback takes from prose (issue #518).
 _PROSE_CLASSED_ENTITY_RE = re.compile(
-    r"(?<![a-z0-9_.])(binary_sensor\.[a-z0-9_]+)", re.IGNORECASE
+    r"(?<![a-z0-9_.])(binary_sensor\.[a-z0-9_]+)", re.ASCII
 )
+
+
+def _cited_device_classes(
+    hass: HomeAssistant, candidate: dict[str, Any]
+) -> dict[str, str]:
+    """Return the classes worth recording for the sensors a candidate names."""
+    # Some tests build the engine around a bare object.
+    states = getattr(hass, "states", None)
+    if states is None:
+        return {}
+    in_paths: set[str] = set()
+    evidence_paths = candidate.get("evidence_paths")
+    if isinstance(evidence_paths, list):
+        for path in evidence_paths:
+            if isinstance(path, str):
+                in_paths.update(_CLASSED_ENTITY_RE.findall(path))
+    named = set(in_paths)
+    for field in ("title", "summary", "pattern", "suggested_type"):
+        named.update(_PROSE_CLASSED_ENTITY_RE.findall(str(candidate.get(field, ""))))
+    classes: dict[str, str] = {}
+    for entity_id in sorted(named):
+        attributes = getattr(states.get(entity_id), "attributes", None)
+        if isinstance(attributes, Mapping):
+            device_class = recordable_device_class(
+                entity_id, attributes.get("device_class")
+            )
+            if device_class is not None:
+                classes[entity_id] = device_class
+    # An environmental class may route only a candidate whose every cited
+    # sensor is environmental. A battery or power sensor named in the home's
+    # language has neither a name nor a class to say what it is, and the
+    # rule would land on the thermometer cited beside it (review of #962).
+    if any(
+        entity_id.startswith("sensor.") and entity_id not in classes
+        for entity_id in in_paths
+    ):
+        classes = {
+            entity_id: device_class
+            for entity_id, device_class in classes.items()
+            if not entity_id.startswith("sensor.")
+        }
+    return classes
 
 
 def _record_evidence_device_classes(
@@ -238,40 +282,25 @@ def _record_evidence_device_classes(
     candidate itself names: in an evidence path, or for a binary sensor in
     its prose too.
 
-    An ID is recorded as the candidate writes it, since the readers compare
-    it with the path token as written, and in lower case, as prose is read.
+    The classes are recorded only when they are what makes the candidate a
+    rule: a candidate that already normalizes without them is left exactly
+    as it was, in its rule, its key and its stored text, and so is one they
+    do not help. Two review passes found a dozen ways a class changes a
+    candidate that was fine without it; this rules the whole kind out.
 
     Whatever the model put in the field is dropped first: the field decides
     which rule a proposal becomes, so only this function may write it.
     """
-    named: set[str] = set()
-    for field in ("title", "summary", "pattern", "suggested_type"):
-        named.update(_PROSE_CLASSED_ENTITY_RE.findall(str(candidate.get(field, ""))))
-    evidence_paths = candidate.get("evidence_paths")
-    if isinstance(evidence_paths, list):
-        for path in evidence_paths:
-            if isinstance(path, str):
-                named.update(_CLASSED_ENTITY_RE.findall(path))
-    classes: dict[str, str] = {}
-    # Some tests build the engine around a bare object.
-    states = getattr(hass, "states", None)
-    if states is not None:
-        for written in sorted(named):
-            entity_id = written.lower()
-            attributes = getattr(states.get(entity_id), "attributes", None)
-            if isinstance(attributes, Mapping):
-                device_class = recordable_device_class(
-                    entity_id, attributes.get("device_class")
-                )
-                if device_class is not None:
-                    classes[entity_id] = device_class
-                    classes[written] = device_class
-    if not classes and EVIDENCE_DEVICE_CLASSES_KEY not in candidate:
-        return candidate
-    recorded = dict(candidate)
-    recorded.pop(EVIDENCE_DEVICE_CLASSES_KEY, None)
-    if classes:
-        recorded[EVIDENCE_DEVICE_CLASSES_KEY] = dict(sorted(classes.items()))
+    plain = candidate
+    if EVIDENCE_DEVICE_CLASSES_KEY in candidate:
+        plain = dict(candidate)
+        del plain[EVIDENCE_DEVICE_CLASSES_KEY]
+    classes = _cited_device_classes(hass, plain)
+    if not classes or explain_normalize_candidate(plain).normalized is not None:
+        return plain
+    recorded = {**plain, EVIDENCE_DEVICE_CLASSES_KEY: classes}
+    if explain_normalize_candidate(recorded).normalized is None:
+        return plain
     return recorded
 
 
