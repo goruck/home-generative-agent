@@ -502,8 +502,8 @@ def test_engine_records_motion_and_environmental_classes_only() -> None:
     assert recorded["evidence_device_classes"] == {
         "binary_sensor.chodba": "motion",
         "binary_sensor.kuchyn": "motion",
-        "sensor.podkrovi_teplota": "temperature",
     }
+    # The thermometer is not recorded: the candidate cites other entities.
     asked = cast("Any", hass).states.asked
     # Only what the candidate names is looked up, and "sensor.chodba" is not
     # read out of "binary_sensor.chodba".
@@ -570,8 +570,49 @@ def test_engine_ignores_an_id_that_is_not_lower_case_ascii(written: str) -> None
             "pattern": "",
             "evidence_paths": ["entities[entity_id=sensor.hall_temperature].state"],
         },
-        # Refused without the classes, and not about the classed sensor: a
-        # battery or power sensor named in the home's language is cited too.
+        # Refused without the classes, and not about the classed sensor:
+        # something else is cited too, which the proposal may be about.
+        {
+            "candidate_id": "alarm_triggered",
+            "title": "Alarm triggered while nobody is home",
+            "summary": "",
+            "pattern": "",
+            "evidence_paths": [
+                "entities[entity_id=alarm_control_panel.maison].state",
+                "entities[entity_id=sensor.z_teplota].state",
+                "not derived.anyone_home",
+            ],
+        },
+        {
+            "candidate_id": "washer_indexed",
+            "title": "Washing machine draws over 2000 W",
+            "summary": "",
+            "pattern": "",
+            "evidence_paths": [
+                "entities[31].state",
+                "entities[entity_id=sensor.z_teplota].state",
+            ],
+        },
+        {
+            "candidate_id": "spotreba_mixed_case",
+            "title": "Spotreba v kuchyni",
+            "summary": "Neobvykla spotreba",
+            "pattern": "",
+            "evidence_paths": [
+                "entities[entity_id=sensor.Kuchyne_Spotreba].state",
+                "entities[entity_id=sensor.z_teplota].state",
+            ],
+        },
+        {
+            "candidate_id": "spotreba_no_domain",
+            "title": "Spotreba v kuchyni",
+            "summary": "Neobvykla spotreba",
+            "pattern": "",
+            "evidence_paths": [
+                "entities[entity_id=kuchyne_spotreba].state",
+                "entities[entity_id=sensor.z_teplota].state",
+            ],
+        },
         {
             "candidate_id": "sklep_teplomer_baterie",
             "title": "Battery of basement thermometer at 12%",
@@ -625,6 +666,20 @@ def test_engine_leaves_a_candidate_the_classes_should_not_change(
     without, _ = _engine(_hass({}))._filter_novel_candidates([dict(candidate)], set())
     assert with_classes == without
     assert all("evidence_device_classes" not in item for item in with_classes)
+
+
+@pytest.mark.parametrize("paths", [None, ["entities[31].state", 5, None], "x"])
+def test_engine_tolerates_evidence_paths_the_schema_would_reject(paths: Any) -> None:
+    candidate = {
+        "candidate_id": "j",
+        "title": "Motion binary_sensor.chodba while away",
+        "summary": "nobody home",
+        "pattern": "",
+        "evidence_paths": paths,
+    }
+    assert _record_evidence_device_classes(_hass(_MOTION_CLASSES), candidate) is (
+        candidate
+    )
 
 
 @pytest.mark.parametrize(

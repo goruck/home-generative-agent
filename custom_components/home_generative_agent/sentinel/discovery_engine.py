@@ -226,6 +226,14 @@ _PROSE_CLASSED_ENTITY_RE = re.compile(
 )
 
 
+def _cites_only_environmental_sensors(path: str, classes: dict[str, str]) -> bool:
+    """Return True when a path names sensors, all of them environmental."""
+    cited = _CLASSED_ENTITY_RE.findall(path)
+    return bool(cited) and all(
+        entity_id.startswith("sensor.") and entity_id in classes for entity_id in cited
+    )
+
+
 def _cited_device_classes(
     hass: HomeAssistant, candidate: dict[str, Any]
 ) -> dict[str, str]:
@@ -252,13 +260,17 @@ def _cited_device_classes(
             )
             if device_class is not None:
                 classes[entity_id] = device_class
-    # An environmental class may route only a candidate whose every cited
-    # sensor is environmental. A battery or power sensor named in the home's
-    # language has neither a name nor a class to say what it is, and the
-    # rule would land on the thermometer cited beside it (review of #962).
-    if any(
-        entity_id.startswith("sensor.") and entity_id not in classes
-        for entity_id in in_paths
+    # An environmental class may route only a candidate that cites nothing
+    # but environmental sensors and derived context. Anything else it cites
+    # may be what the proposal is about: a battery or power sensor named in
+    # the home's language, an alarm, a lock, an entity given only by index.
+    # None of those has a name or a class here to say so, and the rule would
+    # land on the thermometer cited beside it (review of #962).
+    paths = evidence_paths if isinstance(evidence_paths, list) else []
+    if not all(
+        isinstance(path, str)
+        and (is_derived_path(path) or _cites_only_environmental_sensors(path, classes))
+        for path in paths
     ):
         classes = {
             entity_id: device_class
@@ -295,6 +307,13 @@ def _record_evidence_device_classes(
     if EVIDENCE_DEVICE_CLASSES_KEY in candidate:
         plain = dict(candidate)
         del plain[EVIDENCE_DEVICE_CLASSES_KEY]
+    # The normalizer expects the schema's list of strings; a direct caller
+    # may pass less, and must not crash the discovery cycle here.
+    evidence_paths = plain.get("evidence_paths")
+    if not isinstance(evidence_paths, list) or not all(
+        isinstance(path, str) for path in evidence_paths
+    ):
+        return plain
     classes = _cited_device_classes(hass, plain)
     if not classes or explain_normalize_candidate(plain).normalized is not None:
         return plain
