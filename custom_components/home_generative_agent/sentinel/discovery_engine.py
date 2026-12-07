@@ -51,9 +51,11 @@ from .discovery_semantic import (
     sanitize_environmental_candidate,
 )
 from .evidence_paths import (
+    EVIDENCE_DEVICE_CLASSES_KEY,
     is_derived_path,
     network_client_keys,
     network_posture_keys,
+    recordable_device_class,
 )
 from .logging_utils import RepeatingLogLimiter
 from .proposal_templates import explain_normalize_candidate
@@ -208,6 +210,117 @@ def _battery_level_entity_ids(
         ):
             entity_ids.append(entity_id)
     return entity_ids
+
+
+# A motion or environmental sensor in an evidence path of any shape. The
+# lookbehind keeps "sensor.x" from matching inside "binary_sensor.x". Entity
+# IDs are lower-case ASCII; an ID written any other way names no entity, and
+# a rule on it would never resolve its sensor.
+_CLASSED_ENTITY_RE = re.compile(
+    r"(?<![a-z0-9_.])((?:binary_sensor|sensor)\.[a-z0-9_]+)", re.ASCII
+)
+# In prose only a binary sensor is looked up: that is all the normalizer's
+# text fallback takes from prose (issue #518).
+_PROSE_CLASSED_ENTITY_RE = re.compile(
+    r"(?<![a-z0-9_.])(binary_sensor\.[a-z0-9_]+)", re.ASCII
+)
+
+
+def _cites_only_environmental_sensors(path: str, classes: dict[str, str]) -> bool:
+    """Return True when a path names sensors, all of them environmental."""
+    cited = _CLASSED_ENTITY_RE.findall(path)
+    return bool(cited) and all(
+        entity_id.startswith("sensor.") and entity_id in classes for entity_id in cited
+    )
+
+
+def _cited_device_classes(
+    hass: HomeAssistant, candidate: dict[str, Any]
+) -> dict[str, str]:
+    """Return the classes worth recording for the sensors a candidate names."""
+    # Some tests build the engine around a bare object.
+    states = getattr(hass, "states", None)
+    if states is None:
+        return {}
+    in_paths: set[str] = set()
+    evidence_paths = candidate.get("evidence_paths")
+    if isinstance(evidence_paths, list):
+        for path in evidence_paths:
+            if isinstance(path, str):
+                in_paths.update(_CLASSED_ENTITY_RE.findall(path))
+    named = set(in_paths)
+    for field in ("title", "summary", "pattern", "suggested_type"):
+        named.update(_PROSE_CLASSED_ENTITY_RE.findall(str(candidate.get(field, ""))))
+    classes: dict[str, str] = {}
+    for entity_id in sorted(named):
+        attributes = getattr(states.get(entity_id), "attributes", None)
+        if isinstance(attributes, Mapping):
+            device_class = recordable_device_class(
+                entity_id, attributes.get("device_class")
+            )
+            if device_class is not None:
+                classes[entity_id] = device_class
+    # An environmental class may route only a candidate that cites nothing
+    # but environmental sensors and derived context. Anything else it cites
+    # may be what the proposal is about: a battery or power sensor named in
+    # the home's language, an alarm, a lock, an entity given only by index.
+    # None of those has a name or a class here to say so, and the rule would
+    # land on the thermometer cited beside it (review of #962).
+    paths = evidence_paths if isinstance(evidence_paths, list) else []
+    if not all(
+        isinstance(path, str)
+        and (is_derived_path(path) or _cites_only_environmental_sensors(path, classes))
+        for path in paths
+    ):
+        classes = {
+            entity_id: device_class
+            for entity_id, device_class in classes.items()
+            if not entity_id.startswith("sensor.")
+        }
+    return classes
+
+
+def _record_evidence_device_classes(
+    hass: HomeAssistant, candidate: dict[str, Any]
+) -> dict[str, Any]:
+    """
+    Record what Home Assistant says each cited sensor is (issues #961, #962).
+
+    Entity IDs follow the home's language, so the normalizer and the semantic
+    key cannot tell from the name that ``binary_sensor.chodba`` is a motion
+    sensor or ``sensor.podkrovi_teplota`` a temperature. Live state metadata
+    can, the same way _is_battery_level_entity reads it. Only motion binary
+    sensors and environmental sensors are recorded, and only entities the
+    candidate itself names: in an evidence path, or for a binary sensor in
+    its prose too.
+
+    The classes are recorded only when they are what makes the candidate a
+    rule: a candidate that already normalizes without them is left exactly
+    as it was, in its rule, its key and its stored text, and so is one they
+    do not help. Two review passes found a dozen ways a class changes a
+    candidate that was fine without it; this rules the whole kind out.
+
+    Whatever the model put in the field is dropped first: the field decides
+    which rule a proposal becomes, so only this function may write it.
+    """
+    plain = candidate
+    if EVIDENCE_DEVICE_CLASSES_KEY in candidate:
+        plain = dict(candidate)
+        del plain[EVIDENCE_DEVICE_CLASSES_KEY]
+    # The normalizer expects the schema's list of strings; a direct caller
+    # may pass less, and must not crash the discovery cycle here.
+    evidence_paths = plain.get("evidence_paths")
+    if not isinstance(evidence_paths, list) or not all(
+        isinstance(path, str) for path in evidence_paths
+    ):
+        return plain
+    classes = _cited_device_classes(hass, plain)
+    if not classes or explain_normalize_candidate(plain).normalized is not None:
+        return plain
+    recorded = {**plain, EVIDENCE_DEVICE_CLASSES_KEY: classes}
+    if explain_normalize_candidate(recorded).normalized is None:
+        return plain
+    return recorded
 
 
 def _backfill_battery_evidence(
@@ -832,7 +945,11 @@ class SentinelDiscoveryEngine:
         filtered: list[dict[str, Any]] = []
         dropped: list[dict[str, str]] = []
         entity_descriptor_index = _build_entity_descriptor_index(known_entity_ids or [])
-        for candidate in candidates:
+        for llm_candidate in candidates:
+            # First, so every later step keys and stores the same candidate.
+            # The guards below read only paths and prose, which this leaves
+            # as the model wrote them.
+            candidate = _record_evidence_device_classes(self._hass, llm_candidate)
             # Hard filter: candidates whose every evidence_path is a
             # 'derived.*' context path have no concrete entity evidence and
             # can never be promoted to a rule.  Gate BEFORE the dedup check
@@ -887,7 +1004,7 @@ class SentinelDiscoveryEngine:
             # stripped clause must still drop the candidate).
             sanitized = sanitize_environmental_candidate(candidate)
             if sanitized is not None:
-                candidate = sanitized  # noqa: PLW2901
+                candidate = sanitized
             # Issue #571: a low-battery candidate that names a device address
             # but cites no entity keys None and can never dedup against the
             # properly-evidenced proposal about that same sensor. Resolve the
@@ -895,7 +1012,7 @@ class SentinelDiscoveryEngine:
             # entity-text-mismatch guards for the same reason the
             # environmental sanitizer does: those guards must judge the LLM's
             # actual output, not a copy this code wrote.
-            candidate, key = _backfill_battery_evidence(  # noqa: PLW2901
+            candidate, key = _backfill_battery_evidence(
                 candidate,
                 candidate_semantic_key(candidate),
                 battery_entity_ids,

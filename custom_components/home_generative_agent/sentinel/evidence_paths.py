@@ -354,3 +354,142 @@ def network_posture_expected(key: str, text: str) -> bool | None:
     if on:
         return True
     return NETWORK_POSTURE_ALERT_VALUE[key]
+
+
+# --- Device classes of cited entities (issues #961, #962) -------------------
+#
+# Entity IDs follow the home's language (``binary_sensor.chodba`` is a hallway
+# motion sensor, ``sensor.podkrovi_teplota`` an attic temperature), so the
+# English name tests in the normalizer and the semantic keys miss them. The
+# discovery engine records the device class Home Assistant reports for each
+# such entity a candidate cites, under this key, and both read it through the
+# helpers below. Only the engine writes the field: a value the model supplied
+# is dropped before the engine writes its own.
+EVIDENCE_DEVICE_CLASSES_KEY: Final = "evidence_device_classes"
+MOTION_DEVICE_CLASS: Final = "motion"
+# The discovery reducer's environmental device classes
+# (snapshot/discovery_reducer.py), which is what lets such a sensor reach the
+# model in the first place.
+ENVIRONMENTAL_DEVICE_CLASSES: Final = frozenset(
+    {
+        "temperature",
+        "humidity",
+        "pressure",
+        "atmospheric_pressure",
+        "carbon_dioxide",
+        "carbon_monoxide",
+        "pm25",
+        "pm10",
+        "aqi",
+        "moisture",
+        "illuminance",
+    }
+)
+# Classes with a hard day/night cycle, judged per hour of the day.
+DIURNAL_DEVICE_CLASSES: Final = frozenset({"illuminance"})
+
+
+def recordable_device_class(entity_id: str, device_class: object) -> str | None:
+    """Return the device class to record for an entity, or None."""
+    if not isinstance(device_class, str):
+        return None
+    if entity_id.startswith("binary_sensor."):
+        return device_class if device_class == MOTION_DEVICE_CLASS else None
+    if entity_id.startswith("sensor."):
+        return device_class if device_class in ENVIRONMENTAL_DEVICE_CLASSES else None
+    return None
+
+
+def evidence_device_classes(candidate: object) -> dict[str, str]:
+    """
+    Return the recorded device classes of a candidate, entity ID to class.
+
+    Anything that is not an entry the engine could have written is ignored,
+    so a stored record that was edited by hand cannot widen a rule.
+    """
+    if not isinstance(candidate, dict):
+        return {}
+    recorded = cast("dict[object, object]", candidate).get(EVIDENCE_DEVICE_CLASSES_KEY)
+    if not isinstance(recorded, dict):
+        return {}
+    classes: dict[str, str] = {}
+    for entity_id, device_class in cast("dict[object, object]", recorded).items():
+        if not isinstance(entity_id, str):
+            continue
+        accepted = recordable_device_class(entity_id, device_class)
+        if accepted is not None:
+            classes[entity_id] = accepted
+    return classes
+
+
+# A door, window or other contact a candidate cites, in a path of any shape.
+_CONTACT_EVIDENCE_RE = re.compile(
+    r"(?<![a-z0-9_.])(?:binary_sensor|cover)\.[a-z0-9_]+", re.IGNORECASE
+)
+
+
+def motion_class_entity_ids(candidate: object) -> frozenset[str]:
+    """Return every cited binary sensor Home Assistant reports as motion."""
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class == MOTION_DEVICE_CLASS
+    )
+
+
+def usable_motion_class_entity_ids(candidate: object, text: str) -> frozenset[str]:
+    """
+    Return the motion sensors by class, when the candidate is about motion.
+
+    Every motion route in the normalizer needs "motion" or "vmd" in the
+    text. Without it a cited motion sensor is context, and treating it as
+    the subject would key a temperature proposal as a motion one (review of
+    #961). ``text`` is the lowercased prose the caller routes on.
+    """
+    if "motion" not in text and "vmd" not in text:
+        return frozenset()
+    return motion_class_entity_ids(candidate)
+
+
+def usable_environmental_class_entity_ids(
+    candidate: object, *, low_battery: bool
+) -> frozenset[str]:
+    """
+    Return the environmental sensors by class, when the class may route.
+
+    The class stands in for an English name only on a candidate that is
+    about sensors alone. It must not route:
+
+    - a low-battery candidate: its battery sensor may have no English name
+      either, and the environmental route would then put the rule on the
+      thermometer the battery belongs to;
+    - a candidate that cites a binary sensor or a cover: that may be a door
+      or window contact named in the home's language, which the keying side
+      cannot tell from context, and the candidate would lose its night and
+      occupancy conditions as an environmental one.
+
+    Both keep what the candidate did before the class was recorded (review
+    of #962). ``low_battery`` is the caller's own low-battery verdict.
+    """
+    if low_battery or not isinstance(candidate, dict):
+        return frozenset()
+    paths = cast("dict[object, object]", candidate).get("evidence_paths")
+    if isinstance(paths, list) and any(
+        isinstance(path, str) and _CONTACT_EVIDENCE_RE.search(path)
+        for path in cast("list[object]", paths)
+    ):
+        return frozenset()
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class in ENVIRONMENTAL_DEVICE_CLASSES
+    )
+
+
+def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
+    """Return the cited sensors whose class swings with daylight."""
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class in DIURNAL_DEVICE_CLASSES
+    )

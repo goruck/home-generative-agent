@@ -32,6 +32,12 @@ DISCOVERY_OUTPUT_SCHEMA = vol.Schema(
                 # battery sensor a low-battery candidate only named (issue
                 # #571); declared for the same round-trip reason as above.
                 vol.Optional("evidence_backfilled"): bool,
+                # Written by the discovery engine: the device class Home
+                # Assistant reports for each cited motion or environmental
+                # sensor (issues #961, #962). The engine drops whatever the
+                # model put here before it writes its own; declared for the
+                # same round-trip reason as above.
+                vol.Optional("evidence_device_classes"): {str: str},
             }
         ],
         vol.Optional("filtered_candidates"): [

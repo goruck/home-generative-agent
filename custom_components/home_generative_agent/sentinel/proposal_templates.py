@@ -22,14 +22,18 @@ from .evidence_paths import (
     NOT_ANYONE_HOME_PATH,
     NOT_ANYONE_HOME_TEXT_PATTERN,
     PresenceSignal,
+    diurnal_class_entity_ids,
     has_derived_path,
     is_derived_path,
+    motion_class_entity_ids,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
     network_posture_keys,
     night_signal,
     presence_signal,
+    usable_environmental_class_entity_ids,
+    usable_motion_class_entity_ids,
 )
 
 SUPPORTED_TEMPLATES = {
@@ -442,14 +446,27 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # silently broadening to the 40% default (issue #522 Codex adversarial).
     # Prose patterns run first, so an explicit percent in the summary wins.
     battery_threshold_text = f"{text} {_SLUG_TOKEN_SPLIT_RE.sub(' ', slug_text)}"
+    # What Home Assistant says a cited sensor is, recorded by the discovery
+    # engine: a motion sensor or an environmental reading whose entity ID is
+    # in the home's language carries no English name to match (#961, #962).
+    # Each counts only where the name it stands in for would: see the two
+    # helpers in evidence_paths.py.
+    all_motion_class_ids = motion_class_entity_ids(candidate)
+    motion_class_ids = usable_motion_class_entity_ids(candidate, text)
+    env_class_ids = usable_environmental_class_entity_ids(
+        candidate, low_battery=_has_low_battery_signal(text, slug_text)
+    )
+    diurnal_class_ids = diurnal_class_entity_ids(candidate) & env_class_ids
     lock_ids = _find_entity_ids(evidence_paths, "lock")
     alarm_id = _find_entity_id(evidence_paths, "alarm_control_panel")
-    entry_ids = _find_entry_entity_ids(evidence_paths)
+    entry_ids = _find_entry_entity_ids(evidence_paths, motion_class_ids)
     # A door-named motion sensor (binary_sensor.playroomdoor_vmd3_0) is what
     # the candidate's "door"/"window" prose refers to, so it must not hand
     # that wording to some other evidence entity through the text fallback or
     # the any-window selector below (issue #1136 review).
-    motion_named_entry_ids = _find_motion_named_entry_ids(evidence_paths)
+    motion_named_entry_ids = _find_motion_named_entry_ids(
+        evidence_paths, motion_class_ids
+    )
     entry_ids_from_text = False
     if (
         not entry_ids
@@ -465,16 +482,20 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # Skipped when lock/alarm entities resolved: lock candidates routinely
         # say "door" ("front door lock"), and a promoted non-entry sensor
         # would defeat the `not entry_ids` guards on those branches.
-        entry_ids = _find_text_entry_entity_ids(evidence_paths, text)
+        # Every motion sensor by class, whatever the text says: none of
+        # them is the door or window the prose names.
+        entry_ids = _find_text_entry_entity_ids(
+            evidence_paths, text, all_motion_class_ids
+        )
         entry_ids_from_text = bool(entry_ids)
-    motion_ids = _find_motion_entity_ids(evidence_paths)
+    motion_ids = _find_motion_entity_ids(evidence_paths, motion_class_ids)
     if not motion_ids:
         # Discovery sometimes emits index-based evidence paths
         # (entities[31].state, issue #518) that cannot resolve to an entity
         # ID — the index is only meaningful against the snapshot the
         # candidate was drafted from. The prose names the sensor directly,
         # so fall back to motion-named dot-notation IDs found in the text.
-        motion_ids = _find_text_motion_entity_ids(text)
+        motion_ids = _find_text_motion_entity_ids(text, motion_class_ids)
     person_ids = _find_entity_ids(evidence_paths, "person")
     sensor_ids = _find_sensor_entity_ids(evidence_paths)
     availability_ids = _find_availability_entity_ids(evidence_paths)
@@ -1074,7 +1095,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         _has_power_energy_signal(eid) for eid in non_battery_sensor_ids
     )
     environmental_signal = _environmental_statistical_signal(
-        text, non_battery_sensor_ids
+        text, non_battery_sensor_ids, env_class_ids
     )
     if non_battery_sensor_ids and (power_signal or environmental_signal):
         # The low side is for environmental readings only (#958).
@@ -1089,10 +1110,18 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # (Codex adversarial review, reproduced; also fixes the same shape
         # for power candidates). Stable sort keeps the alphabetical order
         # within each group.
+        # A name outranks a device class: a class decides only among
+        # sensors no name picked, so a power proposal that also cites a
+        # thermometer named in the home's language stays on the power sensor
+        # (review of #962).
         preferred_sensor_ids = sorted(
             non_battery_sensor_ids,
             key=lambda s: (
-                not (_has_power_energy_signal(s) or _has_environmental_signal(s))
+                0
+                if _has_power_energy_signal(s) or _has_environmental_signal(s)
+                else 1
+                if s in env_class_ids
+                else 2
             ),
         )
         sensor_id = preferred_sensor_ids[0]
@@ -1158,6 +1187,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         if (
             _is_cyclical_load(sensor_id)
             or _has_diurnal_env_signal(text, sensor_id)
+            or sensor_id in diurnal_class_ids
             or _contains_any(text, ("time_of_day", "time-of-day", "time of day"))
         ):
             default_rule_id = f"sensor_tod_{sensor_id.replace('.', '_')}"
@@ -1456,11 +1486,13 @@ def _find_entity_ids(evidence_paths: list[str], domain: str) -> list[str]:
     return sorted(set(ids))
 
 
-def _find_entry_entity_ids(evidence_paths: list[str]) -> list[str]:
+def _find_entry_entity_ids(
+    evidence_paths: list[str], motion_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
     ids: list[str] = []
     for path in evidence_paths:
         entity_id = _extract_entity_id_from_evidence_path(path)
-        if entity_id is None or _is_motion_sensor_id(entity_id):
+        if entity_id is None or _is_motion_sensor_id(entity_id, motion_class_ids):
             # A device named after the door it watches (an Axis camera called
             # "playroomdoor") lends "door" to its motion sensor, which would
             # otherwise read as a door contact and fire "open" on every motion
@@ -1480,31 +1512,41 @@ def _find_entry_entity_ids(evidence_paths: list[str]) -> list[str]:
     return sorted(set(ids))
 
 
-def _is_motion_sensor_id(entity_id: str) -> bool:
+def _is_motion_sensor_id(
+    entity_id: str, motion_class_ids: frozenset[str] = frozenset()
+) -> bool:
     """
     Return True for a motion-named binary_sensor or domainless ID.
 
     Covers are never motion sensors, and the Motion Blinds integration names
     real blinds and garage doors cover.motionblinds_* (issue #1136 review).
+    A binary sensor Home Assistant reports as motion counts whatever its
+    name (issue #961).
     """
     if "." in entity_id and not entity_id.startswith("binary_sensor."):
         return False
-    return "motion" in entity_id or "vmd" in entity_id
+    return "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids
 
 
-def _find_motion_named_entry_ids(evidence_paths: list[str]) -> list[str]:
+def _find_motion_named_entry_ids(
+    evidence_paths: list[str], motion_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
     """Motion-sensor evidence IDs that carry an entry token (issue #1136)."""
     ids: list[str] = []
     for path in evidence_paths:
         entity_id = _extract_entity_id_from_evidence_path(path)
-        if entity_id is None or not _is_motion_sensor_id(entity_id):
+        if entity_id is None or not _is_motion_sensor_id(entity_id, motion_class_ids):
             continue
         if any(key in entity_id for key in _ENTRY_ID_TOKENS):
             ids.append(entity_id)
     return sorted(set(ids))
 
 
-def _find_text_entry_entity_ids(evidence_paths: list[str], text: str) -> list[str]:
+def _find_text_entry_entity_ids(
+    evidence_paths: list[str],
+    text: str,
+    motion_class_ids: frozenset[str] = frozenset(),
+) -> list[str]:
     """
     Fallback entry detection for entity IDs without English entry keywords.
 
@@ -1528,22 +1570,35 @@ def _find_text_entry_entity_ids(evidence_paths: list[str], text: str) -> list[st
             continue
         if any(token in entity_id for token in _NON_ENTRY_ID_TOKENS):
             continue
+        if entity_id in motion_class_ids:
+            # A motion sensor by device class is no door or window, however
+            # the prose words it (issue #961).
+            continue
         ids.append(entity_id)
     return sorted(set(ids))
 
 
-def _find_motion_entity_ids(evidence_paths: list[str]) -> list[str]:
+def _find_motion_entity_ids(
+    evidence_paths: list[str], motion_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
     ids: list[str] = []
     for path in evidence_paths:
         entity_id = _extract_entity_id_from_evidence_path(path)
         if entity_id is None:
             continue
-        if "motion" in entity_id or "vmd" in entity_id:
+        if (
+            "motion" in entity_id
+            or "vmd" in entity_id
+            # Named in the home's language, motion by device class (#961).
+            or entity_id in motion_class_ids
+        ):
             ids.append(entity_id)
     return sorted(set(ids))
 
 
-def _find_text_motion_entity_ids(text: str) -> list[str]:
+def _find_text_motion_entity_ids(
+    text: str, motion_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
     """
     Fallback motion detection for candidates without resolvable evidence IDs.
 
@@ -1562,7 +1617,7 @@ def _find_text_motion_entity_ids(text: str) -> list[str]:
         entity_id = match.group(1)
         if not entity_id.startswith("binary_sensor."):
             continue
-        if "motion" in entity_id or "vmd" in entity_id:
+        if "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids:
             ids.append(entity_id)
     return sorted(set(ids))
 
@@ -2044,7 +2099,9 @@ def _has_diurnal_env_signal(text: str, entity_id: str) -> bool:
 
 
 def _environmental_statistical_signal(
-    text: str, non_battery_sensor_ids: list[str]
+    text: str,
+    non_battery_sensor_ids: list[str],
+    env_class_ids: frozenset[str] = frozenset(),
 ) -> bool:
     """
     Environmental arm of the statistical-branch guard (issue #541).
@@ -2067,8 +2124,11 @@ def _environmental_statistical_signal(
     dotted_ids = [s for s in non_battery_sensor_ids if s.startswith("sensor.")]
     if not dotted_ids or _has_staleness_signal(text):
         return False
+    # A sensor Home Assistant reports as environmental counts whatever its
+    # name and whatever language the prose is in (issue #962).
     return _has_environmental_signal(text) or any(
-        _has_environmental_signal(entity_id) for entity_id in dotted_ids
+        _has_environmental_signal(entity_id) or entity_id in env_class_ids
+        for entity_id in dotted_ids
     )
 
 

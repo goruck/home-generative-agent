@@ -531,6 +531,26 @@ class HgaProposalsCard extends HTMLElement {
     const evidencePaths = candidate?.evidence_paths || [];
     const canonicalPaths = this._canonicalEvidencePaths(candidate);
     const entityIds = this._extractEntityIds(evidencePaths);
+    // Binary sensors Home Assistant reports as motion, recorded on the
+    // candidate by the discovery engine: an ID in the home's language has
+    // no English name to match. Mirrors motion_class_entity_ids in
+    // sentinel/evidence_paths.py (issue #961).
+    const recordedClasses = candidate?.evidence_device_classes;
+    const allMotionClassIds = new Set(
+      recordedClasses && typeof recordedClasses === "object"
+        ? Object.keys(recordedClasses).filter(
+            (entityId) =>
+              entityId.startsWith("binary_sensor.") &&
+              recordedClasses[entityId] === "motion"
+          )
+        : []
+    );
+    // A motion sensor by class is the subject only when the text is about
+    // motion; mirrors usable_motion_class_entity_ids.
+    const motionClassIds =
+      text.includes("motion") || text.includes("vmd")
+        ? allMotionClassIds
+        : new Set();
     // Word-bounded so "indoor"/"outdoor"/"doorbell" don't read as entries;
     // mirrors _ENTRY_TEXT_PATTERN in proposal_templates.py.
     const entryTextRe = /\b(?:doors?|windows?|entry|entries)\b/;
@@ -565,7 +585,8 @@ class HgaProposalsCard extends HTMLElement {
         // Motion-named IDs with an entry substring (outdoor_motion,
         // doorbell_motion) are motion sensors, not entries — mirrors the
         // server's non_motion_entry_ids guard (issue #516).
-        !(entityId.includes("motion") || entityId.includes("vmd"))
+        !(entityId.includes("motion") || entityId.includes("vmd")) &&
+        !motionClassIds.has(entityId)
     );
     let entryIdsFromText = false;
     if (entryIds.length === 0 && entryTextRe.test(text)) {
@@ -575,7 +596,9 @@ class HgaProposalsCard extends HTMLElement {
       entryIds = entityIds.filter(
         (entityId) =>
           (entityId.startsWith("binary_sensor.") || entityId.startsWith("cover.")) &&
-          !nonEntryIdTokens.some((token) => entityId.includes(token))
+          !nonEntryIdTokens.some((token) => entityId.includes(token)) &&
+          // Whatever the text says: mirrors the server's text fallback.
+          !allMotionClassIds.has(entityId)
       );
       entryIdsFromText = entryIds.length > 0;
     }
@@ -719,7 +742,10 @@ class HgaProposalsCard extends HTMLElement {
     // evidence (person.*) plus an index-based motion path still predicts
     // the motion route the server takes (issue #518 review).
     const evidenceMotionIds = entityIds.filter(
-      (entityId) => entityId.includes("motion") || entityId.includes("vmd")
+      (entityId) =>
+        entityId.includes("motion") ||
+        entityId.includes("vmd") ||
+        motionClassIds.has(entityId)
     );
     let motionSensorIds = evidenceMotionIds;
     if (evidenceMotionIds.length === 0) {
@@ -732,7 +758,11 @@ class HgaProposalsCard extends HTMLElement {
       let proseMatch;
       while ((proseMatch = proseIdRe.exec(text)) !== null) {
         const proseId = proseMatch[1];
-        if (proseId.includes("motion") || proseId.includes("vmd")) {
+        if (
+          proseId.includes("motion") ||
+          proseId.includes("vmd") ||
+          motionClassIds.has(proseId)
+        ) {
           motionSensorIds.push(proseId);
         }
       }
