@@ -702,6 +702,13 @@ def _battery_sensor_entity_ids(entity_ids: list[str]) -> list[str]:
     return []
 
 
+def _is_entry_domain(entity_id: str) -> bool:
+    """Return True for the domains the normalizer reads as entry sensors."""
+    if "." not in entity_id:
+        return True
+    return entity_id.split(".", 1)[0] in {"binary_sensor", "cover"}
+
+
 def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     candidate: dict[str, Any],
 ) -> str | None:
@@ -785,6 +792,13 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         for entity_id in entity_ids
         if entity_id.startswith("alarm_control_panel.")
     )
+    # Entries are only the domains the normalizer's _find_entry_entity_ids
+    # accepts (binary_sensor, cover, domainless legacy IDs). A door-named
+    # lock (lock.front_door_lock) registers a lock rule there, so keying it
+    # subject=entry_door here meant its active rule never covered the
+    # proposal and discovery re-proposed it (issue #1138).
+    window_ids = [e for e in window_ids if _is_entry_domain(e)]
+    door_ids = [e for e in door_ids if _is_entry_domain(e)]
 
     subject = "unknown"
     entities: list[str] = []
@@ -1099,12 +1113,15 @@ def rule_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         if not posture_key or not isinstance(expected, bool):
             return None
         return _network_posture_key(posture_key, expected)
-    if template_id == "unlocked_lock_when_home":
+    if template_id in {"unlocked_lock_when_home", "unlocked_lock_while_away"}:
         lock_id = str(params.get("lock_entity_id", ""))
         if not lock_id:
             return None
+        # The away variant had no key, so its active rule never covered the
+        # proposal it came from (issue #1138).
+        home = "1" if template_id == "unlocked_lock_when_home" else "0"
         return (
-            "v1|subject=lock|predicate=unlocked|night=any|home=1|scope=any|"
+            f"v1|subject=lock|predicate=unlocked|night=any|home={home}|scope=any|"
             f"entities={lock_id}"
         )
     if template_id == "alarm_disarmed_open_entry":

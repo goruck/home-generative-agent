@@ -323,6 +323,75 @@ def test_rule_semantic_key_for_lock_rule() -> None:
     assert "predicate=unlocked" in key
 
 
+@pytest.mark.parametrize(
+    ("title", "presence_path", "template_id"),
+    [
+        (
+            "Front door unlocked while home",
+            "derived.anyone_home",
+            "unlocked_lock_when_home",
+        ),
+        (
+            "Front door unlocked while away",
+            "not derived.anyone_home",
+            "unlocked_lock_while_away",
+        ),
+    ],
+)
+def test_door_named_lock_rule_covers_its_candidate_issue_1138(
+    title: str, presence_path: str, template_id: str
+) -> None:
+    """
+    A door-named lock keys subject=lock, like the lock rule it registers.
+
+    It keyed subject=entry_door, so the active rule never covered its own
+    proposal and discovery could propose it again (issue #1138).
+    """
+    candidate = {
+        "title": title,
+        "summary": f"{title}: lock.front_door_lock reports unlocked.",
+        "pattern": "lock unlocked",
+        "suggested_type": "security_state",
+        "evidence_paths": [
+            "entities[entity_id=lock.front_door_lock].state",
+            presence_path,
+        ],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == template_id
+    rule_key = rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert "subject=lock" in candidate_key
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_door_named_lock_beside_a_door_sensor_keys_the_door_issue_1138() -> None:
+    """A cited door contact still keys subject=entry_door next to a lock."""
+    candidate = {
+        "title": "Front door open while away",
+        "summary": "binary_sensor.front_door is open while nobody is home.",
+        "pattern": "entry open",
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.front_door].state",
+            "entities[entity_id=lock.front_door_lock].state",
+            "not derived.anyone_home",
+        ],
+    }
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=entry_door" in key
+    assert "entities=binary_sensor.front_door" in key
+
+
 def test_candidate_semantic_key_any_window_no_entity_paths() -> None:
     candidate = {
         "title": "Open windows while no one home at night",
