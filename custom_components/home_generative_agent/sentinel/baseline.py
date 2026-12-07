@@ -34,8 +34,10 @@ from datetime import UTC, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import persistent_notification
+from homeassistant.const import UnitOfPressure, UnitOfTemperature
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import PressureConverter
 
 from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_BASELINE_FRESHNESS_THRESHOLD_SECONDS,
@@ -62,6 +64,8 @@ from custom_components.home_generative_agent.snapshot.network import (
 
 from .models import AnomalyFinding, Severity, build_anomaly_id, hashable_evidence
 from .power_units import is_power_unit, watts_per_unit
+
+_PRESSURE_UNITS = frozenset(str(unit) for unit in PressureConverter.VALID_UNITS)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -1351,6 +1355,55 @@ class SentinelBaselineUpdater:
 # ---------------------------------------------------------------------------
 
 
+# How far a temperature or an air pressure must be from its average to be
+# unusual (#959). A percentage is wrong for both: near 0 degrees a small
+# swing is a huge percentage (and a 0.0 average made every other reading
+# "100%"), while air pressure near 1000 hPa never moves 50%.
+INTERVAL_TEMPERATURE_DISTANCE = 5.0  # in degrees C or K; 9 in degrees F
+INTERVAL_PRESSURE_DISTANCE_HPA = 15.0
+# Air pressure only: a tyre or water pressure sensor shares the units but
+# is far from this range, and a percentage suits it.
+_ATMOSPHERIC_HPA = (800.0, 1100.0)
+
+
+def interval_scale_distance(unit: str, baseline_value: float) -> float | None:
+    """
+    Return the fixed distance that makes a reading unusual, in *unit*.
+
+    None for every quantity a percentage suits (power, humidity, CO2, light),
+    for a pressure outside the atmospheric range, and for an unknown unit.
+    """
+    if unit in (UnitOfTemperature.CELSIUS, UnitOfTemperature.KELVIN):
+        return INTERVAL_TEMPERATURE_DISTANCE
+    if unit == UnitOfTemperature.FAHRENHEIT:
+        return INTERVAL_TEMPERATURE_DISTANCE * 9.0 / 5.0
+    if unit in _PRESSURE_UNITS:
+        low, high = _ATMOSPHERIC_HPA
+        baseline_hpa = PressureConverter.convert(
+            baseline_value, unit, UnitOfPressure.HPA
+        )
+        if low <= baseline_hpa <= high:
+            return PressureConverter.convert(
+                INTERVAL_PRESSURE_DISTANCE_HPA, UnitOfPressure.HPA, unit
+            )
+    return None
+
+
+def _deviation_distance(
+    params: dict[str, Any], unit: str, baseline_value: float
+) -> float | None:
+    """Return the rule's fixed distance: its own ``threshold_abs``, or the unit's."""
+    own = params.get("threshold_abs")
+    if (
+        isinstance(own, (int, float))
+        and not isinstance(own, bool)
+        and math.isfinite(own)
+        and own > 0
+    ):
+        return float(own)
+    return interval_scale_distance(unit, baseline_value)
+
+
 def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
     snapshot: FullStateSnapshot,
     rule: dict[str, Any],
@@ -1397,23 +1450,31 @@ def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
         # comparison below and crash rendering during dispatch.
         return []
 
-    if baseline_value == 0.0:
-        # Avoid division by zero; treat any non-zero current as deviation.
-        if current_value == 0.0:
-            return []
-        deviation_pct = 100.0
-    else:
-        diff = abs(current_value - baseline_value)
-        deviation_pct = diff / abs(baseline_value) * 100.0
-
-    if deviation_pct < threshold_pct:
-        return []
-
-    # Determine power-class and appliance-class early; both are used for the
-    # standby guard and for completion detection below.
     _attrs: dict[str, Any] = (entity.get("attributes") or {}) if entity else {}
     _unit = str(_attrs.get("unit_of_measurement") or "")
     _device_class = str(_attrs.get("device_class") or "")
+
+    # A temperature or an air pressure is judged by distance, not by a
+    # percentage of its average (#959); so is any rule with threshold_abs.
+    distance = _deviation_distance(params, _unit, baseline_value)
+    deviation_abs = abs(current_value - baseline_value)
+    deviation_pct = 0.0
+    if distance is not None:
+        if deviation_abs < distance:
+            return []
+    else:
+        if baseline_value == 0.0:
+            # Avoid division by zero; treat any non-zero current as deviation.
+            if current_value == 0.0:
+                return []
+            deviation_pct = 100.0
+        else:
+            deviation_pct = deviation_abs / abs(baseline_value) * 100.0
+        if deviation_pct < threshold_pct:
+            return []
+
+    # Determine power-class and appliance-class early; both are used for the
+    # standby guard and for completion detection below.
     is_power_entity = _device_class == "power" or is_power_unit(_unit)
     friendly_name = str(entity.get("friendly_name") or "").lower()
     is_appliance = is_power_entity and any(
@@ -1444,9 +1505,20 @@ def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
         "device_class": _device_class,
         "current_value": current_value,
         "baseline_value": baseline_value,
-        "deviation_pct": round(deviation_pct, 2),
+        # A finding by distance carries the distance and no percentage: "900%
+        # above" for 1 degree against 0.1 is the misreading this replaces.
+        **(
+            {
+                "deviation_pct": round(deviation_pct, 2),
+                "threshold_pct": threshold_pct,
+            }
+            if distance is None
+            else {
+                "deviation_abs": round(deviation_abs, 4),
+                "threshold_abs": round(distance, 4),
+            }
+        ),
         "deviation_direction": "above" if current_value > baseline_value else "below",
-        "threshold_pct": threshold_pct,
         "metric": metric,
         "last_changed": entity.get("last_changed"),
     }
@@ -1653,11 +1725,23 @@ def _evaluate_dow_anomaly(  # noqa: PLR0913
     w = min(dow_count / dow_min_samples, 1.0) if dow_min_samples > 0 else 1.0
     expected = w * dow_mean + (1.0 - w) * global_mean
 
+    attrs: dict[str, Any] = entity.get("attributes") or {}
+    unit = str(attrs.get("unit_of_measurement") or "")
+    # The floor under the spread: a share of the expected value, or for a
+    # temperature or an air pressure a fixed distance (#959).
+    distance = (
+        _deviation_distance(rule.get("params") or {}, unit, expected)
+        if math.isfinite(expected)
+        else None
+    )
+    floor = (
+        distance if distance is not None else abs(expected) * (global_drift_pct / 100.0)
+    )
     # Entity-specific threshold: use DOW stddev when the slot is warm enough.
     if dow_std is not None and dow_count >= dow_min_samples and dow_std > 0.0:
-        threshold = max(dow_std * 2.0, abs(expected) * (global_drift_pct / 100.0))
+        threshold = max(dow_std * 2.0, floor)
     else:
-        threshold = abs(expected) * (global_drift_pct / 100.0)
+        threshold = floor
 
     if not math.isfinite(expected) or not math.isfinite(threshold):
         # Poisoned (NaN/inf) DOW or hourly baselines: NaN comparisons are
@@ -1671,13 +1755,12 @@ def _evaluate_dow_anomaly(  # noqa: PLR0913
 
     rule_id = str(rule.get("rule_id") or "time_of_day_anomaly")
     deviation_pct = deviation / abs(expected) * 100.0 if expected != 0.0 else 100.0
-    attrs: dict[str, Any] = entity.get("attributes") or {}
     evidence = {
         "rule_id": rule_id,
         "template_id": rule.get("template_id", "time_of_day_anomaly"),
         "entity_id": entity_id,
         "friendly_name": entity.get("friendly_name") or "",
-        "unit_of_measurement": str(attrs.get("unit_of_measurement") or ""),
+        "unit_of_measurement": unit,
         "device_class": str(attrs.get("device_class") or ""),
         "current_value": current_value,
         "expected_value": round(expected, 4),
@@ -1687,7 +1770,8 @@ def _evaluate_dow_anomaly(  # noqa: PLR0913
         "dow_count": dow_count,
         "dow_stddev": round(dow_std, 4) if dow_std is not None else None,
         "deviation": round(deviation, 4),
-        "deviation_pct": round(deviation_pct, 2),
+        # No percentage on a finding judged by distance (see above).
+        **({"deviation_pct": round(deviation_pct, 2)} if distance is None else {}),
         "deviation_direction": "above" if current_value > expected else "below",
         "threshold": round(threshold, 4),
         "dow": dow,

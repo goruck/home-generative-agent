@@ -3114,3 +3114,165 @@ async def test_router_integration_sensors_are_not_baselined_as_entities() -> Non
     assert deletes == [([eero["entity_id"]],)]
     await updater._update_baselines(_snapshot([eero, plain]))
     assert len(deletes) == 1
+
+
+# ---------------------------------------------------------------------------
+# Temperature and air pressure are judged by distance (#959)
+# ---------------------------------------------------------------------------
+
+
+def _unit_findings(
+    state: str,
+    baseline: float,
+    unit: str,
+    **params: Any,
+) -> list[AnomalyFinding]:
+    entity = _entity("sensor.outdoor", state)
+    entity["attributes"] = {"unit_of_measurement": unit}
+    rule = _rule(entity_id="sensor.outdoor")
+    rule["params"].update(params)
+    return evaluate_baseline_deviation(
+        _snapshot([entity]),
+        rule,
+        {"sensor.outdoor": {METRIC_ROLLING_AVG: baseline}},
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "baseline", "unit", "fires"),
+    [
+        # Near zero a small swing was a huge percentage.
+        ("1.0", 0.1, "°C", False),
+        ("1.0", 0.0, "°C", False),
+        ("-4.0", 0.5, "°C", False),
+        ("5.5", 0.0, "°C", True),
+        ("-6.0", 0.0, "°C", True),
+        # A warm room 60% above a cold average is still 3 degrees.
+        ("8.0", 5.0, "°C", False),
+        ("10.0", 5.0, "°C", True),
+        # Fahrenheit: 9 degrees.
+        ("40.0", 32.0, "°F", False),
+        ("41.5", 32.0, "°F", True),
+        ("300.0", 294.0, "K", True),
+        # Air pressure could never move 50%.
+        ("1030", 1013.0, "hPa", True),
+        ("1020", 1013.0, "hPa", False),
+        ("995", 1013.0, "mbar", True),
+        ("103.0", 101.3, "kPa", True),
+        ("102.0", 101.3, "kPa", False),
+        ("30.4", 29.92, "inHg", True),
+        ("30.1", 29.92, "inHg", False),
+        # Not air: a tyre keeps the percentage.
+        ("34", 32.0, "psi", False),
+        ("50", 32.0, "psi", True),
+        ("2.6", 2.3, "bar", False),
+        # Everything else keeps the percentage.
+        ("58", 40.0, "%", False),
+        ("61", 40.0, "%", True),
+        ("900", 500.0, "ppm", True),
+        ("10", 0.0, "W", True),
+    ],
+)
+def test_unusual_means_far_enough_for_the_kind_of_sensor(
+    state: str,
+    baseline: float,
+    unit: str,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """A percentage is wrong for a temperature and for air pressure (#959)."""
+    assert bool(_unit_findings(state, baseline, unit)) is fires
+
+
+def test_a_finding_by_distance_carries_the_distance_and_no_percentage() -> None:
+    """One degree against 0.1 read "900% above"; this replaces that."""
+    findings = _unit_findings("6.0", 0.5, "°C")
+
+    assert len(findings) == 1
+    evidence = findings[0].evidence
+    assert evidence["deviation_abs"] == 5.5
+    assert evidence["threshold_abs"] == 5.0
+    assert evidence["deviation_direction"] == "above"
+    assert "deviation_pct" not in evidence
+    assert "threshold_pct" not in evidence
+
+
+def test_a_finding_by_percentage_is_what_it_was() -> None:
+    """Power, humidity and the rest: same evidence keys, so the same alert id."""
+    findings = _unit_findings("61", 40.0, "%")
+
+    assert len(findings) == 1
+    evidence = findings[0].evidence
+    assert evidence["deviation_pct"] == 52.5
+    assert evidence["threshold_pct"] == 50.0
+    assert "deviation_abs" not in evidence
+    assert "threshold_abs" not in evidence
+
+
+@pytest.mark.parametrize(
+    ("state", "baseline", "unit", "threshold_abs", "fires"),
+    [
+        ("3.0", 0.0, "°C", 2.0, True),
+        ("6.0", 0.0, "°C", 10.0, False),
+        # On any sensor, the percentage included.
+        ("45", 40.0, "%", 4.0, True),
+        ("61", 40.0, "%", 30.0, False),
+        # Not a usable distance: the unit's own rule stands.
+        ("6.0", 0.0, "°C", 0.0, True),
+        ("6.0", 0.0, "°C", "2", True),
+        ("3.0", 0.0, "°C", float("nan"), False),
+    ],
+)
+def test_a_rule_can_set_its_own_distance(
+    state: str,
+    baseline: float,
+    unit: str,
+    threshold_abs: object,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """The threshold_abs param is in the sensor's unit."""
+    findings = _unit_findings(state, baseline, unit, threshold_abs=threshold_abs)
+
+    assert bool(findings) is fires
+
+
+@pytest.mark.parametrize(
+    ("state", "unit", "mean", "std", "fires"),
+    [
+        # No spread yet: the floor alone. 30% of 1013 hPa was never reached.
+        ("1030", "hPa", 1013.0, None, True),
+        ("1020", "hPa", 1013.0, None, False),
+        # 30% of 1 degree made 1.5 an anomaly.
+        ("1.5", "°C", 1.0, None, False),
+        ("7.0", "°C", 1.0, None, True),
+        # A wide spread still wins over the floor.
+        ("8.0", "°C", 1.0, 4.0, False),
+        ("10.0", "°C", 1.0, 4.0, True),
+        # Other sensors keep the percentage floor.
+        ("52", "%", 40.0, None, False),
+        ("53", "%", 40.0, None, True),
+    ],
+)
+def test_the_hour_of_week_floor_is_a_distance_for_these_sensors(
+    state: str,
+    unit: str,
+    mean: float,
+    std: float | None,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """The day-of-week path had the same percentage floor (#959)."""
+    snapshot = _dow_snapshot("sensor.temp", state, hour=10, dow=0)
+    snapshot["entities"][0]["attributes"] = {"unit_of_measurement": unit}
+    dow_data: dict[str, dict[str, tuple[float, int]]] = {
+        "sensor.temp": {"hourly_avg_0_10": (mean, 50)}
+    }
+    if std is not None:
+        dow_data["sensor.temp"]["hourly_stddev_0_10"] = (std, 50)
+
+    findings = evaluate_time_of_day_anomaly(
+        snapshot, _dow_rule(), {}, dow_data=dow_data, dow_min_samples=4
+    )
+
+    assert bool(findings) is fires
+    if findings:
+        has_pct = "deviation_pct" in findings[0].evidence
+        assert has_pct is (unit == "%")

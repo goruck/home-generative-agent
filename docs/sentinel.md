@@ -298,7 +298,7 @@ When `sentinel_baseline_enabled` is `true` and `sentinel_enabled` is `true`, a b
 
 On each detection cycle the engine reads current baseline values and passes them to dynamic-rule evaluators. Two temporal templates are always registered:
 
-- **`baseline_deviation`** — fires when a numeric entity state deviates from its rolling average by at least `threshold_pct` percent (default `50.0`).
+- **`baseline_deviation`** — fires when a numeric entity state deviates from its rolling average by at least `threshold_pct` percent (default `50.0`). A temperature or an air pressure is judged by distance instead ([#959](https://github.com/goruck/home-generative-agent/issues/959)): 5 °C (9 °F) or 15 hPa from the average, converted to the sensor's unit. A percentage misfires on a temperature near zero and can never be reached by air pressure. Air pressure means a pressure sensor whose average is between 800 and 1100 hPa; a tyre or water pressure sensor keeps the percentage. A rule's `threshold_abs` param, in the sensor's unit, sets the distance for any sensor (`patch_dynamic_rule`). The same distance is the floor of `time_of_day_anomaly` for these sensors.
 - **`time_of_day_anomaly`** — fires when a numeric entity state differs from the expected hour-of-day rolling average by more than `threshold_pct` percent (default `50.0`). When day-of-week baselines are enabled, this template uses a weighted blend of the DOW-hour mean and the global hourly mean, transitioning smoothly from global to DOW baselines as data accumulates.
 
 Both templates produce no findings while the table is empty — baselines accumulate over time.
