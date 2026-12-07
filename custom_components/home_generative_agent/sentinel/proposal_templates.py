@@ -171,8 +171,12 @@ _LOW_SIDE_LOOKBACK = 60
 # so the rule can compare in watts whatever unit the sensor reports in
 # (#957). The text is lower-cased, so a bare "mw" could be milliwatts or
 # megawatts and is left unread; the spelled-out words are not ambiguous.
+# Not a power unit when more follows: an energy ("watt-hours", "kw h"), a
+# rate or a density ("w/m2", "kw per hour"), or "w/" for "with".
 _THRESHOLD_POWER_UNIT_PATTERN = re.compile(
     r"\s*(kilowatts?|kw|milliwatts?|megawatts?|watts?|w)\b"
+    r"(?![-\s\u00b7\u22c5.]*(?:h|hr|hrs|hours?)\b)"
+    r"(?!\s*(?:/|per\b))"
 )
 _THRESHOLD_POWER_UNITS = {"k": "kW", "mi": "mW", "me": "MW", "w": "W"}
 _MAX_PERCENT = 100.0
@@ -1111,7 +1115,8 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         # rule without it compares in the sensor's own unit.
                         **(
                             {"threshold_unit": power_unit}
-                            if power_signal
+                            if _has_power_energy_signal(sensor_id)
+                            and not _is_cumulative_energy_sensor(sensor_id)
                             and limit is not None
                             and not limit[1]
                             and (power_unit := _threshold_power_unit(text))

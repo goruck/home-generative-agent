@@ -2887,9 +2887,12 @@ def _power_findings(
         # 500 W is not over 1.5 kW: this always fired.
         ("500", "W", 1.5, "kW", False),
         ("1600", "W", 1.5, "kW", True),
-        # A sensor with no unit reports watts by convention.
-        ("1600", None, 1.5, "kW", True),
-        ("500", None, 1.5, "kW", False),
+        # A sensor with no unit: number against number, as before.
+        ("2.5", None, 2.0, "kW", True),
+        ("1.5", "", 2.0, "kW", False),
+        # Equal but for float rounding is not over.
+        ("2.007", "kW", 2007.0, "W", False),
+        ("1001.0", "W", 1.001, "kW", False),
         # Not a power unit: compared number against number, as before.
         ("500", "VA", 1.5, "kW", True),
         # A unit the rule cannot read is no unit.

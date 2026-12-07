@@ -4207,6 +4207,14 @@ def _power_candidate(summary: str) -> dict[str, object]:
         ("Dishwasher power above 500 mW.", 500.0, None),
         ("Dishwasher power above 100 VA.", 100.0, None),
         ("Dishwasher power above 100 wh.", 100.0, None),
+        # More follows the unit: an energy, a rate, a density, or "with".
+        ("Dishwasher power above 100 watt-hours.", 100.0, None),
+        ("Dishwasher power above 5 kilowatt hours.", 5.0, None),
+        ("Dishwasher power above 2 kw/h.", 2.0, None),
+        ("Dishwasher power above 100 w/m2.", 100.0, None),
+        ("Dishwasher power above 100 w per square meter.", 100.0, None),
+        ("Dishwasher power above 1.5 w/ nobody home.", 1.5, None),
+        ("Dishwasher power above 100 w for 10 minutes.", 100.0, "W"),
     ],
 )
 def test_a_power_threshold_keeps_the_unit_it_was_written_with(
@@ -4228,4 +4236,33 @@ def test_an_environmental_threshold_stores_no_power_unit() -> None:
     )
 
     assert normalized is not None
+    assert "threshold_unit" not in normalized.params
+
+
+@pytest.mark.parametrize(
+    ("summary", "entity_ids"),
+    [
+        # The rule lands on the humidity sensor; "W" is not its unit.
+        (
+            "Washer above 100 W and humidity above 60.",
+            ["sensor.washer_power", "sensor.bath_humidity"],
+        ),
+        # An energy counter is not measured in watts.
+        ("Energy above 5 kW today.", ["sensor.dishwasher_energy"]),
+    ],
+)
+def test_the_unit_is_kept_only_for_a_power_sensor(
+    summary: str, entity_ids: list[str]
+) -> None:
+    """The unit belongs to the sensor the rule is on, not to the candidate."""
+    candidate = _power_candidate(summary)
+    candidate["pattern"] = "state"
+    candidate["evidence_paths"] = [
+        f"entities[entity_id={entity_id}].state" for entity_id in entity_ids
+    ]
+
+    normalized = normalize_candidate(candidate)
+
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
     assert "threshold_unit" not in normalized.params
