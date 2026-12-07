@@ -1743,7 +1743,7 @@ def _alarm_disarmed_open_entry_mobile_message(
     return msg[:MAX_MOBILE_MESSAGE_CHARS].rstrip()
 
 
-def _baseline_deviation_mobile_message(
+def _baseline_deviation_mobile_message(  # noqa: PLR0915
     finding: AnomalyFinding,
     hass: HomeAssistant | None = None,
     cap: int | None = MAX_MOBILE_MESSAGE_CHARS,
@@ -1809,6 +1809,11 @@ def _baseline_deviation_mobile_message(
     if have_values:
         cur = round(cur_f, 1)
         base = round(base_f, 1)
+        if cur == base and cur_f != base_f:
+            # A finding by distance carries no percentage, and in a coarse
+            # unit (bar, inHg) one decimal can show both values alike.
+            cur = round(cur_f, 3)
+            base = round(base_f, 3)
         pct = ""
         if pct_val is not None:
             pct_key = (
