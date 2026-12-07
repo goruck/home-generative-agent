@@ -1066,6 +1066,22 @@ async def _validate_low_battery_params(
     return normalized, None
 
 
+async def _forget_snooze(entry: HGAConfigEntry, rule_id: str) -> None:
+    """
+    Drop a snooze held under *rule_id*, for a rule that was just replaced.
+
+    A snooze is kept by finding type, which for an approved rule is its id.
+    The user silenced the old rule; the one they just approved in its place
+    is another rule, and inheriting the snooze would keep it silent for good.
+    """
+    suppression = getattr(entry.runtime_data, "suppression", None)
+    if suppression is None:
+        return
+    if suppression.state.snoozed_until.pop(rule_id, None) is not None:
+        await suppression.async_save()
+        LOGGER.info("Snooze of replaced rule %s cleared.", rule_id)
+
+
 async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     entry: HGAConfigEntry,
     *,
@@ -1290,12 +1306,19 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     replaced_template = ""
     if existing_rule is not None:
         existing_template = str(existing_rule.get("template_id") or "")
-        if existing_template == normalized.template_id:
-            overlapping_entities = sorted(
-                set(_rule_entity_ids(normalized.params)).intersection(
-                    _rule_entity_ids(existing_rule.get("params") or {})
-                )
-            )
+        existing_params = existing_rule.get("params") or {}
+        existing_entities = set(_rule_entity_ids(existing_params))
+        # The statistical templates name their one sensor plain "entity_id".
+        plain_entity_id = existing_params.get("entity_id")
+        if isinstance(plain_entity_id, str) and plain_entity_id:
+            existing_entities.add(plain_entity_id)
+        overlapping_entities = sorted(
+            existing_entities.intersection(_rule_entity_ids(normalized.params))
+        )
+        # Another kind of rule about the same device is the same idea read
+        # differently; with no device in common the shared id is a
+        # coincidence of two model-written slugs, and the old rule stands.
+        if existing_template == normalized.template_id or not overlapping_entities:
             await proposal_store.async_update_status(
                 candidate_id,
                 "covered_by_existing_rule",
@@ -1317,7 +1340,6 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         # approving the proposal as it reads today, so it takes the place of
         # the old rule; calling the old one a cover would leave them with a
         # rule that does something else.
-        await rule_registry.async_remove_rule(normalized.rule_id)
         replaced_template = existing_template
         LOGGER.info(
             "Approved proposal %s replaces rule %s: %s becomes %s.",
@@ -1330,7 +1352,12 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     rule_spec = normalized.as_dict()
     rule_spec["created_at"] = dt_util.utcnow().isoformat()
     rule_spec["source_candidate_id"] = candidate_id
-    added = await rule_registry.async_add_rule(rule_spec)
+    if replaced_template:
+        added = await rule_registry.async_replace_rule(rule_spec)
+        if added:
+            await _forget_snooze(entry, str(rule_spec["rule_id"]))
+    else:
+        added = await rule_registry.async_add_rule(rule_spec)
     await proposal_store.async_update_status(
         candidate_id,
         "approved",

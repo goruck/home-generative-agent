@@ -73,6 +73,19 @@ class RuleRegistry:
         LOGGER.info("Rule registry added dynamic rule %s.", rule_id)
         return True
 
+    async def async_replace_rule(self, rule: dict[str, Any]) -> bool:
+        """Put *rule* in the place of the rule with its id, in one save."""
+        rule_id = rule.get("rule_id")
+        for idx, existing in enumerate(self._rules):
+            if existing.get("rule_id") == rule_id:
+                stored_rule = dict(rule)
+                stored_rule.setdefault("enabled", True)
+                self._rules[idx] = stored_rule
+                await self.async_save()
+                LOGGER.info("Rule registry replaced dynamic rule %s.", rule_id)
+                return True
+        return False
+
     async def async_remove_rule(self, rule_id: str) -> bool:
         """Remove rule by id."""
         for idx, rule in enumerate(self._rules):

@@ -3161,6 +3161,9 @@ def test_an_unusual_value_rule_does_not_cover_a_freeze_proposal() -> None:
         ("Washer power drops below 5 W.", "sensor.washer_power"),
         ("Heater power lost: drops below 3.", "sensor.crawlspace_temperature"),
         ("Humidity is unusual.", "sensor.bath_humidity"),
+        ("Alert if temperature remains below 3.", "sensor.crawlspace_temperature"),
+        ("Falls below -2\u03c3 of its mean.", "sensor.crawlspace_temperature"),
+        ("Humidity below 30% of the time.", "sensor.bath_humidity"),
     ],
 )
 def test_the_key_names_the_side_exactly_when_the_rule_has_it(
@@ -3178,3 +3181,45 @@ def test_the_key_names_the_side_exactly_when_the_rule_has_it(
     key = candidate_semantic_key(candidate) or ""
 
     assert ("predicate=power_threshold_below" in key) is low_side_rule
+
+
+@pytest.mark.parametrize(
+    "power_path",
+    [
+        "entities[entity_id=sensor.heater_power].state",
+        "entities[entity_id=heater_power].state",
+        "sensor.heater_power.state",
+    ],
+)
+def test_power_evidence_in_any_shape_keeps_the_key_off_the_low_side(
+    power_path: str,
+) -> None:
+    """The normalizer sees the power sensor in each of these shapes."""
+    candidate = _env_candidate("Attic temperature drops below 3 at night.")
+    candidate["evidence_paths"] = [*candidate["evidence_paths"], power_path]
+
+    normalized = normalize_candidate(candidate)
+    key = candidate_semantic_key(candidate) or ""
+
+    assert normalized is not None
+    assert normalized.template_id != "sensor_threshold_condition"
+    assert "predicate=power_threshold_below" not in key
+
+
+def test_a_low_side_rule_covers_a_proposal_citing_two_sensors() -> None:
+    """The key named both sensors and the rule one, so it never covered."""
+    candidate = _env_candidate("Crawlspace temperature drops below 3.")
+    candidate["evidence_paths"] = [
+        "entities[entity_id=sensor.crawlspace_temperature].state",
+        "entities[entity_id=sensor.crawlspace_uptime].state",
+        "entities[entity_id=sensor.attic_humidity].state",
+    ]
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.params.get("below") is True
+
+    rule_key = rule_semantic_key(normalized.as_dict())
+    candidate_key = candidate_semantic_key(candidate)
+
+    assert rule_key is not None
+    assert rule_key == candidate_key

@@ -4075,7 +4075,18 @@ def test_motion_named_covers_stay_entries() -> None:
         ("humidity normally stays below 60%; flag deviations", None),
         ("fails to drop below 25 overnight", None),
         ("is never below 5", None),
-        ("doesn't fall under 10", None),
+        # Wording that is an alert as often as not is read.
+        ("alert if temperature remains below 3", (3.0, True)),
+        ("when not home, alert if temperature drops below 3", (3.0, True)),
+        ("garage is not heated and temperature drops below 3", (3.0, True)),
+        ("alert when temperature stays below 10", (10.0, True)),
+        # Statistics in their short spellings.
+        ("falls below -2\u03c3 relative to its daily mean", None),
+        ("falls below 2 sd from its mean", None),
+        ("above 2 stddev", None),
+        # A share of the time is a reading.
+        ("humidity above 80% of the time", (80.0, False)),
+        ("humidity below 30 percent of the time", (30.0, True)),
         # ... but only inside its own clause.
         ("normally steady. alert when it drops below 3", (3.0, True)),
         # A number too long to be a float is no threshold.

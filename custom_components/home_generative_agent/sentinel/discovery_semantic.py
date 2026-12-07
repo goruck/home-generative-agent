@@ -110,8 +110,9 @@ _ENVIRONMENTAL_SIGNAL_TERMS = (
 # Mirrors proposal_templates._NOT_A_READING (#958 review).
 _NOT_A_READING = (
     r"(?!\s*-?\s*(?:hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s|days?|d|weeks?"
-    r"|wks?|months?|x|times|sigma|std|standard deviations?|st|nd|rd|th)\b)"
-    r"(?!\s*(?:%|percent)\s*of\b)"
+    r"|wks?|months?|x|times|sigma|\u03c3|std|stddev|sd|standard deviations?"
+    r"|st|nd|rd|th)\b)"
+    r"(?!\s*(?:%|percent)\s*of\b(?!\s+the\s+time\b))"
     r"(?!\d|[.,]\d)"
 )
 _NUMERIC_THRESHOLD_RE = re.compile(
@@ -141,8 +142,7 @@ _LOW_THRESHOLD_RE = re.compile(
 )
 # Mirrors proposal_templates._LOW_SIDE_NORMAL_PATTERN and its lookback.
 _LOW_SIDE_NORMAL_RE = re.compile(
-    r"(?:n't|\b(?:normally|usually|typically|generally|always|stays?|staying"
-    r"|remains?|remaining|keeps?|kept|never|not|fails? to|failing to|without))"
+    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)"
     r"\b[^.;:!?]*$"
 )
 _LOW_SIDE_LOOKBACK = 60
@@ -200,19 +200,46 @@ def _threshold_side(text: str, *, low_side: bool) -> str | None:
     return None
 
 
-def _low_side_allowed(text: str, entity_ids: list[str], *, environmental: bool) -> bool:
-    """Return True when the normalizer would read a low-side threshold."""
+def _low_side_allowed(
+    text: str, evidence_paths: list[str], *, environmental: bool
+) -> bool:
+    """
+    Return True when the normalizer would read a low-side threshold.
+
+    The evidence is read as raw paths, not as resolved entity ids: the
+    normalizer's sensor collector also takes shapes this module's does not
+    (a domainless ``heater_power``, a bare ``sensor.heater_power.state``),
+    and a power sensor it sees there sends the candidate down the
+    statistical route.
+    """
     if not environmental:
         return False
+    if _contains_any(text, _LOW_SIDE_POWER_TERMS):
+        return False
+    for path in evidence_paths:
+        lowered = path.lower()
+        if "battery" in lowered or "binary_sensor." in lowered:
+            continue
+        if _contains_any(lowered, _LOW_SIDE_POWER_TERMS):
+            return False
+    return True
+
+
+def _low_side_sensor(entity_ids: list[str]) -> list[str]:
+    """
+    Return the one sensor a low-side rule lands on, as the normalizer picks it.
+
+    The first non-battery ``sensor.*`` id in order, one named for an
+    environmental reading before any other.
+    """
     named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
-    return not (
-        _contains_any(text, _LOW_SIDE_POWER_TERMS)
-        or any(
-            _contains_any(entity_id, _LOW_SIDE_POWER_TERMS)
-            for entity_id in entity_ids
-            if entity_id.startswith("sensor.") and entity_id not in named_battery_ids
-        )
+    sensor_ids = sorted(
+        entity_id
+        for entity_id in set(entity_ids)
+        if entity_id.startswith("sensor.") and entity_id not in named_battery_ids
     )
+    sensor_ids.sort(key=lambda entity_id: not _has_environmental_signal(entity_id))
+    return sensor_ids[:1]
 
 
 # Mirrors proposal_templates._STALENESS_TERMS for the environmental leg's
@@ -925,7 +952,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     )
 
     low_side = _low_side_allowed(
-        text, entity_ids, environmental=has_environmental_signal
+        text, evidence_paths, environmental=has_environmental_signal
     )
     night, home = _resolve_night_home(
         evidence_paths,
@@ -943,6 +970,9 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # registers (#958): a freeze warning is not a duplicate of an
         # overheat warning, and its own rule covers it.
         predicate = "power_threshold_below"
+        # The rule holds one sensor; key on that one, not on every sensor
+        # the candidate cites, or the rule never covers its own proposal.
+        entities = _low_side_sensor(entity_ids) or entities
     if subject == "unknown" and _contains_any(text, ("window", "windows")):
         subject = "entry_window"
     if predicate == "unknown" and "open" in text:
@@ -1635,7 +1665,7 @@ def _env_sanitizer_gate_passes(key: str, candidate: dict[str, Any]) -> bool:
     environmental = _has_environmental_candidate_signal(
         text, entity_ids, named_battery_ids, "sensor"
     )
-    low_side = _low_side_allowed(text, entity_ids, environmental=environmental)
+    low_side = _low_side_allowed(text, evidence_paths, environmental=environmental)
     return environmental and _threshold_side(text, low_side=low_side) is None
 
 

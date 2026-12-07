@@ -57,11 +57,12 @@ class DummyRuleRegistry:
             self._rules.append(rule_spec)
         return self._add_result
 
-    async def async_remove_rule(self, rule_id: str) -> bool:
-        kept = [rule for rule in self._rules if rule.get("rule_id") != rule_id]
-        removed = len(kept) != len(self._rules)
-        self._rules = kept
-        return removed
+    async def async_replace_rule(self, rule_spec: dict[str, Any]) -> bool:
+        for idx, rule in enumerate(self._rules):
+            if rule.get("rule_id") == rule_spec.get("rule_id"):
+                self._rules[idx] = rule_spec
+                return True
+        return False
 
     async def async_set_rule_enabled(self, rule_id: str, *, enabled: bool) -> bool:
         _ = (rule_id, enabled)
@@ -1410,12 +1411,18 @@ async def test_approving_again_replaces_a_rule_of_another_kind(hass) -> None:
         "rule_id": "crawlspace_freeze_risk",
         "template_id": "baseline_deviation",
         "params": {"entity_id": "sensor.crawlspace_temperature"},
-        "enabled": True,
+        "enabled": False,
     }
     registry = DummyRuleRegistry(rules=[old_rule])
     sentinel = SimpleNamespace(async_run_now=AsyncMock(return_value=True))
     entry = _make_entry(
         proposal_store=proposal_store, rule_registry=registry, sentinel=sentinel
+    )
+    # The user had silenced the old rule; the new one must not inherit it.
+    snoozed = {"crawlspace_freeze_risk": {"until": "permanent"}, "other": {}}
+    entry.runtime_data.suppression = SimpleNamespace(
+        state=SimpleNamespace(snoozed_until=snoozed),
+        async_save=AsyncMock(return_value=True),
     )
 
     response = await _hga_component._approve_rule_proposal(
@@ -1429,6 +1436,35 @@ async def test_approving_again_replaces_a_rule_of_another_kind(hass) -> None:
     assert rules[0]["rule_id"] == "crawlspace_freeze_risk"
     assert rules[0]["params"]["below"] is True
     assert rules[0]["params"]["threshold"] == 3.0
+    assert rules[0].get("enabled", True) is True
+    assert snoozed == {"other": {}}
+    entry.runtime_data.suppression.async_save.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_shared_rule_id_alone_does_not_replace_a_rule(hass) -> None:
+    """Two model-written slugs can collide; the unrelated rule stands."""
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(_freeze_proposal_record())
+    unrelated = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "baseline_deviation",
+        "params": {"entity_id": "sensor.garage_temperature"},
+        "enabled": False,
+    }
+    registry = DummyRuleRegistry(rules=[unrelated])
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+
+    response = await _hga_component._approve_rule_proposal(
+        entry, candidate_id="crawlspace_freeze_risk"
+    )
+
+    assert response["status"] == "covered_by_existing_rule"
+    assert registry.list_rules() == [unrelated]
 
 
 @pytest.mark.asyncio

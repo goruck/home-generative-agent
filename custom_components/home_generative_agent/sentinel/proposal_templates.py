@@ -127,13 +127,15 @@ _HOURS_THRESHOLD_PATTERN = re.compile(
 # What may not follow a threshold number, shared by both sides (#958 review):
 # a duration ("under 30 seconds", "below the 7-day average" has no number
 # before "day", "below 7-day average" has), a multiple or a statistic ("2x",
-# "2 standard deviations", "5th percentile"), a share ("50% of normal") and a
+# "2 standard deviations", "5th percentile"), a share ("50% of normal", but
+# "80% of the time" is a reading) and a
 # digit, which would mean the number was cut short. Mirrored by
 # discovery_semantic._NOT_A_READING; change both together.
 _NOT_A_READING = (
     r"(?!\s*-?\s*(?:hours?|hrs?|h|minutes?|mins?|seconds?|secs?|s|days?|d|weeks?"
-    r"|wks?|months?|x|times|sigma|std|standard deviations?|st|nd|rd|th)\b)"
-    r"(?!\s*(?:%|percent)\s*of\b)"
+    r"|wks?|months?|x|times|sigma|\u03c3|std|stddev|sd|standard deviations?"
+    r"|st|nd|rd|th)\b)"
+    r"(?!\s*(?:%|percent)\s*of\b(?!\s+the\s+time\b))"
     r"(?!\d|[.,]\d)"
 )
 _NUMERIC_THRESHOLD_PATTERN = re.compile(
@@ -154,11 +156,12 @@ _LOW_THRESHOLD_PATTERN = re.compile(
 # Wording before a low-side number, in the same clause, that makes it the
 # NORMAL range and not the alert: "normally stays below 60%", "never under
 # 5", "fails to drop below 25". A rule built from it would fire on every
-# ordinary reading, so the number is not read (#958 review). Mirrored by
+# ordinary reading, so the number is not read (#958 review). Kept to words
+# that say "normal" outright: "stays below 3", "not heated and drops below
+# 3" and "remains below 30%" are alerts as often as not. Mirrored by
 # discovery_semantic._LOW_SIDE_NORMAL_RE.
 _LOW_SIDE_NORMAL_PATTERN = re.compile(
-    r"(?:n't|\b(?:normally|usually|typically|generally|always|stays?|staying"
-    r"|remains?|remaining|keeps?|kept|never|not|fails? to|failing to|without))"
+    r"\b(?:normally|usually|typically|generally|never|fails? to|failing to)"
     r"\b[^.;:!?]*$"
 )
 _LOW_SIDE_LOOKBACK = 60
