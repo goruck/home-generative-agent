@@ -1359,49 +1359,74 @@ class SentinelBaselineUpdater:
 # unusual (#959). A percentage is wrong for both: near 0 degrees a small
 # swing is a huge percentage (and a 0.0 average made every other reading
 # "100%"), while air pressure near 1000 hPa never moves 50%.
-INTERVAL_TEMPERATURE_DISTANCE = 5.0  # in degrees C or K; 9 in degrees F
+INTERVAL_TEMPERATURE_DISTANCE = 10.0  # in degrees C or K; 18 in degrees F
 INTERVAL_PRESSURE_DISTANCE_HPA = 15.0
-# Air pressure only: a tyre or water pressure sensor shares the units but
-# is far from this range, and a percentage suits it.
+# A sensor that only says "pressure" is air pressure when it reports in a
+# barometer's unit and its average is in the range of the weather: a boiler
+# or a tyre reports in bar, psi or kPa and a percentage suits it. A sensor
+# that says "atmospheric_pressure" needs neither check, so a station at
+# altitude (700 hPa unadjusted) is covered too.
+_BAROMETER_UNITS = frozenset(
+    {
+        UnitOfPressure.HPA,
+        UnitOfPressure.MBAR,
+        UnitOfPressure.INHG,
+        UnitOfPressure.MMHG,
+    }
+)
 _ATMOSPHERIC_HPA = (800.0, 1100.0)
 
 
-def interval_scale_distance(unit: str, baseline_value: float) -> float | None:
+def interval_scale_distance(
+    unit: str, device_class: str, baseline_value: float
+) -> float | None:
     """
     Return the fixed distance that makes a reading unusual, in *unit*.
 
-    None for every quantity a percentage suits (power, humidity, CO2, light),
-    for a pressure outside the atmospheric range, and for an unknown unit.
+    None for every quantity a percentage suits (power, humidity, CO2, light,
+    a water or tyre pressure), for a unit with another device class (``K``
+    is also a light's colour temperature), and for an unknown unit.
     """
-    if unit in (UnitOfTemperature.CELSIUS, UnitOfTemperature.KELVIN):
-        return INTERVAL_TEMPERATURE_DISTANCE
-    if unit == UnitOfTemperature.FAHRENHEIT:
-        return INTERVAL_TEMPERATURE_DISTANCE * 9.0 / 5.0
-    if unit in _PRESSURE_UNITS:
+    if device_class in ("", "temperature"):
+        if unit == UnitOfTemperature.CELSIUS:
+            return INTERVAL_TEMPERATURE_DISTANCE
+        if unit == UnitOfTemperature.FAHRENHEIT:
+            return INTERVAL_TEMPERATURE_DISTANCE * 9.0 / 5.0
+        if unit == UnitOfTemperature.KELVIN and device_class == "temperature":
+            return INTERVAL_TEMPERATURE_DISTANCE
+    if unit not in _PRESSURE_UNITS:
+        return None
+    is_air = device_class == "atmospheric_pressure"
+    if not is_air and device_class in ("", "pressure") and unit in _BAROMETER_UNITS:
         low, high = _ATMOSPHERIC_HPA
         baseline_hpa = PressureConverter.convert(
             baseline_value, unit, UnitOfPressure.HPA
         )
-        if low <= baseline_hpa <= high:
-            return PressureConverter.convert(
-                INTERVAL_PRESSURE_DISTANCE_HPA, UnitOfPressure.HPA, unit
-            )
-    return None
+        is_air = low <= baseline_hpa <= high
+    if not is_air:
+        return None
+    return PressureConverter.convert(
+        INTERVAL_PRESSURE_DISTANCE_HPA, UnitOfPressure.HPA, unit
+    )
 
 
 def _deviation_distance(
-    params: dict[str, Any], unit: str, baseline_value: float
+    params: dict[str, Any], unit: str, device_class: str, baseline_value: float
 ) -> float | None:
-    """Return the rule's fixed distance: its own ``threshold_abs``, or the unit's."""
-    own = params.get("threshold_abs")
-    if (
-        isinstance(own, (int, float))
-        and not isinstance(own, bool)
-        and math.isfinite(own)
-        and own > 0
-    ):
-        return float(own)
-    return interval_scale_distance(unit, baseline_value)
+    """
+    Return the fixed distance a rule is judged by, or None for a percentage.
+
+    The rule's own ``threshold_abs`` first, for any sensor. A rule that
+    carries a ``threshold_pct`` was tuned by hand (discovery never writes
+    one) and keeps its percentage. Otherwise the sensor's kind decides.
+    """
+    raw = params.get("threshold_abs")
+    own = float("nan") if isinstance(raw, bool) else _coerce_float(raw, float("nan"))
+    if math.isfinite(own) and own > 0:
+        return own
+    if params.get("threshold_pct") is not None:
+        return None
+    return interval_scale_distance(unit, device_class, baseline_value)
 
 
 def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
@@ -1415,6 +1440,10 @@ def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
     *baselines* is a nested dict: ``{entity_id: {metric: value}}``.
     Rule params:
       ``entity_id`` — required.
+      ``threshold_abs`` — a fixed distance from the average, in the
+          sensor's unit, that triggers a finding in place of a percentage.
+          A temperature or an air pressure with neither param is judged by
+          the distance of ``interval_scale_distance``.
       ``threshold_pct`` — percentage deviation that triggers a finding
           (default 50.0).
       ``metric`` — which baseline metric to compare against
@@ -1456,7 +1485,7 @@ def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
 
     # A temperature or an air pressure is judged by distance, not by a
     # percentage of its average (#959); so is any rule with threshold_abs.
-    distance = _deviation_distance(params, _unit, baseline_value)
+    distance = _deviation_distance(params, _unit, _device_class, baseline_value)
     deviation_abs = abs(current_value - baseline_value)
     deviation_pct = 0.0
     if distance is not None:
@@ -1507,18 +1536,19 @@ def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
         "baseline_value": baseline_value,
         # A finding by distance carries the distance and no percentage: "900%
         # above" for 1 degree against 0.1 is the misreading this replaces.
+        # The percentage keys stay where they were: the alert id is a hash
+        # of the evidence in this order.
         **(
-            {
-                "deviation_pct": round(deviation_pct, 2),
-                "threshold_pct": threshold_pct,
-            }
+            {"deviation_pct": round(deviation_pct, 2)}
             if distance is None
-            else {
-                "deviation_abs": round(deviation_abs, 4),
-                "threshold_abs": round(distance, 4),
-            }
+            else {"deviation_abs": round(deviation_abs, 4)}
         ),
         "deviation_direction": "above" if current_value > baseline_value else "below",
+        **(
+            {"threshold_pct": threshold_pct}
+            if distance is None
+            else {"threshold_abs": round(distance, 4)}
+        ),
         "metric": metric,
         "last_changed": entity.get("last_changed"),
     }
@@ -1727,10 +1757,11 @@ def _evaluate_dow_anomaly(  # noqa: PLR0913
 
     attrs: dict[str, Any] = entity.get("attributes") or {}
     unit = str(attrs.get("unit_of_measurement") or "")
+    device_class = str(attrs.get("device_class") or "")
     # The floor under the spread: a share of the expected value, or for a
     # temperature or an air pressure a fixed distance (#959).
     distance = (
-        _deviation_distance(rule.get("params") or {}, unit, expected)
+        _deviation_distance(rule.get("params") or {}, unit, device_class, expected)
         if math.isfinite(expected)
         else None
     )
@@ -1761,7 +1792,7 @@ def _evaluate_dow_anomaly(  # noqa: PLR0913
         "entity_id": entity_id,
         "friendly_name": entity.get("friendly_name") or "",
         "unit_of_measurement": unit,
-        "device_class": str(attrs.get("device_class") or ""),
+        "device_class": device_class,
         "current_value": current_value,
         "expected_value": round(expected, 4),
         "dow_mean": dow_mean,

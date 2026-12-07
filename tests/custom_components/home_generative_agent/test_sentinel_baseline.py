@@ -3125,11 +3125,14 @@ def _unit_findings(
     state: str,
     baseline: float,
     unit: str,
+    device_class: str = "",
     **params: Any,
 ) -> list[AnomalyFinding]:
     entity = _entity("sensor.outdoor", state)
-    entity["attributes"] = {"unit_of_measurement": unit}
+    entity["attributes"] = {"unit_of_measurement": unit, "device_class": device_class}
     rule = _rule(entity_id="sensor.outdoor")
+    # As discovery registers it: no threshold of its own.
+    del rule["params"]["threshold_pct"]
     rule["params"].update(params)
     return evaluate_baseline_deviation(
         _snapshot([entity]),
@@ -3139,87 +3142,121 @@ def _unit_findings(
 
 
 @pytest.mark.parametrize(
-    ("state", "baseline", "unit", "fires"),
+    ("state", "baseline", "unit", "device_class", "fires"),
     [
         # Near zero a small swing was a huge percentage.
-        ("1.0", 0.1, "°C", False),
-        ("1.0", 0.0, "°C", False),
-        ("-4.0", 0.5, "°C", False),
-        ("5.5", 0.0, "°C", True),
-        ("-6.0", 0.0, "°C", True),
-        # A warm room 60% above a cold average is still 3 degrees.
-        ("8.0", 5.0, "°C", False),
-        ("10.0", 5.0, "°C", True),
-        # Fahrenheit: 9 degrees.
-        ("40.0", 32.0, "°F", False),
-        ("41.5", 32.0, "°F", True),
-        ("300.0", 294.0, "K", True),
+        ("1.0", 0.1, "°C", "temperature", False),
+        ("1.0", 0.0, "°C", "temperature", False),
+        ("-9.0", 0.5, "°C", "temperature", False),
+        ("10.0", 0.0, "°C", "temperature", True),
+        ("-11.0", 0.0, "°C", "", True),
+        # A room at 20 needs what it needed: 10 degrees.
+        ("29.0", 20.0, "°C", "temperature", False),
+        ("30.0", 20.0, "°C", "temperature", True),
+        # Fahrenheit: 18 degrees.
+        ("49.0", 32.0, "°F", "temperature", False),
+        ("50.5", 32.0, "°F", "temperature", True),
+        ("305.0", 294.0, "K", "temperature", True),
+        # K without the class is a lamp's colour, not a temperature.
+        ("2710", 2700.0, "K", "", False),
+        ("2710", 2700.0, "K", "color_temperature", False),
         # Air pressure could never move 50%.
-        ("1030", 1013.0, "hPa", True),
-        ("1020", 1013.0, "hPa", False),
-        ("995", 1013.0, "mbar", True),
-        ("103.0", 101.3, "kPa", True),
-        ("102.0", 101.3, "kPa", False),
-        ("30.4", 29.92, "inHg", True),
-        ("30.1", 29.92, "inHg", False),
-        # Not air: a tyre keeps the percentage.
-        ("34", 32.0, "psi", False),
-        ("50", 32.0, "psi", True),
-        ("2.6", 2.3, "bar", False),
+        ("1030", 1013.0, "hPa", "atmospheric_pressure", True),
+        ("1020", 1013.0, "hPa", "atmospheric_pressure", False),
+        ("995", 1013.0, "mbar", "pressure", True),
+        ("30.4", 29.92, "inHg", "", True),
+        ("30.1", 29.92, "inHg", "pressure", False),
+        ("103.0", 101.3, "kPa", "atmospheric_pressure", True),
+        # A station at altitude says what it is.
+        ("650", 700.0, "hPa", "atmospheric_pressure", True),
+        ("650", 700.0, "hPa", "pressure", False),
+        # The edges of the weather range, for a sensor that only says pressure.
+        ("784", 800.0, "hPa", "pressure", True),
+        ("784", 799.9, "hPa", "pressure", False),
+        ("1116", 1100.0, "hPa", "pressure", True),
+        ("1117", 1100.1, "hPa", "pressure", False),
+        ("-20", 0.0, "hPa", "pressure", True),  # by percentage: zero average
+        # Not air: a boiler, a pool filter, a tyre keep the percentage.
+        ("1.07", 1.05, "bar", "pressure", False),
+        ("1.6", 1.05, "bar", "pressure", True),
+        ("14.3", 14.0, "psi", "pressure", False),
+        ("103.0", 101.3, "kPa", "pressure", False),
+        ("50", 32.0, "psi", "pressure", True),
+        # A unit with another device class is not a temperature.
+        ("30.0", 20.0, "°C", "humidity", True),
+        ("29.0", 20.0, "°C", "humidity", False),
         # Everything else keeps the percentage.
-        ("58", 40.0, "%", False),
-        ("61", 40.0, "%", True),
-        ("900", 500.0, "ppm", True),
-        ("10", 0.0, "W", True),
+        ("58", 40.0, "%", "humidity", False),
+        ("61", 40.0, "%", "humidity", True),
+        ("900", 500.0, "ppm", "carbon_dioxide", True),
+        ("10", 0.0, "W", "power", True),
     ],
 )
 def test_unusual_means_far_enough_for_the_kind_of_sensor(
     state: str,
     baseline: float,
     unit: str,
+    device_class: str,
     fires: bool,  # noqa: FBT001
 ) -> None:
     """A percentage is wrong for a temperature and for air pressure (#959)."""
-    assert bool(_unit_findings(state, baseline, unit)) is fires
+    assert bool(_unit_findings(state, baseline, unit, device_class)) is fires
 
 
 def test_a_finding_by_distance_carries_the_distance_and_no_percentage() -> None:
     """One degree against 0.1 read "900% above"; this replaces that."""
-    findings = _unit_findings("6.0", 0.5, "°C")
+    findings = _unit_findings("11.0", 0.5, "°C", "temperature")
 
     assert len(findings) == 1
     evidence = findings[0].evidence
-    assert evidence["deviation_abs"] == 5.5
-    assert evidence["threshold_abs"] == 5.0
+    assert evidence["deviation_abs"] == 10.5
+    assert evidence["threshold_abs"] == 10.0
     assert evidence["deviation_direction"] == "above"
     assert "deviation_pct" not in evidence
     assert "threshold_pct" not in evidence
 
 
 def test_a_finding_by_percentage_is_what_it_was() -> None:
-    """Power, humidity and the rest: same evidence keys, so the same alert id."""
-    findings = _unit_findings("61", 40.0, "%")
+    """Same evidence, in the same order: the alert id hashes it in order."""
+    findings = _unit_findings("61", 40.0, "%", "humidity")
 
     assert len(findings) == 1
     evidence = findings[0].evidence
+    assert list(evidence) == [
+        "rule_id",
+        "template_id",
+        "entity_id",
+        "friendly_name",
+        "unit_of_measurement",
+        "device_class",
+        "current_value",
+        "baseline_value",
+        "deviation_pct",
+        "deviation_direction",
+        "threshold_pct",
+        "metric",
+        "last_changed",
+    ]
     assert evidence["deviation_pct"] == 52.5
     assert evidence["threshold_pct"] == 50.0
-    assert "deviation_abs" not in evidence
-    assert "threshold_abs" not in evidence
 
 
 @pytest.mark.parametrize(
     ("state", "baseline", "unit", "threshold_abs", "fires"),
     [
         ("3.0", 0.0, "°C", 2.0, True),
-        ("6.0", 0.0, "°C", 10.0, False),
+        ("12.0", 0.0, "°C", 20.0, False),
+        ("3.0", 0.0, "°C", "2", True),
         # On any sensor, the percentage included.
         ("45", 40.0, "%", 4.0, True),
         ("61", 40.0, "%", 30.0, False),
-        # Not a usable distance: the unit's own rule stands.
-        ("6.0", 0.0, "°C", 0.0, True),
-        ("6.0", 0.0, "°C", "2", True),
+        # Not a usable distance: the sensor's own rule stands.
+        ("11.0", 0.0, "°C", 0.0, True),
+        ("3.0", 0.0, "°C", -1.0, False),
+        ("3.0", 0.0, "°C", True, False),
         ("3.0", 0.0, "°C", float("nan"), False),
+        ("3.0", 0.0, "°C", float("inf"), False),
+        ("3.0", 0.0, "°C", "soon", False),
     ],
 )
 def test_a_rule_can_set_its_own_distance(
@@ -3236,32 +3273,57 @@ def test_a_rule_can_set_its_own_distance(
 
 
 @pytest.mark.parametrize(
-    ("state", "unit", "mean", "std", "fires"),
+    ("state", "threshold_pct", "fires"),
+    [("22.0", 5.0, True), ("28.0", 300.0, False), ("35.0", 300.0, False)],
+)
+def test_a_rule_tuned_by_percentage_keeps_its_percentage(
+    state: str,
+    threshold_pct: float,
+    fires: bool,  # noqa: FBT001
+) -> None:
+    """Only a user sets threshold_pct; the upgrade must not drop it."""
+    findings = _unit_findings(
+        state, 20.0, "°C", "temperature", threshold_pct=threshold_pct
+    )
+
+    assert bool(findings) is fires
+    if findings:
+        assert findings[0].evidence["threshold_pct"] == threshold_pct
+
+
+@pytest.mark.parametrize(
+    ("state", "unit", "mean", "std", "params", "fires"),
     [
         # No spread yet: the floor alone. 30% of 1013 hPa was never reached.
-        ("1030", "hPa", 1013.0, None, True),
-        ("1020", "hPa", 1013.0, None, False),
+        ("1030", "hPa", 1013.0, None, {}, True),
+        ("1020", "hPa", 1013.0, None, {}, False),
         # 30% of 1 degree made 1.5 an anomaly.
-        ("1.5", "°C", 1.0, None, False),
-        ("7.0", "°C", 1.0, None, True),
+        ("1.5", "°C", 1.0, None, {}, False),
+        ("12.0", "°C", 1.0, None, {}, True),
         # A wide spread still wins over the floor.
-        ("8.0", "°C", 1.0, 4.0, False),
-        ("10.0", "°C", 1.0, 4.0, True),
+        ("14.0", "°C", 1.0, 7.0, {}, False),
+        ("16.0", "°C", 1.0, 7.0, {}, True),
         # Other sensors keep the percentage floor.
-        ("52", "%", 40.0, None, False),
-        ("53", "%", 40.0, None, True),
+        ("52", "%", 40.0, None, {}, False),
+        ("53", "%", 40.0, None, {}, True),
+        # ... unless the rule sets a distance, or a temperature a percentage.
+        ("45", "%", 40.0, None, {"threshold_abs": 4.0}, True),
+        ("1.5", "°C", 1.0, None, {"threshold_pct": 50.0}, True),
     ],
 )
-def test_the_hour_of_week_floor_is_a_distance_for_these_sensors(
+def test_the_hour_of_week_floor_is_a_distance_for_these_sensors(  # noqa: PLR0913
     state: str,
     unit: str,
     mean: float,
     std: float | None,
+    params: dict[str, Any],
     fires: bool,  # noqa: FBT001
 ) -> None:
     """The day-of-week path had the same percentage floor (#959)."""
     snapshot = _dow_snapshot("sensor.temp", state, hour=10, dow=0)
     snapshot["entities"][0]["attributes"] = {"unit_of_measurement": unit}
+    rule = _dow_rule()
+    rule["params"].update(params)
     dow_data: dict[str, dict[str, tuple[float, int]]] = {
         "sensor.temp": {"hourly_avg_0_10": (mean, 50)}
     }
@@ -3269,10 +3331,7 @@ def test_the_hour_of_week_floor_is_a_distance_for_these_sensors(
         dow_data["sensor.temp"]["hourly_stddev_0_10"] = (std, 50)
 
     findings = evaluate_time_of_day_anomaly(
-        snapshot, _dow_rule(), {}, dow_data=dow_data, dow_min_samples=4
+        snapshot, rule, {}, dow_data=dow_data, dow_min_samples=4
     )
 
     assert bool(findings) is fires
-    if findings:
-        has_pct = "deviation_pct" in findings[0].evidence
-        assert has_pct is (unit == "%")

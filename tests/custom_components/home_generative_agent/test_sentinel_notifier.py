@@ -5427,3 +5427,33 @@ def test_a_low_side_threshold_alert_does_not_say_above(
         is_sensitive=False,
     )
     assert _display_type(finding) == label
+
+
+def test_a_distance_finding_never_shows_two_equal_values() -> None:
+    """With no percentage, one decimal could show "30.0 vs usual 30.0" (#959)."""
+    finding = AnomalyFinding(
+        anomaly_id="pressure-1",
+        type="baseline_deviation",
+        severity="low",
+        confidence=0.7,
+        triggering_entities=["sensor.barometer"],
+        evidence={
+            "template_id": "baseline_deviation",
+            "entity_id": "sensor.barometer",
+            "unit_of_measurement": "inHg",
+            "device_class": "atmospheric_pressure",
+            "current_value": 30.04,
+            "baseline_value": 29.96,
+            "deviation_abs": 0.08,
+            "deviation_direction": "above",
+            "threshold_abs": 0.05,
+        },
+        suggested_actions=[],
+        is_sensitive=False,
+    )
+
+    message = _baseline_deviation_mobile_message(finding)
+
+    assert "30.04" in message
+    assert "29.96" in message
+    assert "%" not in message
