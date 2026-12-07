@@ -19,6 +19,8 @@ from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TE
 from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     canonicalize_evidence_path,
+    environmental_class_entity_ids,
+    motion_class_entity_ids,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
@@ -241,15 +243,21 @@ def _low_side_allowed(
     )
 
 
-def _low_side_sensor(evidence_paths: list[str]) -> list[str]:
+def _low_side_sensor(
+    evidence_paths: list[str], env_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
     """
     Return the one sensor a low-side rule lands on, as the normalizer picks it.
 
-    The first in order, one named for an environmental reading before any
-    other.
+    The first in order, one named for an environmental reading (or reported
+    as one by device class) before any other.
     """
     sensor_ids = _normalizer_sensor_ids(evidence_paths)
-    sensor_ids.sort(key=lambda entity_id: not _has_environmental_signal(entity_id))
+    sensor_ids.sort(
+        key=lambda entity_id: (
+            not (_has_environmental_signal(entity_id) or entity_id in env_class_ids)
+        )
+    )
     return sensor_ids[:1]
 
 
@@ -271,7 +279,11 @@ _ENV_STALENESS_GATE_TERMS = (
 
 
 def _has_environmental_candidate_signal(
-    text: str, entity_ids: list[str], named_battery_ids: list[str], subject: str
+    text: str,
+    entity_ids: list[str],
+    named_battery_ids: list[str],
+    subject: str,
+    env_class_ids: frozenset[str] = frozenset(),
 ) -> bool:
     """
     Environmental leg verdict (issue #541), mirroring the normalizer's guard.
@@ -308,8 +320,11 @@ def _has_environmental_candidate_signal(
     ]
     if not non_battery_sensor_ids:
         return False
+    # Device class counts like the name does (issue #962), as in the
+    # normalizer's _environmental_statistical_signal.
     return _has_environmental_signal(text) or any(
-        _has_environmental_signal(entity_id) for entity_id in non_battery_sensor_ids
+        _has_environmental_signal(entity_id) or entity_id in env_class_ids
+        for entity_id in non_battery_sensor_ids
     )
 
 
@@ -697,6 +712,15 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     # normalizer ignores would break the key mirror.
     slug_text = str(candidate.get("candidate_id", "")).lower()
     entity_ids = _extract_entity_ids(evidence_paths)
+    # Device classes the discovery engine recorded for the cited sensors:
+    # the normalizer reads the same field, so a sensor named in the home's
+    # language keys as the rule it registers (issues #961, #962).
+    motion_class_ids = motion_class_entity_ids(candidate)
+    env_class_ids = environmental_class_entity_ids(candidate)
+
+    def is_motion(entity_id: str) -> bool:
+        return _is_motion_named(entity_id) or entity_id in motion_class_ids
+
     network_key = _network_candidate_key(
         evidence_paths, text, str(candidate.get("pattern", ""))
     )
@@ -723,19 +747,17 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         entity_id
         for entity_id in entity_ids
         if "window" in entity_id
-        and not _is_motion_named(entity_id)
+        and not is_motion(entity_id)
         and not entity_id.startswith("sensor.")
     )
     door_ids = sorted(
         entity_id
         for entity_id in entity_ids
         if ("door" in entity_id or "entry" in entity_id)
-        and not _is_motion_named(entity_id)
+        and not is_motion(entity_id)
         and not entity_id.startswith("sensor.")
     )
-    motion_ids = sorted(
-        entity_id for entity_id in entity_ids if _is_motion_named(entity_id)
-    )
+    motion_ids = sorted(entity_id for entity_id in entity_ids if is_motion(entity_id))
     if not motion_ids:
         # Index-based evidence paths (entities[31].state, issue #518) carry
         # no entity ID — fall back to motion-named binary_sensor IDs in the
@@ -744,7 +766,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # not "no evidence at all") to mirror the normalizer: a candidate
         # citing a person tracker in evidence plus an index-based motion
         # path still normalizes from prose (issue #518 adversarial review).
-        motion_ids = _extract_text_motion_ids(text)
+        motion_ids = _extract_text_motion_ids(text, motion_class_ids)
     sensor_ids = sorted(
         entity_id
         for entity_id in entity_ids
@@ -784,7 +806,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     # Computed once so the power_anomaly leg below and the context collapse
     # in _resolve_night_home share one verdict.
     has_environmental_signal = _has_environmental_candidate_signal(
-        text, entity_ids, named_battery_ids, subject
+        text, entity_ids, named_battery_ids, subject, env_class_ids
     )
     lock_battery_targets = (
         _battery_sensor_entity_ids(entity_ids)
@@ -983,7 +1005,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "power_threshold_below"
         # The rule holds one sensor; key on that one, not on every sensor
         # the candidate cites, or the rule never covers its own proposal.
-        entities = _low_side_sensor(evidence_paths) or entities
+        entities = _low_side_sensor(evidence_paths, env_class_ids) or entities
     if subject == "unknown" and _contains_any(text, ("window", "windows")):
         subject = "entry_window"
     if predicate == "unknown" and "open" in text:
@@ -1384,12 +1406,16 @@ def _is_motion_named(entity_id: str) -> bool:
     return "motion" in entity_id or "vmd" in entity_id
 
 
-def _extract_text_motion_ids(text: str) -> list[str]:
-    """Motion-named binary_sensor IDs written in candidate prose (#518)."""
+def _extract_text_motion_ids(
+    text: str, motion_class_ids: frozenset[str] = frozenset()
+) -> list[str]:
+    """Motion binary_sensor IDs written in candidate prose (#518, #961)."""
     entity_ids: list[str] = []
     for match in _TEXT_ENTITY_ID_RE.finditer(text):
         entity_id = match.group(1)
-        if entity_id.startswith("binary_sensor.") and _is_motion_named(entity_id):
+        if entity_id.startswith("binary_sensor.") and (
+            _is_motion_named(entity_id) or entity_id in motion_class_ids
+        ):
             entity_ids.append(entity_id)
     return sorted(set(entity_ids))
 
@@ -1674,7 +1700,11 @@ def _env_sanitizer_gate_passes(key: str, candidate: dict[str, Any]) -> bool:
     entity_ids = _extract_entity_ids(evidence_paths)
     named_battery_ids = _named_battery_sensor_entity_ids(entity_ids)
     environmental = _has_environmental_candidate_signal(
-        text, entity_ids, named_battery_ids, "sensor"
+        text,
+        entity_ids,
+        named_battery_ids,
+        "sensor",
+        environmental_class_entity_ids(candidate),
     )
     low_side = _low_side_allowed(text, evidence_paths, environmental=environmental)
     return environmental and _threshold_side(text, low_side=low_side) is None

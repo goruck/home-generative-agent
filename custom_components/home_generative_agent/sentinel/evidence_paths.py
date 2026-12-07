@@ -354,3 +354,96 @@ def network_posture_expected(key: str, text: str) -> bool | None:
     if on:
         return True
     return NETWORK_POSTURE_ALERT_VALUE[key]
+
+
+# --- Device classes of cited entities (issues #961, #962) -------------------
+#
+# Entity IDs follow the home's language (``binary_sensor.chodba`` is a hallway
+# motion sensor, ``sensor.podkrovi_teplota`` an attic temperature), so the
+# English name tests in the normalizer and the semantic keys miss them. The
+# discovery engine records the device class Home Assistant reports for each
+# such entity a candidate cites, under this key, and both read it through the
+# helpers below. Only the engine writes the field: a value the model supplied
+# is dropped before the engine writes its own.
+EVIDENCE_DEVICE_CLASSES_KEY: Final = "evidence_device_classes"
+MOTION_DEVICE_CLASS: Final = "motion"
+# The discovery reducer's environmental device classes
+# (snapshot/discovery_reducer.py), which is what lets such a sensor reach the
+# model in the first place.
+ENVIRONMENTAL_DEVICE_CLASSES: Final = frozenset(
+    {
+        "temperature",
+        "humidity",
+        "pressure",
+        "atmospheric_pressure",
+        "carbon_dioxide",
+        "carbon_monoxide",
+        "pm25",
+        "pm10",
+        "aqi",
+        "moisture",
+        "illuminance",
+    }
+)
+# Classes with a hard day/night cycle, judged per hour of the day.
+DIURNAL_DEVICE_CLASSES: Final = frozenset({"illuminance"})
+
+
+def recordable_device_class(entity_id: str, device_class: object) -> str | None:
+    """Return the device class to record for an entity, or None."""
+    if not isinstance(device_class, str):
+        return None
+    if entity_id.startswith("binary_sensor."):
+        return device_class if device_class == MOTION_DEVICE_CLASS else None
+    if entity_id.startswith("sensor."):
+        return device_class if device_class in ENVIRONMENTAL_DEVICE_CLASSES else None
+    return None
+
+
+def evidence_device_classes(candidate: object) -> dict[str, str]:
+    """
+    Return the recorded device classes of a candidate, entity ID to class.
+
+    Anything that is not an entry the engine could have written is ignored,
+    so a stored record that was edited by hand cannot widen a rule.
+    """
+    if not isinstance(candidate, dict):
+        return {}
+    recorded = cast("dict[object, object]", candidate).get(EVIDENCE_DEVICE_CLASSES_KEY)
+    if not isinstance(recorded, dict):
+        return {}
+    classes: dict[str, str] = {}
+    for entity_id, device_class in cast("dict[object, object]", recorded).items():
+        if not isinstance(entity_id, str):
+            continue
+        accepted = recordable_device_class(entity_id, device_class)
+        if accepted is not None:
+            classes[entity_id] = accepted
+    return classes
+
+
+def motion_class_entity_ids(candidate: object) -> frozenset[str]:
+    """Return the cited binary sensors Home Assistant reports as motion."""
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class == MOTION_DEVICE_CLASS
+    )
+
+
+def environmental_class_entity_ids(candidate: object) -> frozenset[str]:
+    """Return the cited sensors Home Assistant reports as environmental."""
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class in ENVIRONMENTAL_DEVICE_CLASSES
+    )
+
+
+def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
+    """Return the cited sensors whose class swings with daylight."""
+    return frozenset(
+        entity_id
+        for entity_id, device_class in evidence_device_classes(candidate).items()
+        if device_class in DIURNAL_DEVICE_CLASSES
+    )
