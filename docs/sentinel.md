@@ -510,7 +510,7 @@ The lock and entry templates (`unlocked_lock_*`, `alarm_disarmed_open_entry`, `o
 
 | Template | Description |
 |---|---|
-| `sensor_threshold_condition` | Numeric sensor exceeds a threshold, or falls below one, with optional night/away/home condition |
+| `sensor_threshold_condition` | Numeric sensor exceeds a threshold, or falls below one, with optional night/away/home condition. A threshold written with a power unit ("above 1.5 kW") is stored with it as `threshold_unit` and compared in watts, whatever power unit the sensor reports in; without one, or on a sensor with no power unit, the comparison is number against number |
 | `low_battery_sensors` | Battery sensor at or below a threshold |
 | `unavailable_sensors` | All listed sensors (`sensor.*` or `binary_sensor.*`, e.g. occupancy/presence) simultaneously in `unavailable` state — stays quiet while any of them is still reporting. If one of the listed entities no longer has a state in Home Assistant (renamed, re-paired under a new ID, disabled or removed), neither this rule nor `unavailable_sensors_while_home` can fire; Sentinel logs a warning naming the rule and the missing entities |
 | `unavailable_sensors_while_home` | Any listed sensor (`sensor.*` or `binary_sensor.*`) in `unavailable` state while someone is home — one finding per unavailable sensor |
