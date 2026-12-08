@@ -196,6 +196,12 @@ Notes:
   reload the integration once it is back, or after pulling a different model
   under the same name. On turns that use tools, thinking is turned off on every
   model in the chain that has it on.
+- Off is faster, but some models answer less accurately without thinking. With
+  thinking off, `qwen4` has been seen to miscount devices in answers that add up
+  several entities ("how many cameras do I have?"). If a model's answers to
+  questions like that are wrong, try **On**: each turn then takes longer and uses
+  more tokens, and with chat output uncapped a long reasoning turn can run past
+  the provider's time limit and be answered by a fallback.
 
 > **Models that pin temperature** — Some OpenAI models (o-series and other reasoning-style models) only accept their default `temperature`/`top_p` and reject any other value with a 400 error. When that happens, HGA logs a warning and automatically retries the call without the rejected parameter, so conversation, camera analysis, summarization, and Sentinel keep working. In a multi-provider fallback chain the retry is applied per provider; a provider that still rejects its sampling settings fails over to the next provider in the chain and counts toward the circuit breaker. To avoid the extra retry on every call, leave the feature's temperature at the model's supported default and its **Top P** empty.
 
