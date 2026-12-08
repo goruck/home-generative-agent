@@ -7,6 +7,9 @@ import hashlib
 
 import pytest
 
+from custom_components.home_generative_agent.sentinel.evidence_paths import (
+    inactivity_signal,
+)
 from custom_components.home_generative_agent.sentinel.proposal_templates import (
     _entry_kind,
     _extract_entity_id_from_evidence_path,
@@ -2833,7 +2836,7 @@ def test_issue_1162_inactivity_is_not_a_motion_rule(title: str, summary: str) ->
             "binary_sensor.hallway_motion detects motion while no one is home.",
         ),
         # Wording that states the expected baseline is still a motion rule:
-        # without a duration the absence is not the trigger.
+        # it names the trigger, so the absence is not what it alerts on.
         (
             "Unexpected motion while away",
             (
@@ -2939,6 +2942,78 @@ def test_issue_1162_alarm_motion_routes(night: bool, template_id: str) -> None: 
     normalized = normalize_candidate(motion)
     assert normalized is not None
     assert normalized.template_id == template_id
+
+
+@pytest.mark.parametrize(
+    ("title", "summary"),
+    [
+        (
+            "Hallway quiet while away",
+            "No activity for 24 hours on the motion sensor while away.",
+        ),
+        ("Hallway quiet while away", "Motion sensor stayed off all day while away."),
+        (
+            "Hallway quiet while away",
+            "binary_sensor.hallway_motion reports no motion while nobody is home.",
+        ),
+        (
+            "Hallway quiet while away",
+            "binary_sensor.hallway_motion has been idle since the morning.",
+        ),
+    ],
+)
+def test_issue_1166_inactivity_without_a_duration(title: str, summary: str) -> None:
+    """Inactivity wording needs no duration and no motion word next to it."""
+    result = explain_normalize_candidate(_issue_1162_candidate(title, summary))
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+def test_issue_1166_baseline_with_an_unrelated_duration_maps() -> None:
+    """A duration elsewhere in a detected-motion proposal is not inactivity."""
+    normalized = normalize_candidate(
+        _issue_1162_candidate(
+            "Unexpected motion while away",
+            (
+                "No motion is expected while away. Alert if motion is detected "
+                "more than 10 minutes after everyone leaves."
+            ),
+        )
+    )
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_while_away"
+
+
+def test_issue_1166_camera_rule_wording_maps() -> None:
+    """The camera rule's own wording negates camera motion, not the sensor's."""
+    normalized = normalize_candidate(
+        _issue_1162_candidate(
+            "Motion without camera activity",
+            "Motion sensor active but no camera motion detected within 5 minutes.",
+            ("camera_activity[entity_id=camera.hallway]",),
+        )
+    )
+    assert normalized is not None
+    assert normalized.template_id == "motion_without_camera_activity"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("no motion for 24 hours", True),
+        ("motion hasn\u2019t been detected today", True),
+        ("the hallway sensor has been quiet", True),
+        ("no motion expected; alert when the sensor detects motion", False),
+        ("no motion expected. motion sensor active at night", False),
+        # A negated trigger is part of the inactivity wording.
+        ("alert if motion is not detected for an hour", True),
+        ("sensor does not detect motion for 2 hours", True),
+        ("no camera activity when motion is detected", False),
+        ("motion detected while away", False),
+    ],
+)
+def test_issue_1166_inactivity_signal(text: str, expected: bool) -> None:  # noqa: FBT001
+    assert inactivity_signal(text) is expected
 
 
 def test_issue_518_open_entry_prose_stays_unsupported() -> None:

@@ -493,3 +493,65 @@ def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
         for entity_id, device_class in evidence_device_classes(candidate).items()
         if device_class in DIURNAL_DEVICE_CLASSES
     )
+
+
+# Inactivity proposals ("no motion for 24 hours while away") ask to alert on
+# the *absence* of motion, but every motion template fires when motion is
+# detected (issues #1162, #1166). Negated motion wording alone is not enough:
+# models often state the expected baseline ("no motion is expected while
+# away") when proposing exactly a motion-detected rule, and then name the
+# trigger ("alert when the sensor detects motion"). So a proposal is about
+# inactivity when it negates motion and names no motion trigger that is not
+# itself negated. Word order is free ("no new motion", "motion has not been
+# detected"), and a word or two may sit inside the phrase. The proposals
+# card mirrors these patterns in www/hga-proposals-card.js.
+_APOSTROPHE = "'\u2019"
+_NEGATED_MOTION_RE: Final = re.compile(
+    # "no camera motion" negates the camera, not the motion sensor.
+    rf"\b(?:no|without|zero|lack of|absence of)[\s-]+"
+    rf"(?:(?!(?:camera|cam|video)\b)[\w{_APOSTROPHE}]+\s+){{0,2}}?"
+    r"(?:motion|movement)\b"
+    # "no activity", but not "no camera activity" (the camera rule's wording).
+    rf"|\b(?:no|without|zero|lack of|absence of)[\s-]+(?!(?:camera|cam|video)\b)"
+    rf"(?:[\w{_APOSTROPHE}]+\s+)?activity\b"
+    rf"|\b(?:motion|movement)\s+(?:[\w{_APOSTROPHE}]+\s+){{0,2}}?"
+    rf"(?:not|never|\w+n[{_APOSTROPHE}]t)\b"
+    rf"|(?:\bnot|\bnever|n[{_APOSTROPHE}]t)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
+    rf"(?:[\w{_APOSTROPHE}]+\s+){{0,2}}?(?:motion|movement)\b"
+    r"|\b(?:stay|remain)(?:s|ed|ing)?\s+(?:off|clear|idle|inactive|quiet|still)\b"
+    r"|\b(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet)\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_MOTION_TRIGGER_RE: Final = re.compile(
+    r"\b(?:detect|sens|see|register|trigger|pick)\w*\s+(?:up\s+)?"
+    r"(?:any\s+|new\s+)?(?:motion|movement)\b"
+    r"|\b(?:motion|movement)\s+(?:(?:is|was|gets|got|being)\s+)?"
+    r"(?:detected|sensed|seen|registered|triggered|occurs|happens)\b"
+    r"|\b(?:motion|movement)(?:\s+sensors?)?\s+(?:is\s+)?(?:active|triggered|on)\b"
+    r"|\b(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on\b"
+    r"|\b(?:alert|notify|warn)\w*\s+(?:me\s+)?(?:on|about|of|for)\s+"
+    r"(?:any\s+)?(?:motion|movement)\b"
+)
+_CLAUSE_BREAK_RE: Final = re.compile(r"[.;:!?,]")
+_WORD_RE: Final = re.compile(rf"[\w{_APOSTROPHE}]+")
+_NEGATOR_WORDS: Final = frozenset({"no", "not", "never", "without", "zero"})
+
+
+def _is_negated_at(text: str, start: int) -> bool:
+    """Return True when one of the three words before ``start`` negates it."""
+    clause = _CLAUSE_BREAK_RE.split(text[:start])[-1]
+    for word in _WORD_RE.findall(clause)[-3:]:
+        if word in _NEGATOR_WORDS or word.endswith(("n't", "n\u2019t")):
+            return True
+    return False
+
+
+def inactivity_signal(text: str) -> bool:
+    """Return True when lowercased prose asks to alert on a lack of motion."""
+    if not _NEGATED_MOTION_RE.search(text):
+        return False
+    return not any(
+        not _is_negated_at(text, match.start())
+        for match in _MOTION_TRIGGER_RE.finditer(text)
+    )

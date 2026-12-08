@@ -519,6 +519,34 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
+  // Mirrors inactivity_signal in sentinel/evidence_paths.py (issues #1162,
+  // #1166): prose that negates motion and names no motion trigger that is
+  // not itself negated asks to alert on the absence of motion, which no
+  // motion template can express.
+  _inactivitySignal(text) {
+    const negatedMotionRe =
+      /\b(?:no|without|zero|lack of|absence of)[\s-]+(?:(?!(?:camera|cam|video)\b)[\w'\u2019]+\s+){0,2}?(?:motion|movement)\b|\b(?:no|without|zero|lack of|absence of)[\s-]+(?!(?:camera|cam|video)\b)(?:[\w'\u2019]+\s+)?activity\b|\b(?:motion|movement)\s+(?:[\w'\u2019]+\s+){0,2}?(?:not|never|\w+n['\u2019]t)\b|(?:\bnot|\bnever|n['\u2019]t)\s+(?:been\s+)?(?:detect|report|sens|see|seen|register|trigger)\w*\s+(?:[\w'\u2019]+\s+){0,2}?(?:motion|movement)\b|\b(?:stay|remain)(?:s|ed|ing)?\s+(?:off|clear|idle|inactive|quiet|still)\b|\b(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet)\b|\binactiv(?:e|ity)\b|\bmotionless\b/;
+    if (!negatedMotionRe.test(text)) {
+      return false;
+    }
+    const triggerRe =
+      /\b(?:detect|sens|see|register|trigger|pick)\w*\s+(?:up\s+)?(?:any\s+|new\s+)?(?:motion|movement)\b|\b(?:motion|movement)\s+(?:(?:is|was|gets|got|being)\s+)?(?:detected|sensed|seen|registered|triggered|occurs|happens)\b|\b(?:motion|movement)(?:\s+sensors?)?\s+(?:is\s+)?(?:active|triggered|on)\b|\b(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on\b|\b(?:alert|notify|warn)\w*\s+(?:me\s+)?(?:on|about|of|for)\s+(?:any\s+)?(?:motion|movement)\b/g;
+    const negators = new Set(["no", "not", "never", "without", "zero"]);
+    const isNegatedAt = (start) => {
+      const clause = text.slice(0, start).split(/[.;:!?,]/).pop();
+      const words = (clause.match(/[\w'\u2019]+/g) || []).slice(-3);
+      for (const word of words) {
+        if (negators.has(word) || word.endsWith("n't") || word.endsWith("n\u2019t")) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return ![...text.matchAll(triggerRe)].some(
+      (match) => !isNegatedAt(match.index)
+    );
+  }
+
   _inferRuleIdFromCandidate(candidate) {
     const text = [
       String(candidate?.suggested_type || ""),
@@ -775,8 +803,10 @@ class HgaProposalsCard extends HTMLElement {
     // the text guards keep prose-only battery/lock/staleness/open-entry
     // predicates from silently collapsing into a plain motion rule
     // (issue #518 Codex adversarial review).
+    const inactive = this._inactivitySignal(text);
     const motionGuardsPass =
       (text.includes("motion") || text.includes("vmd")) &&
+      !inactive &&
       awayMotionIds.length > 0 &&
       !/\b(?:alarms?|(?:dis)?armed)\b/.test(text) &&
       !text.includes("unavailable") &&
@@ -828,7 +858,7 @@ class HgaProposalsCard extends HTMLElement {
       return "motion_detected_while_away";
     }
 
-    if (text.includes("motion") || text.includes("camera")) {
+    if (!inactive && (text.includes("motion") || text.includes("camera"))) {
       const cameraPath = (Array.isArray(evidencePaths) ? evidencePaths : []).find(
         (path) =>
           typeof path === "string" &&

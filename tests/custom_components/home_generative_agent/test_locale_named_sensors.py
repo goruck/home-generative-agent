@@ -450,6 +450,22 @@ def test_card_mirrors_the_motion_class_gate() -> None:
     assert card.count(" motionClassIds.has(") + card.count("!motionClassIds.has(") == 3
 
 
+def test_card_mirrors_the_inactivity_gate() -> None:
+    """Pin the card's inactivity gate on its motion and camera routes (#1166)."""
+    card = (
+        Path(__file__).parents[3]
+        / "custom_components/home_generative_agent/www/hga-proposals-card.js"
+    ).read_text(encoding="utf-8")
+    assert "const inactive = this._inactivitySignal(text);" in card
+    assert (
+        '(text.includes("motion") || text.includes("vmd")) &&\n      !inactive &&'
+        in card
+    )
+    assert (
+        'if (!inactive && (text.includes("motion") || text.includes("camera")))' in card
+    )
+
+
 # --- the recorded field ----------------------------------------------------
 
 

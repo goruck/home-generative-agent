@@ -3650,3 +3650,55 @@ def test_malformed_stored_lock_candidate_still_keys_issue_1165(
     candidate_key = candidate_semantic_key(candidate)
     assert candidate_key is not None
     assert "entities=lock.front" in candidate_key
+
+
+def _issue_1166_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "hallway_motion_while_away",
+        "title": "Hallway while away",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.hallway_motion].state",
+            "not derived.anyone_home",
+        ],
+    }
+
+
+def test_inactivity_proposal_is_not_keyed_as_motion_issue_1166() -> None:
+    """
+    An inactivity proposal and a motion rule on one sensor stay distinct.
+
+    The normalizer refuses the inactivity proposal, so an active motion rule
+    must not hide it as covered, and it must not suppress a later genuine
+    motion proposal for the same sensor.
+    """
+    inactivity = _issue_1166_candidate(
+        "No motion for 24 hours on binary_sensor.hallway_motion while away."
+    )
+    motion = _issue_1166_candidate(
+        "binary_sensor.hallway_motion detects motion while no one is home."
+    )
+    assert normalize_candidate(inactivity) is None
+    normalized = normalize_candidate(motion)
+    assert normalized is not None
+    rule_key = rule_semantic_key(normalized.as_dict())
+    motion_key = candidate_semantic_key(motion)
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert rule_key == motion_key
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert _effective_dedup_key(inactivity) != _effective_dedup_key(motion)
+    assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
+
+
+def test_baseline_wording_keeps_the_motion_key_issue_1166() -> None:
+    """A proposal that names the trigger keys like the rule it becomes."""
+    candidate = _issue_1166_candidate(
+        "No motion is expected while away; alert when "
+        "binary_sensor.hallway_motion detects motion."
+    )
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert rule_semantic_key(normalized.as_dict()) == candidate_semantic_key(candidate)

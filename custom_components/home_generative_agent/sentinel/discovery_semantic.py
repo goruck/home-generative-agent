@@ -19,6 +19,7 @@ from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TE
 from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     canonicalize_evidence_path,
+    inactivity_signal,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
@@ -1072,7 +1073,12 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # across unrelated stale-tracker candidates.
         predicate = "staleness"
     elif "motion" in text or "activity" in text:
-        predicate = "active"
+        # An inactivity proposal ("no motion for 24 hours") is refused by
+        # the normalizer's motion routes. Keying it predicate=active would let
+        # an active motion rule hide it as already covered, and let it
+        # suppress a later genuine motion proposal on the same sensor (issue
+        # #1166). Like staleness, it gets a predicate of its own.
+        predicate = "inactivity" if inactivity_signal(text) else "active"
     if predicate == "unavailable" and sensor_ids:
         subject = "sensor"
         entities = sensor_ids
