@@ -801,9 +801,32 @@ class HgaProposalsCard extends HTMLElement {
     // _ANY_HOUR_TEXT_PATTERN (issue #518 red-team review).
     const anyHourRe =
       /\b(?:day (?:or|and) night|night (?:or|and) day|any ?time|any hour|24\/7|around the clock|regardless of (?:the )?time|not (?:just|only) (?:at )?night|including night(?:time)?)\b/;
+    // Mirror proposal_templates._is_inactivity_text (issue #1166): inactivity
+    // proposals are refused server-side and must not preview as motion rules.
+    const isPositiveMotionTrigger =
+      /\b(?:alert|notify|warn|trigger)\s+if\s+(?:[\w\u2019']+\s+){0,2}?motion\s+is\s+detected\b|\bmotion\s+sensor\s+active\b/.test(
+        text
+      );
+    const isInactivityProposal =
+      !isPositiveMotionTrigger &&
+      (/\b(?:report|detect|show|record|register|sense)s?\s+(?:no|zero)\s+(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b/.test(
+        text
+      ) ||
+        (/\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b|\b(?:motion|movement|activity)\s+(?:[\w\u2019']+\s+){0,2}?(?:not|never|\w+n[\u2019']t)\b|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?(?:detect|report|sens|see|seen|register|trigger)\w*\s+(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b|\b(?:stayed|remained|stays|remains)\s+off\b|\binactiv(?:e|ity)\b|\bmotionless\b/.test(
+          text
+        ) &&
+          /\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve|several|many|few|couple(?:\s+of)?)\s*-?\s*(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b|\ball\s+(?:day|night|week|morning|evening)\b|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)/.test(
+            text
+          )));
     // Motion at night while away (issue #516) — mirrors the normalizer's
     // motion_detected_at_night_while_away branch.
-    if (hasNight && !anyHourRe.test(text) && isAway && motionGuardsPass) {
+    if (
+      hasNight &&
+      !anyHourRe.test(text) &&
+      isAway &&
+      motionGuardsPass &&
+      !isInactivityProposal
+    ) {
       return "motion_detected_at_night_while_away";
     }
     // Motion while away, any hour (issue #518) — the night branch above
@@ -824,7 +847,13 @@ class HgaProposalsCard extends HTMLElement {
           (path) =>
             typeof path === "string" && path.startsWith("camera_activity[")
         ));
-    if (isAway && motionGuardsPass && !hasUnknownPerson && !hasCameraEvidence) {
+    if (
+      isAway &&
+      motionGuardsPass &&
+      !isInactivityProposal &&
+      !hasUnknownPerson &&
+      !hasCameraEvidence
+    ) {
       return "motion_detected_while_away";
     }
 

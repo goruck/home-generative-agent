@@ -389,24 +389,38 @@ _ANY_HOUR_TEXT_PATTERN = re.compile(
 # detected"), and up to two words may sit inside the phrase.
 _NEGATED_MOTION_PATTERN = re.compile(
     r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?"
-    r"(?:motion|movement)\b"
-    r"|\b(?:motion|movement)\s+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:motion|movement|activity)\b"
+    r"|\b(?:motion|movement|activity)\s+(?:[\w\u2019']+\s+){0,2}?"
     r"(?:not|never|\w+n[\u2019']t)\b"
     r"|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?"
     r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
-    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement)\b"
+    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b"
+    r"|\b(?:stayed|remained|stays|remains)\s+off\b"
     r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_DIRECT_INACTIVITY_REPORT_PATTERN = re.compile(
+    r"\b(?:report|detect|show|record|register|sense)s?\s+"
+    r"(?:no|zero)\s+(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b"
 )
 _INACTIVITY_DURATION_PATTERN = re.compile(
     r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
     r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
     r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\ball\s+(?:day|night|week|morning|evening)\b"
     r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+_POSITIVE_MOTION_TRIGGER_PATTERN = re.compile(
+    r"\b(?:alert|notify|warn|trigger)\s+if\s+(?:[\w\u2019']+\s+){0,2}?motion\s+is\s+detected\b"
+    r"|\bmotion\s+sensor\s+active\b"
 )
 
 
 def _is_inactivity_text(text: str) -> bool:
-    """Return True when the text asks to alert on a lack of motion for a time."""
+    """Return True when the text asks to alert on a lack of motion."""
+    if _POSITIVE_MOTION_TRIGGER_PATTERN.search(text):
+        return False
+    if _DIRECT_INACTIVITY_REPORT_PATTERN.search(text):
+        return True
     return bool(
         _NEGATED_MOTION_PATTERN.search(text)
         and _INACTIVITY_DURATION_PATTERN.search(text)

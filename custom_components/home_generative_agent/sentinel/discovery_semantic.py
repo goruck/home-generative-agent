@@ -282,6 +282,47 @@ _ENV_STALENESS_GATE_TERMS = (
     "gps",
 )
 
+# Mirrors proposal_templates._is_inactivity_text (issue #1166) so refused
+# inactivity proposals key predicate=inactivity instead of predicate=active.
+_INACTIVITY_NEGATED_MOTION_RE = re.compile(
+    r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:motion|movement|activity)\b"
+    r"|\b(?:motion|movement|activity)\s+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:not|never|\w+n[\u2019']t)\b"
+    r"|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
+    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b"
+    r"|\b(?:stayed|remained|stays|remains)\s+off\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_INACTIVITY_DIRECT_REPORT_RE = re.compile(
+    r"\b(?:report|detect|show|record|register|sense)s?\s+"
+    r"(?:no|zero)\s+(?:[\w\u2019']+\s+){0,2}?(?:motion|movement|activity)\b"
+)
+_INACTIVITY_DURATION_RE = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
+    r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
+    r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\ball\s+(?:day|night|week|morning|evening)\b"
+    r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+_POSITIVE_MOTION_TRIGGER_RE = re.compile(
+    r"\b(?:alert|notify|warn|trigger)\s+if\s+(?:[\w\u2019']+\s+){0,2}?motion\s+is\s+detected\b"
+    r"|\bmotion\s+sensor\s+active\b"
+)
+
+
+def _is_inactivity_text(text: str) -> bool:
+    """Mirror of proposal_templates._is_inactivity_text (issue #1166)."""
+    if _POSITIVE_MOTION_TRIGGER_RE.search(text):
+        return False
+    if _INACTIVITY_DIRECT_REPORT_RE.search(text):
+        return True
+    return bool(
+        _INACTIVITY_NEGATED_MOTION_RE.search(text)
+        and _INACTIVITY_DURATION_RE.search(text)
+    )
+
 
 def _has_environmental_candidate_signal(
     text: str,
@@ -1066,6 +1107,12 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # subject=unknown|predicate=staleness|entities= key would collide
         # across unrelated stale-tracker candidates.
         predicate = "staleness"
+    elif subject == "motion" and _is_inactivity_text(text):
+        # Mirrors the normalizer's inactivity guard (issue #1166): an
+        # inactivity proposal must not key predicate=active, or an active
+        # motion-while-away rule hides it as already active and a pending/
+        # rejected inactivity proposal suppresses genuine motion proposals.
+        predicate = "inactivity"
     elif "motion" in text or "activity" in text:
         predicate = "active"
     if predicate == "unavailable" and sensor_ids:
