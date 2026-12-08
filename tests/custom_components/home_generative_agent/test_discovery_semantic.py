@@ -3686,6 +3686,7 @@ def test_inactivity_proposal_is_not_keyed_as_motion_issue_1166() -> None:
     rule_key = rule_semantic_key(normalized.as_dict())
     motion_key = candidate_semantic_key(motion)
     inactivity_key = candidate_semantic_key(inactivity)
+    assert rule_key is not None
     assert rule_key == motion_key
     assert inactivity_key is not None
     assert "predicate=inactivity" in inactivity_key
