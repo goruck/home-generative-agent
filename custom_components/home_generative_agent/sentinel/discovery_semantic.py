@@ -874,23 +874,11 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     elif lock_ids and not (
         alarm_ids and not motion_ids and _contains_any(text, _ALARM_STATE_TERMS)
     ):
-        # Mirror the normalizer's entity_state_duration lock branch (#1165):
-        # lock evidence, no entry sensors, duration signal, and lock/unlocked
-        # wording produce an entity_state_duration rule whose key has shape
-        # v1|subject=entity|predicate=state_duration|entities=<id>|state=unlocked.
-        from .proposal_templates import _has_duration_signal  # noqa: PLC0415
-
-        if (
-            not window_ids
-            and not door_ids
-            and not _has_low_battery_signal(text, slug_text)
-            and _has_duration_signal(text)
-            and _contains_any(text, ("lock", "unlocked"))
-        ):
-            return (
-                f"v1|subject=entity|predicate=state_duration"
-                f"|entities={lock_ids[0]}|state=unlocked"
-            )
+        # A lock candidate the normalizer turns into an "unlocked for too
+        # long" rule keys as that rule (#1165).
+        duration_key = _lock_duration_rule_key(candidate, evidence_paths)
+        if duration_key is not None:
+            return duration_key
         # A candidate citing an alarm panel with an alarm state takes the
         # normalizer's alarm_state_mismatch branch, which precedes its lock
         # branches. Keyed as a lock, an active lock rule would cover an alarm
@@ -1779,6 +1767,35 @@ def _strip_env_context_id_tokens(candidate_id: str) -> str:
             continue
         break
     return "_".join(tokens)
+
+
+def _lock_duration_rule_key(
+    candidate: dict[str, Any], evidence_paths: list[str]
+) -> str | None:
+    """
+    Key of the lock-duration rule the normalizer registers, else None.
+
+    Approving a lock candidate with a duration ("unlocked for more than 2
+    hours") registers entity_state_duration on the lock, so the candidate
+    must key as that rule or the active rule never covers it (#1165). The
+    normalizer is asked directly rather than mirrored: its branches before
+    the lock-duration one (availability, alarm with motion, entries found
+    from other path shapes) send many lock-citing candidates elsewhere, and
+    a hand-copied check keyed them as the lock, so an active lock rule hid
+    those distinct proposals (#1168 review).
+    """
+    # Deferred: proposal_templates is the larger module and nothing else in
+    # this one needs it.
+    from .proposal_templates import normalize_candidate  # noqa: PLC0415
+
+    normalized = normalize_candidate({**candidate, "evidence_paths": evidence_paths})
+    if normalized is None or normalized.template_id != "entity_state_duration":
+        return None
+    if not str(normalized.params.get("entity_id", "")).startswith("lock."):
+        return None
+    return rule_semantic_key(
+        {"template_id": normalized.template_id, "params": normalized.params}
+    )
 
 
 def _candidate_text_blob(candidate: dict[str, Any]) -> str:
