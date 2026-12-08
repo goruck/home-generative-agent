@@ -10,6 +10,9 @@ Every example below runs through both, so the two cannot drift apart.
 
 from __future__ import annotations
 
+import re
+import time
+
 import pytest
 
 from custom_components.home_generative_agent.sentinel.evidence_paths import (
@@ -30,6 +33,14 @@ NEWLY_REFUSED: list[str] = [
     "binary_sensor.hallway_motion has been idle since the morning.",
     "notify if no motion is detected in the hallway",
     "no motion for 24 hours while away",
+    # Each alternative of the attached-absence phrases.
+    "the garage pir sensor remained idle overnight.",
+    "binary_sensor.hallway_occupancy have been quiet since noon.",
+    "binary_sensor.hallway_motion registers no motion while away.",
+    "the movement sensor sees no motion while away.",
+    "unless no motion has been detected, do nothing; whenever no motion was detected alert.",
+    "no activity overnight from the hallway motion sensor while away",
+    "no activity today by binary_sensor.hallway_motion",
 ]
 
 # Wordings from the #1167 reviews that main refuses: still refused.
@@ -99,6 +110,17 @@ STILL_MAPPED: list[str] = [
         "motion detected while away. the hallway sensor normally stays "
         "clear for 8 hours when the house is empty."
     ),
+    # "No activity" without a time span is a baseline statement, as on main
+    # (#1167 round-4 review).
+    (
+        "normally there is no activity from the motion sensor while away, "
+        "so any motion is suspicious."
+    ),
+    "no activity is expected on the hallway motion sensor; alert on motion.",
+    "no activity on binary_sensor.hallway_motion while away",
+    # A camera is not a motion subject.
+    "camera.porch_motion stayed off all day",
+    "camera.porch_motion reports no motion while away",
     # Left as on main for the follow-up (#1174): no duration and no
     # attached subject.
     "motion hasn\u2019t been detected today",
@@ -112,12 +134,35 @@ CASES: list[tuple[str, bool]] = [
 ]
 
 
+# Main's #1163 rule, copied as it is on main (608a9f3), so the tests below
+# do not move with the module's patterns.
+_MAIN_NEGATED_MOTION = re.compile(
+    r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:motion|movement)\b"
+    r"|\b(?:motion|movement)\s+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:not|never|\w+n[\u2019']t)\b"
+    r"|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
+    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement)\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_MAIN_DURATION = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
+    r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
+    r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+
+
 def _main_refuses(text: str) -> bool:
     """Apply the #1163 rule as it is on main."""
-    return bool(
-        _NEGATED_MOTION_PATTERN.search(text)
-        and _INACTIVITY_DURATION_PATTERN.search(text)
-    )
+    return bool(_MAIN_NEGATED_MOTION.search(text) and _MAIN_DURATION.search(text))
+
+
+def test_module_keeps_mains_rule() -> None:
+    """The module's copy of the #1163 rule is main's, unchanged."""
+    assert _NEGATED_MOTION_PATTERN.pattern == _MAIN_NEGATED_MOTION.pattern
+    assert _INACTIVITY_DURATION_PATTERN.pattern == _MAIN_DURATION.pattern
 
 
 @pytest.mark.parametrize(("text", "expected"), CASES)
@@ -135,7 +180,23 @@ def test_never_removes_a_refusal(text: str, _expected: bool) -> None:  # noqa: F
 def test_still_refused_group_is_refused_on_main() -> None:
     """The second group holds only wordings main already refuses."""
     assert all(_main_refuses(text) for text in STILL_REFUSED)
-    assert not any(_main_refuses(text) for text in NEWLY_REFUSED[:-1])
+    # Every #1166 wording but main's own example is new.
+    assert not any(
+        _main_refuses(text)
+        for text in NEWLY_REFUSED
+        if text != "no motion for 24 hours while away"
+    )
+
+
+def test_long_motion_token_is_linear() -> None:
+    """A long run of motion words is scanned once, not once per occurrence."""
+    # The old [\w.]*motion[\w.]* subject took 11 s for 24,000 characters
+    # and grows with the square of the length; this input would take hours.
+    texts = ["motion" * 40000, "motion." * 40000, "no activity on " + "motion" * 40000]
+    start = time.perf_counter()
+    for text in texts:
+        inactivity_signal(text)
+    assert time.perf_counter() - start < 5  # gstack-timing-ok: hours vs ~0.1 s
 
 
 def test_card_inactivity_signal_matches_table() -> None:
@@ -207,3 +268,51 @@ def test_card_infers_no_motion_rule_for_inactivity() -> None:
     inactivity_id, motion_id = out["results"]
     assert motion_id == "motion_detected_while_away"
     assert not str(inactivity_id or "").startswith("motion_detected")
+
+
+def test_card_previews_no_rule_for_inactivity_beside_a_door() -> None:
+    """
+    The card previews no rule for an inactivity proposal that cites a door.
+
+    Mirrors the normalizer's early refusal (#1167 round-4 review): it used to
+    preview alarm_disarmed_open_entry, as the server registered.
+    """
+    candidate = {
+        "suggested_type": "alarm",
+        "title": "Hallway motion sensor stayed off while alarm disarmed",
+        "summary": "binary_sensor.hallway_motion stayed off at night.",
+        "pattern": "",
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.hallway_motion].state",
+            "entities[entity_id=alarm_control_panel.house].state",
+            "entities[entity_id=binary_sensor.front_door].state",
+            "derived.is_night",
+        ],
+    }
+    unavailable = {
+        **candidate,
+        "suggested_type": "availability",
+        "title": "Hallway motion sensor unavailable",
+        "summary": "binary_sensor.hallway_motion has not reported motion for 2 hours.",
+        "evidence_paths": ["entities[entity_id=binary_sensor.hallway_motion].state"],
+    }
+    baseline = {
+        **_CANDIDATE,
+        "summary": (
+            "Normally there is no activity from the motion sensor while away, "
+            "so any motion is suspicious."
+        ),
+    }
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_inferRuleIdFromCandidate", [candidate]),
+            ("_candidateInactivitySignal", [unavailable]),
+            ("_inferRuleIdFromCandidate", [baseline]),
+        ],
+    )
+    door_id, unavailable_inactive, baseline_id = out["results"]
+    assert door_id is None
+    # Inactive, but exempt: the card does not refuse it on that ground.
+    assert unavailable_inactive is True
+    assert baseline_id == "motion_detected_while_away"

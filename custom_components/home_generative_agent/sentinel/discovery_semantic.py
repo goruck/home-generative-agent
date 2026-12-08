@@ -20,6 +20,7 @@ from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     candidate_inactivity_signal,
     canonicalize_evidence_path,
+    inactivity_route_exempt,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
@@ -866,9 +867,22 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         else:
             door_ids = text_entry_ids
 
+    # The normalizer refuses an inactivity proposal on a motion sensor before
+    # its entry, lock and statistical routes (issue #1166 review), so it keys
+    # as inactivity on that sensor whatever else it cites: an active door,
+    # lock or motion rule must not cover it, and it must not suppress them.
+    inactivity_refused = bool(
+        inactive
+        and motion_ids
+        and not inactivity_route_exempt(text)
+        and not _has_low_battery_signal(text, slug_text)
+    )
     subject = "unknown"
     entities: list[str] = []
-    if window_ids:
+    if inactivity_refused:
+        subject = "motion"
+        entities = motion_ids
+    elif window_ids:
         subject = "entry_window"
         entities = window_ids
     elif door_ids:
@@ -918,7 +932,9 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         and not _contains_any(text, ("unavailable", "offline", "unreachable"))
         else []
     )
-    if lock_battery_targets:
+    if inactivity_refused:
+        predicate = "inactivity"
+    elif lock_battery_targets:
         # Mirrors the normalizer's lock-battery precedence (issue #522
         # verification round): a lock candidate with a low-battery signal
         # routes to low_battery_sensors BEFORE the unlocked-lock and
@@ -934,12 +950,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "open"
     elif _contains_any(text, ("unavailable", "offline", "unreachable")):
         predicate = "unavailable"
-    elif "disarmed" in text and not (inactive and motion_ids):
-        # An inactivity proposal on the alarm route falls through to the
-        # motion leg below, so it does not key like a real alarm-motion
-        # proposal (issue #1166 review). Without a motion entity it is an
-        # alarm proposal that the normalizer still maps to
-        # alarm_state_mismatch, so it keeps the disarmed key.
+    elif "disarmed" in text:
         predicate = "disarmed"
     elif (
         (camera_ids or _contains_any(text, ("camera", "cam")))
@@ -1080,13 +1091,12 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # across unrelated stale-tracker candidates.
         predicate = "staleness"
     elif "motion" in text or "activity" in text:
-        # An inactivity proposal ("no motion for 24 hours") is refused by
-        # the normalizer's motion routes. Keying it predicate=active would let
-        # an active motion rule hide it as already covered, and let it
-        # suppress a later genuine motion proposal on the same sensor (issue
-        # #1166). Like staleness, it gets a predicate of its own, and only
-        # with a resolved subject: subject-less inactivity candidates key
-        # None so identity-hash dedup applies.
+        # An inactivity proposal ("no motion for 24 hours") with no motion
+        # entity is refused by the normalizer's motion routes too. Keying it
+        # predicate=active would let an active motion rule hide it as already
+        # covered (issue #1166). Like staleness, it gets a predicate of its
+        # own, and only with a resolved subject: subject-less inactivity
+        # candidates key None so identity-hash dedup applies.
         if not inactive:
             predicate = "active"
         elif subject != "unknown":

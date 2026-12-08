@@ -3780,3 +3780,51 @@ def test_alarm_only_inactivity_wording_keeps_the_disarmed_key_issue_1166() -> No
     assert key is not None
     assert "predicate=disarmed" in key
     assert key == candidate_semantic_key(plain)
+
+
+def test_vmd_inactivity_does_not_share_a_motion_key_issue_1166() -> None:
+    """A refused VMD inactivity proposal keys apart from a VMD motion proposal."""
+    inactivity = _issue_1166_candidate("binary_sensor.hall_vmd stayed idle while away.")
+    motion = _issue_1166_candidate("binary_sensor.hall_vmd turns on while away.")
+    for candidate in (inactivity, motion):
+        candidate["evidence_paths"] = [
+            "entities[entity_id=binary_sensor.hall_vmd].state",
+            "not derived.anyone_home",
+        ]
+    assert normalize_candidate(inactivity) is None
+    assert normalize_candidate(motion) is not None
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert inactivity_key != candidate_semantic_key(motion)
+
+
+@pytest.mark.parametrize(
+    "extra_path",
+    [
+        "entities[entity_id=binary_sensor.front_door].state",
+        "entities[entity_id=lock.front_door].state",
+    ],
+)
+def test_inactivity_keys_on_the_motion_sensor_issue_1166(extra_path: str) -> None:
+    """
+    An inactivity proposal citing a door or lock keys as inactivity on the motion sensor.
+
+    The normalizer refuses it before its door and lock routes, so an active
+    door or lock rule must not cover it.
+    """
+    candidate = _issue_1166_candidate(
+        "binary_sensor.hallway_motion stayed off at night while the alarm is "
+        "disarmed and the front door is part of the alarm."
+    )
+    candidate["evidence_paths"] = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.house].state",
+        extra_path,
+        "derived.is_night",
+    ]
+    assert normalize_candidate(candidate) is None
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=motion|predicate=inactivity" in key
+    assert key.endswith("entities=binary_sensor.hallway_motion")

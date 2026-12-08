@@ -4536,3 +4536,108 @@ def test_the_unit_is_kept_only_for_a_power_sensor(
     assert normalized is not None
     assert normalized.template_id == "sensor_threshold_condition"
     assert "threshold_unit" not in normalized.params
+
+
+@pytest.mark.parametrize(
+    ("summary", "extra_paths"),
+    [
+        # A temperature, illuminance or power sensor beside the motion sensor
+        # used to route to a baseline or time-of-day rule on that sensor.
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.living_temperature].state",),
+        ),
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.hallway_motion_illuminance].state",),
+        ),
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.washer_power].state",),
+        ),
+        # An alarm and a door used to route to alarm_disarmed_open_entry,
+        # for main's own wording too.
+        (
+            (
+                "binary_sensor.hallway_motion stayed off at night while the alarm "
+                "is disarmed; front door contact included for context."
+            ),
+            (
+                "entities[entity_id=alarm_control_panel.house].state",
+                "entities[entity_id=binary_sensor.front_door].state",
+                "derived.is_night",
+            ),
+        ),
+        (
+            (
+                "No motion on binary_sensor.hallway_motion for 24 hours at night "
+                "while the alarm is disarmed."
+            ),
+            (
+                "entities[entity_id=alarm_control_panel.house].state",
+                "entities[entity_id=binary_sensor.front_door].state",
+                "derived.is_night",
+            ),
+        ),
+        # A lock used to route to a lock-duration rule.
+        (
+            (
+                "binary_sensor.hallway_motion has been idle since midnight while the "
+                "alarm is disarmed and the front door lock is engaged."
+            ),
+            (
+                "entities[entity_id=alarm_control_panel.house].state",
+                "entities[entity_id=lock.front_door].state",
+                "derived.is_night",
+            ),
+        ),
+    ],
+)
+def test_issue_1166_inactivity_does_not_fall_through(
+    summary: str, extra_paths: tuple[str, ...]
+) -> None:
+    """An inactivity proposal on a motion sensor is refused, not re-routed."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate("Hallway quiet", summary, extra_paths)
+    )
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+@pytest.mark.parametrize(
+    ("summary", "extra_paths", "template_id"),
+    [
+        (
+            "Motion sensor unavailable: it has not reported motion for 2 hours.",
+            (),
+            "unavailable_sensors",
+        ),
+        (
+            "Motion sensor battery low; the sensor has been inactive for 2 days.",
+            ("entities[entity_id=sensor.hallway_motion_battery].state",),
+            "low_battery_sensors",
+        ),
+    ],
+)
+def test_issue_1166_availability_and_battery_keep_their_rules(
+    summary: str, extra_paths: tuple[str, ...], template_id: str
+) -> None:
+    """Inactivity wording about an unavailable or low-battery sensor routes as on main."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate("Hallway sensor", summary, extra_paths)
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == template_id
+
+
+def test_issue_1166_no_activity_baseline_maps_to_motion() -> None:
+    """'No activity' without a time span is a baseline, as on main."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(
+            "Hallway motion while away",
+            "Normally there is no activity from the motion sensor while away, "
+            "so any motion is suspicious.",
+        )
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == "motion_detected_while_away"

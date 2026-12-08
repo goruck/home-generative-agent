@@ -25,6 +25,7 @@ from .evidence_paths import (
     candidate_inactivity_signal,
     diurnal_class_entity_ids,
     has_derived_path,
+    inactivity_route_exempt,
     is_derived_path,
     motion_class_entity_ids,
     network_client_direction,
@@ -596,6 +597,27 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                 is_sensitive=False,
                 suggested_actions=["close_entry"],
             )
+        )
+
+    # An inactivity proposal on a motion sensor is refused here rather than
+    # skipped by each motion route: skipped, it fell through to a rule about
+    # something else it cites (alarm_disarmed_open_entry on a door, a lock
+    # duration, baseline_deviation on a temperature sensor), which the user
+    # never asked for (issue #1166 review). Availability, low-battery and
+    # staleness proposals keep their own routes below.
+    if (
+        inactive
+        and motion_ids
+        and not inactivity_route_exempt(text)
+        and not _has_low_battery_signal(text, slug_text)
+    ):
+        return NormalizationResult(
+            normalized=None,
+            reason_code="unsupported_pattern",
+            details={
+                "reason": "alerting on a lack of motion is not supported",
+                **summary,
+            },
         )
 
     # motion_detected_at_night_while_away (issue #516): binary_sensor motion
