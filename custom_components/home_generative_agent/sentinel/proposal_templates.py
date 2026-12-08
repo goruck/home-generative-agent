@@ -379,6 +379,38 @@ _ANY_HOUR_TEXT_PATTERN = re.compile(
     r"|24/7|around the clock|regardless of (?:the )?time"
     r"|not (?:just|only) (?:at )?night|including night(?:time)?)\b"
 )
+# Inactivity proposals ("no motion for 24 hours while away") ask to alert on
+# the *absence* of motion, but every motion template fires when motion is
+# detected (issue #1162). A negated-motion phrase alone is not enough: models
+# often state the expected baseline ("no motion is expected while away") when
+# proposing exactly a motion-detected rule. What marks an inactivity proposal
+# is that the absence is the trigger, which comes with a duration, so both are
+# required. Word order is free ("no new motion", "motion has not been
+# detected"), and up to two words may sit inside the phrase.
+_NEGATED_MOTION_PATTERN = re.compile(
+    r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:motion|movement)\b"
+    r"|\b(?:motion|movement)\s+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:not|never|\w+n[\u2019']t)\b"
+    r"|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
+    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement)\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_INACTIVITY_DURATION_PATTERN = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
+    r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
+    r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+
+
+def _is_inactivity_text(text: str) -> bool:
+    """Return True when the text asks to alert on a lack of motion for a time."""
+    return bool(
+        _NEGATED_MOTION_PATTERN.search(text)
+        and _INACTIVITY_DURATION_PATTERN.search(text)
+    )
 
 
 @dataclass(frozen=True)
@@ -544,6 +576,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and has_night
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
+        and not _is_inactivity_text(text)
     ):
         default_rule_id = "motion_detected_at_night_while_alarm_disarmed"
         return NormalizationResult(
@@ -569,6 +602,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and presence == "home"
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
+        and not _is_inactivity_text(text)
     ):
         default_rule_id = (
             f"motion_while_alarm_disarmed_and_home_present_{alarm_id.replace('.', '_')}"
@@ -1038,6 +1072,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         motion_ids
         and camera_id
         and _contains_any(text, ("motion", "camera", "activity"))
+        and not _is_inactivity_text(text)
     ):
         return NormalizationResult(
             normalized=NormalizedRule(
@@ -1285,6 +1320,7 @@ def _is_away_motion_candidate(  # noqa: PLR0913
         and not battery_sensor_ids
         and presence == "away"
         and _contains_any(text, ("motion", "vmd"))
+        and not _is_inactivity_text(text)
         and not _ALARM_TEXT_PATTERN.search(text)
         and not _contains_any(text, ("unavailable", "offline", "unreachable"))
         and not _has_low_battery_signal(text, slug_text)
