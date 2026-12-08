@@ -186,6 +186,16 @@ Notes:
   thinking rejects **Off**; prefer **Provider default** there.
 - Fallback providers follow the same per-model memory: a fallback model uses its
   own remembered entry if one exists, otherwise the provider default.
+- Ollama: Off and On are sent only to models that can think, since some Ollama
+  builds reject the setting on a model that cannot. At startup HGA asks each
+  reachable Ollama server which of its models report the `thinking` capability,
+  so a model it does not know by name (such as `qwen4`) still gets thinking off
+  ([#1141](https://github.com/goruck/home-generative-agent/issues/1141)). A server
+  that is unreachable at startup or too old to report capabilities is judged by
+  model name (`qwen3`, `gpt-oss`, `deepseek-r1`, `deepseek-v3.1`, `magistral`);
+  reload the integration once it is back, or after pulling a different model
+  under the same name. On turns that use tools, thinking is turned off on every
+  model in the chain that has it on.
 
 > **Models that pin temperature** — Some OpenAI models (o-series and other reasoning-style models) only accept their default `temperature`/`top_p` and reject any other value with a 400 error. When that happens, HGA logs a warning and automatically retries the call without the rejected parameter, so conversation, camera analysis, summarization, and Sentinel keep working. In a multi-provider fallback chain the retry is applied per provider; a provider that still rejects its sampling settings fails over to the next provider in the chain and counts toward the circuit breaker. To avoid the extra retry on every call, leave the feature's temperature at the model's supported default and its **Top P** empty.
 
