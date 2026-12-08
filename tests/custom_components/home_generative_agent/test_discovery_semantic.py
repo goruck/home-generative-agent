@@ -323,6 +323,287 @@ def test_rule_semantic_key_for_lock_rule() -> None:
     assert "predicate=unlocked" in key
 
 
+@pytest.mark.parametrize(
+    ("title", "presence_path", "template_id"),
+    [
+        (
+            "Front door unlocked while home",
+            "derived.anyone_home",
+            "unlocked_lock_when_home",
+        ),
+        (
+            "Front door unlocked while away",
+            "not derived.anyone_home",
+            "unlocked_lock_while_away",
+        ),
+    ],
+)
+def test_door_named_lock_rule_covers_its_candidate_issue_1138(
+    title: str, presence_path: str, template_id: str
+) -> None:
+    """
+    A door-named lock keys subject=lock, like the lock rule it registers.
+
+    It keyed subject=entry_door, so the active rule never covered its own
+    proposal and discovery could propose it again (issue #1138).
+    """
+    candidate = {
+        "title": title,
+        "summary": f"{title}: lock.front_door_lock reports unlocked.",
+        "pattern": "lock unlocked",
+        "suggested_type": "security_state",
+        "evidence_paths": [
+            "entities[entity_id=lock.front_door_lock].state",
+            presence_path,
+        ],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == template_id
+    rule_key = rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert "subject=lock" in candidate_key
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_door_named_lock_beside_a_door_sensor_keys_the_door_issue_1138() -> None:
+    """A cited door contact still keys subject=entry_door next to a lock."""
+    candidate = {
+        "title": "Front door open while away",
+        "summary": "binary_sensor.front_door is open while nobody is home.",
+        "pattern": "entry open",
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.front_door].state",
+            "entities[entity_id=lock.front_door_lock].state",
+            "not derived.anyone_home",
+        ],
+    }
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=entry_door" in key
+    assert key.endswith("|entities=binary_sensor.front_door")
+
+
+def _rule_key_for(candidate: dict[str, Any]) -> str | None:
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    return rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+
+
+def _lock_away_candidate(
+    title: str, *lock_ids: str, extra_paths: tuple[str, ...] = ()
+) -> dict[str, Any]:
+    return {
+        "title": title,
+        "summary": f"{title}: {', '.join(lock_ids)} reports unlocked.",
+        "pattern": "lock unlocked",
+        "evidence_paths": [
+            *(f"entities[entity_id={lock_id}].state" for lock_id in lock_ids),
+            "not derived.anyone_home",
+            *extra_paths,
+        ],
+    }
+
+
+def test_away_lock_rule_key_is_home_0_issue_1138() -> None:
+    rule_key = _rule_key_for(
+        _lock_away_candidate("Front door unlocked while away", "lock.front_door_lock")
+    )
+    assert rule_key == (
+        "v1|subject=lock|predicate=unlocked|night=any|home=0|scope=any|"
+        "entities=lock.front_door_lock"
+    )
+
+
+def test_away_lock_rule_does_not_cover_an_alarm_proposal_issue_1138() -> None:
+    """An alarm-plus-lock candidate takes the alarm route, so no lock key."""
+    alarm_candidate = {
+        "title": "Alarm disarmed and front door unlocked while away",
+        "pattern": "alarm disarmed and lock unlocked",
+        "evidence_paths": [
+            "entities[entity_id=alarm_control_panel.house].state",
+            "entities[entity_id=lock.front_door_lock].state",
+            "not derived.anyone_home",
+        ],
+    }
+    normalized = normalize_candidate(alarm_candidate)
+    assert normalized is not None
+    assert normalized.template_id == "alarm_state_mismatch"
+    lock_rule_key = _rule_key_for(
+        _lock_away_candidate("Front door unlocked while away", "lock.front_door_lock")
+    )
+    candidate_key = candidate_semantic_key(alarm_candidate)
+    assert lock_rule_key is not None
+    assert candidate_key is not None
+    assert "subject=lock" not in candidate_key
+    assert not rule_key_covers_candidate_key(lock_rule_key, candidate_key)
+
+
+def test_night_worded_lock_proposal_is_covered_by_its_rule_issue_1138() -> None:
+    """The lock rules never gate on night, so night wording keys night=any."""
+    candidate = _lock_away_candidate(
+        "Front door unlocked while away at night",
+        "lock.front_door_lock",
+        extra_paths=("derived.is_night",),
+    )
+    rule_key = _rule_key_for(candidate)
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_one_lock_rule_does_not_cover_a_two_lock_proposal_issue_1138() -> None:
+    candidate = _lock_away_candidate(
+        "Doors unlocked while away", "lock.front_door_lock", "lock.back_door_lock"
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert candidate_key is not None
+    for lock_id in ("lock.front_door_lock", "lock.back_door_lock"):
+        rule_key = _rule_key_for(
+            _lock_away_candidate("Front door unlocked while away", lock_id)
+        )
+        assert rule_key is not None
+        assert not rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def _entry_away_candidate(title: str, *entity_ids: str) -> dict[str, Any]:
+    return {
+        "title": title,
+        "pattern": "entry open",
+        "evidence_paths": [
+            *(f"entities[entity_id={entity_id}].state" for entity_id in entity_ids),
+            "not derived.anyone_home",
+        ],
+    }
+
+
+def test_door_named_non_entries_fall_back_to_the_cited_cover_issue_1138() -> None:
+    """Different covers beside door-named lights and switches key apart."""
+    garage = _entry_away_candidate(
+        "Garage door open while away", "cover.garaz", "light.garage_door_light"
+    )
+    patio = _entry_away_candidate(
+        "Patio door open while away", "cover.terasa", "switch.patio_door_indicator"
+    )
+    assert candidate_semantic_key(garage) == (
+        "v1|subject=entry_door|predicate=open|night=any|home=0|scope=any|"
+        "entities=cover.garaz"
+    )
+    assert candidate_semantic_key(patio) == (
+        "v1|subject=entry_door|predicate=open|night=any|home=0|scope=any|"
+        "entities=cover.terasa"
+    )
+
+
+def test_door_named_non_entry_alone_has_no_key_issue_1138() -> None:
+    candidate = _entry_away_candidate(
+        "Garage door open while away", "light.garage_door_light"
+    )
+    assert candidate_semantic_key(candidate) is None
+
+
+@pytest.mark.parametrize(
+    ("candidate", "template_id"),
+    [
+        (
+            {
+                "title": "Motion without camera activity",
+                "summary": "Motion with no camera activity.",
+                "pattern": "motion without camera",
+                "evidence_paths": [
+                    "entities[entity_id=binary_sensor.hall_motion].state",
+                    "entities[entity_id=camera.front_door].state",
+                ],
+            },
+            "motion_without_camera_activity",
+        ),
+        (
+            {
+                "title": "Motion while away",
+                "summary": "Motion detected while nobody is home.",
+                "pattern": "motion",
+                "evidence_paths": [
+                    "entities[entity_id=binary_sensor.hall_motion].state",
+                    "entities[entity_id=light.entry_light].state",
+                    "not derived.anyone_home",
+                ],
+            },
+            "motion_detected_while_away",
+        ),
+    ],
+)
+def test_door_named_non_entry_beside_another_subject_keeps_its_key_issue_1138(
+    candidate: dict[str, Any], template_id: str
+) -> None:
+    """
+    A door-named camera or light is context for another subject.
+
+    The candidate is about the motion sensor it cites, so it keeps
+    that key and its own rule still covers it. Returning no key here would
+    take it out of dedup altogether.
+    """
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == template_id
+    rule_key = rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+@pytest.mark.parametrize(
+    ("title", "entity_ids", "subject_entities"),
+    [
+        (
+            "Bedroom window open while away",
+            ("binary_sensor.bedroom_window", "switch.bedroom_window_heater"),
+            ("entry_window", "binary_sensor.bedroom_window"),
+        ),
+        (
+            "Front door open while away",
+            ("cover.front_door", "light.front_door_light"),
+            ("entry_door", "cover.front_door"),
+        ),
+        (
+            "Front door open while away",
+            ("front_door",),
+            ("entry_door", "front_door"),
+        ),
+    ],
+)
+def test_entry_keys_keep_only_entry_domains_issue_1138(
+    title: str, entity_ids: tuple[str, ...], subject_entities: tuple[str, str]
+) -> None:
+    """Window filter, cover IDs and domainless legacy IDs."""
+    subject, entities = subject_entities
+    assert candidate_semantic_key(_entry_away_candidate(title, *entity_ids)) == (
+        f"v1|subject={subject}|predicate=open|night=any|home=0|scope=any|"
+        f"entities={entities}"
+    )
+
+
 def test_candidate_semantic_key_any_window_no_entity_paths() -> None:
     candidate = {
         "title": "Open windows while no one home at night",

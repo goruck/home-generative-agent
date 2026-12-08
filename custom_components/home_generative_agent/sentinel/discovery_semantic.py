@@ -702,6 +702,58 @@ def _battery_sensor_entity_ids(entity_ids: list[str]) -> list[str]:
     return []
 
 
+def _is_entry_domain(entity_id: str) -> bool:
+    """Return True for the domains the normalizer reads as entry sensors."""
+    if "." not in entity_id:
+        return True
+    return entity_id.split(".", 1)[0] in {"binary_sensor", "cover"}
+
+
+# Mirror proposal_templates._ENTRY_TEXT_PATTERN, _WINDOW_TEXT_PATTERN and
+# _NON_ENTRY_ID_TOKENS for its text entry fallback
+# (_find_text_entry_entity_ids); kept local per this module's convention.
+_ENTRY_TEXT_RE = re.compile(r"\b(?:doors?|windows?|entry|entries)\b")
+_WINDOW_TEXT_RE = re.compile(r"\bwindows?\b")
+_NON_ENTRY_ID_TOKENS = (
+    "motion",
+    "vmd",
+    "battery",
+    "occupancy",
+    "presence",
+    "smoke",
+    "gas",
+    "leak",
+    "moisture",
+    "flood",
+    "tamper",
+    "vibration",
+    "carbon",
+    "safety",
+)
+# Alarm states that send a candidate citing an alarm panel and a lock to the
+# normalizer's alarm_state_mismatch branch, which runs before its lock
+# branches.
+_ALARM_STATE_TERMS = ("armed_home", "armed_away", "armed_night", "disarmed")
+
+
+def _text_entry_entity_ids(
+    entity_ids: list[str], text: str, motion_class_ids: frozenset[str]
+) -> list[str]:
+    """Cited binary_sensor/cover IDs the normalizer takes as entries from prose."""
+    if not _ENTRY_TEXT_RE.search(text):
+        return []
+    return sorted(
+        {
+            entity_id
+            for entity_id in entity_ids
+            if "." in entity_id
+            and entity_id.split(".", 1)[0] in {"binary_sensor", "cover"}
+            and not any(token in entity_id for token in _NON_ENTRY_ID_TOKENS)
+            and entity_id not in motion_class_ids
+        }
+    )
+
+
 def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     candidate: dict[str, Any],
 ) -> str | None:
@@ -785,6 +837,31 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         for entity_id in entity_ids
         if entity_id.startswith("alarm_control_panel.")
     )
+    # Entries are only the domains the normalizer's _find_entry_entity_ids
+    # accepts (binary_sensor, cover, domainless legacy IDs). A door-named
+    # lock (lock.front_door_lock) registers a lock rule there, so keying it
+    # subject=entry_door here meant its active rule never covered the
+    # proposal and discovery re-proposed it (issue #1138).
+    entry_named = bool(window_ids or door_ids)
+    entry_unresolved = False
+    window_ids = [e for e in window_ids if _is_entry_domain(e)]
+    door_ids = [e for e in door_ids if _is_entry_domain(e)]
+    if entry_named and not window_ids and not door_ids and not lock_ids:
+        # Only non-entry domains were door- or window-named
+        # (light.garage_door_light). The normalizer then takes the cited
+        # binary_sensor/cover from the prose (cover.garaz), so key on that.
+        # With none, the candidate may still be about something else it
+        # cites (a motion sensor beside camera.front_door), so it goes on to
+        # the other subjects; only a key that would name no entity at all is
+        # withheld at the end, since every such candidate would share it
+        # (issue #1138 review).
+        text_entry_ids = _text_entry_entity_ids(entity_ids, text, motion_class_ids)
+        if not text_entry_ids:
+            entry_unresolved = True
+        elif _WINDOW_TEXT_RE.search(text):
+            window_ids = text_entry_ids
+        else:
+            door_ids = text_entry_ids
 
     subject = "unknown"
     entities: list[str] = []
@@ -794,7 +871,13 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     elif door_ids:
         subject = "entry_door"
         entities = door_ids
-    elif lock_ids:
+    elif lock_ids and not (
+        alarm_ids and not motion_ids and _contains_any(text, _ALARM_STATE_TERMS)
+    ):
+        # A candidate citing an alarm panel with an alarm state takes the
+        # normalizer's alarm_state_mismatch branch, which precedes its lock
+        # branches. Keyed as a lock, an active lock rule would cover an alarm
+        # proposal the user never approved (issue #1138 review).
         subject = "lock"
         entities = lock_ids
     elif motion_ids:
@@ -1014,12 +1097,18 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # The rule holds one sensor; key on that one, not on every sensor
         # the candidate cites, or the rule never covers its own proposal.
         entities = _low_side_sensor(evidence_paths, env_class_ids) or entities
+    if subject == "lock" and predicate == "unlocked":
+        # The unlocked-lock rules never gate on night and key night=any, so a
+        # night-worded proposal would never be covered by its own rule.
+        night = "any"
     if subject == "unknown" and _contains_any(text, ("window", "windows")):
         subject = "entry_window"
     if predicate == "unknown" and "open" in text:
         predicate = "open"
 
     if subject == "unknown" and predicate == "unknown":
+        return None
+    if entry_unresolved and not entities:
         return None
     entities_csv = ",".join(sorted(set(entities)))
     return (
@@ -1099,12 +1188,15 @@ def rule_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         if not posture_key or not isinstance(expected, bool):
             return None
         return _network_posture_key(posture_key, expected)
-    if template_id == "unlocked_lock_when_home":
+    if template_id in {"unlocked_lock_when_home", "unlocked_lock_while_away"}:
         lock_id = str(params.get("lock_entity_id", ""))
         if not lock_id:
             return None
+        # The away variant had no key, so its active rule never covered the
+        # proposal it came from (issue #1138).
+        home = "1" if template_id == "unlocked_lock_when_home" else "0"
         return (
-            "v1|subject=lock|predicate=unlocked|night=any|home=1|scope=any|"
+            f"v1|subject=lock|predicate=unlocked|night=any|home={home}|scope=any|"
             f"entities={lock_id}"
         )
     if template_id == "alarm_disarmed_open_entry":
