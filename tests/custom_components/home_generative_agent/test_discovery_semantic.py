@@ -3626,3 +3626,27 @@ def test_lock_duration_rule_does_not_hide_other_proposals_issue_1165(
     candidate_key = candidate_semantic_key(candidate)
     assert candidate_key is not None
     assert not rule_key_covers_candidate_key(_LOCK_DURATION_RULE_KEY, candidate_key)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"confidence_hint": None},
+        {"confidence_hint": "high"},
+        {"candidate_id": "lock_\ud800"},
+    ],
+)
+def test_malformed_stored_lock_candidate_still_keys_issue_1165(
+    extra: dict[str, Any],
+) -> None:
+    """A stored record the normalizer cannot read still gets a key."""
+    candidate = {
+        "title": "Front lock unlocked for more than 2 hours",
+        "summary": "lock.front has been unlocked for more than 2 hours.",
+        "pattern": "lock unlocked for a long time",
+        "evidence_paths": ["entities[entity_id=lock.front].state"],
+        **extra,
+    }
+    candidate_key = candidate_semantic_key(candidate)
+    assert candidate_key is not None
+    assert "entities=lock.front" in candidate_key

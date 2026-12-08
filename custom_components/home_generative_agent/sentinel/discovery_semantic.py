@@ -1788,7 +1788,16 @@ def _lock_duration_rule_key(
     # this one needs it.
     from .proposal_templates import normalize_candidate  # noqa: PLC0415
 
-    normalized = normalize_candidate({**candidate, "evidence_paths": evidence_paths})
+    try:
+        normalized = normalize_candidate(
+            {**candidate, "evidence_paths": evidence_paths}
+        )
+    except (TypeError, ValueError, AttributeError, UnicodeError):
+        # The normalizer also converts fields the key never reads
+        # (confidence_hint, the candidate_id hash). Keys are rebuilt from
+        # every stored proposal and discovery record on each run, so one
+        # malformed record must not fail the run (#1168 review).
+        return None
     if normalized is None or normalized.template_id != "entity_state_duration":
         return None
     if not str(normalized.params.get("entity_id", "")).startswith("lock."):
