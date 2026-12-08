@@ -2747,6 +2747,200 @@ def test_issue_518_staleness_prose_stays_unsupported() -> None:
         )
 
 
+def _issue_1162_candidate(
+    title: str, summary: str, extra_paths: tuple[str, ...] = ()
+) -> dict[str, object]:
+    """Motion-sensor candidate from issue #1162 while nobody is home."""
+    return {
+        "candidate_id": "hallway_no_motion_while_away",
+        "title": title,
+        "summary": summary,
+        # A neutral pattern, so the title and summary alone decide the routing.
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_ids contains binary_sensor.hallway_motion].state",
+            "not derived.anyone_home",
+            *extra_paths,
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("title", "summary"),
+    [
+        (
+            "No motion for 24 hours while away",
+            (
+                "binary_sensor.hallway_motion reports no motion for 24 hours "
+                "while no one is home."
+            ),
+        ),
+        (
+            "Hallway quiet while away",
+            (
+                "binary_sensor.hallway_motion has not detected motion for 12 hours "
+                "while nobody is home."
+            ),
+        ),
+        (
+            "Hallway quiet while away",
+            "Alert when motion has not been detected for 24 hours while away.",
+        ),
+        (
+            "Motion not detected for 24 hours while away",
+            "Watches binary_sensor.hallway_motion while nobody is home.",
+        ),
+        (
+            "Hallway quiet while away",
+            "Alert when no new motion occurs for 24 hours while away.",
+        ),
+        (
+            "Hallway quiet while away",
+            (
+                "binary_sensor.hallway_motion hasn\u2019t detected motion in the "
+                "last 12 hours while nobody is home."
+            ),
+        ),
+        (
+            "Hallway inactivity while away",
+            "Flags inactivity on binary_sensor.hallway_motion for 6 hours when away.",
+        ),
+        (
+            "No hallway movement while away",
+            "binary_sensor.hallway_motion has seen no movement since yesterday.",
+        ),
+    ],
+)
+def test_issue_1162_inactivity_is_not_a_motion_rule(title: str, summary: str) -> None:
+    """
+    An inactivity proposal must not register a motion-detected rule.
+
+    The motion templates fire when motion *is* detected and have no duration,
+    so "no motion for N hours" would become its opposite. No inactivity
+    template exists, so the candidate stays unsupported.
+    """
+    result = explain_normalize_candidate(_issue_1162_candidate(title, summary))
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+@pytest.mark.parametrize(
+    ("title", "summary"),
+    [
+        (
+            "Motion while away",
+            "binary_sensor.hallway_motion detects motion while no one is home.",
+        ),
+        # Wording that states the expected baseline is still a motion rule:
+        # without a duration the absence is not the trigger.
+        (
+            "Unexpected motion while away",
+            (
+                "No motion expected while everyone is away; alert when "
+                "binary_sensor.hallway_motion detects motion."
+            ),
+        ),
+        (
+            "Motion while away",
+            (
+                "The sensor should not detect motion while everyone is away. Alert "
+                "whenever binary_sensor.hallway_motion turns on."
+            ),
+        ),
+        (
+            "Motion while away",
+            (
+                "The hallway is normally inactive while residents are away; alert "
+                "when binary_sensor.hallway_motion detects motion."
+            ),
+        ),
+    ],
+)
+def test_issue_1162_detected_motion_still_maps(title: str, summary: str) -> None:
+    """Detected-motion wording keeps the away template."""
+    normalized = normalize_candidate(_issue_1162_candidate(title, summary))
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_while_away"
+    assert normalized.params["motion_entity_ids"] == ["binary_sensor.hallway_motion"]
+
+
+def test_issue_1162_inactivity_with_camera_is_not_a_motion_rule() -> None:
+    """The camera route must not take an inactivity proposal either."""
+    candidate = _issue_1162_candidate(
+        "No motion at night while away",
+        (
+            "Alert after no motion for 24 hours on binary_sensor.hallway_motion "
+            "while away; camera.hallway supplies corroborating activity evidence."
+        ),
+        ("camera_activity[entity_id=camera.hallway].last_activity", "derived.is_night"),
+    )
+    result = explain_normalize_candidate(candidate)
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+def test_issue_1162_motion_without_camera_activity_still_maps() -> None:
+    """Detected motion with no camera activity keeps the camera template."""
+    candidate = _issue_1162_candidate(
+        "Motion detected with no camera activity",
+        "Motion on binary_sensor.hallway_motion with no camera activity.",
+        ("camera_activity[entity_id=camera.hallway]",),
+    )
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "motion_without_camera_activity"
+
+
+def _issue_1162_alarm_candidate(summary: str, *, night: bool) -> dict[str, object]:
+    paths = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.home_alarm].state",
+        "entities[entity_id=person.resident].state",
+    ]
+    if night:
+        paths.append("derived.is_night")
+    return {
+        "candidate_id": "hallway_alarm_motion",
+        "title": "Hallway motion and alarm disarmed",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": paths,
+    }
+
+
+@pytest.mark.parametrize(
+    ("night", "template_id"),
+    [
+        (False, "motion_while_alarm_disarmed_and_home_present"),
+        (True, "motion_detected_at_night_while_alarm_disarmed"),
+    ],
+)
+def test_issue_1162_alarm_motion_routes(night: bool, template_id: str) -> None:  # noqa: FBT001
+    """Both alarm-motion routes refuse inactivity and keep detected motion."""
+    inactivity = _issue_1162_alarm_candidate(
+        (
+            "No motion for 8 hours on binary_sensor.hallway_motion while someone "
+            "is home and the alarm is disarmed."
+        ),
+        night=night,
+    )
+    result = explain_normalize_candidate(inactivity)
+    assert result.normalized is None or result.normalized.template_id != template_id
+
+    motion = _issue_1162_alarm_candidate(
+        (
+            "Motion on binary_sensor.hallway_motion while someone is home and "
+            "the alarm is disarmed."
+        ),
+        night=night,
+    )
+    normalized = normalize_candidate(motion)
+    assert normalized is not None
+    assert normalized.template_id == template_id
+
+
 def test_issue_518_open_entry_prose_stays_unsupported() -> None:
     """A prose open-window condition must not collapse into a motion rule."""
     candidate = _issue_518_candidate()
