@@ -874,6 +874,23 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     elif lock_ids and not (
         alarm_ids and not motion_ids and _contains_any(text, _ALARM_STATE_TERMS)
     ):
+        # Mirror the normalizer's entity_state_duration lock branch (#1165):
+        # lock evidence, no entry sensors, duration signal, and lock/unlocked
+        # wording produce an entity_state_duration rule whose key has shape
+        # v1|subject=entity|predicate=state_duration|entities=<id>|state=unlocked.
+        from .proposal_templates import _has_duration_signal  # noqa: PLC0415
+
+        if (
+            not window_ids
+            and not door_ids
+            and not _has_low_battery_signal(text, slug_text)
+            and _has_duration_signal(text)
+            and _contains_any(text, ("lock", "unlocked"))
+        ):
+            return (
+                f"v1|subject=entity|predicate=state_duration"
+                f"|entities={lock_ids[0]}|state=unlocked"
+            )
         # A candidate citing an alarm panel with an alarm state takes the
         # normalizer's alarm_state_mismatch branch, which precedes its lock
         # branches. Keyed as a lock, an active lock rule would cover an alarm
