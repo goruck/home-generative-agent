@@ -2969,9 +2969,9 @@ def test_issue_1166_inactivity_without_a_duration(title: str, summary: str) -> N
     assert result.reason_code == "unsupported_pattern"
 
 
-def test_issue_1166_baseline_with_an_unrelated_duration_maps() -> None:
-    """A duration elsewhere in a detected-motion proposal is not inactivity."""
-    normalized = normalize_candidate(
+def test_issue_1166_baseline_with_an_unrelated_duration_stays_refused() -> None:
+    """A baseline plus a duration stays refused, as on main; it fails safe."""
+    result = explain_normalize_candidate(
         _issue_1162_candidate(
             "Unexpected motion while away",
             (
@@ -2980,29 +2980,30 @@ def test_issue_1166_baseline_with_an_unrelated_duration_maps() -> None:
             ),
         )
     )
-    assert normalized is not None
-    assert normalized.template_id == "motion_detected_while_away"
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
 
 
-def test_issue_1166_camera_rule_wording_maps() -> None:
-    """The camera rule's own wording negates camera motion, not the sensor's."""
-    normalized = normalize_candidate(
+def test_issue_1166_camera_rule_wording_stays_refused() -> None:
+    """The camera rule's own wording stays refused, as on main; it fails safe."""
+    result = explain_normalize_candidate(
         _issue_1162_candidate(
             "Motion without camera activity",
             "Motion sensor active but no camera motion detected within 5 minutes.",
             ("camera_activity[entity_id=camera.hallway]",),
         )
     )
-    assert normalized is not None
-    assert normalized.template_id == "motion_without_camera_activity"
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
         ("no motion for 24 hours", True),
-        ("motion hasn\u2019t been detected today", True),
-        ("the hallway sensor has been quiet", True),
+        # No duration and no attached motion subject: left as on main.
+        ("motion hasn\u2019t been detected today", False),
+        ("the hallway sensor has been quiet", False),
         ("no motion expected; alert when the sensor detects motion", False),
         ("no motion expected. motion sensor active at night", False),
         # A negated trigger is part of the inactivity wording.

@@ -3694,6 +3694,14 @@ def test_inactivity_proposal_is_not_keyed_as_motion_issue_1166() -> None:
     assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
 
 
+def test_subjectless_inactivity_gets_no_semantic_key_issue_1166() -> None:
+    """Inactivity with no motion entity falls back to identity-hash dedup."""
+    candidate = _issue_1166_candidate("No motion for 24 hours while away.")
+    candidate["evidence_paths"] = ["not derived.anyone_home"]
+    assert normalize_candidate(candidate) is None
+    assert candidate_semantic_key(candidate) is None
+
+
 def test_baseline_wording_keeps_the_motion_key_issue_1166() -> None:
     """A proposal that names the trigger keys like the rule it becomes."""
     candidate = _issue_1166_candidate(

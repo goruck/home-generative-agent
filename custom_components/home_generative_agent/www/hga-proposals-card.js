@@ -253,6 +253,75 @@ const HGA_PROPOSALS_I18N = {
   },
 };
 
+// Mirrors the inactivity check in sentinel/evidence_paths.py (issues #1162,
+// #1166); test_inactivity_signal_parity.py runs one table of examples
+// through both. Python's \w, \d, \s and \b are Unicode-aware and JS's are
+// not, even with the u flag (issue #961: locale prose), so the sources spell
+// them out: {W} is a word character, {D} a digit and {S} a space (each the
+// inside of a character class), {B} a word start and {E} a word end. {B}
+// consumes the character before the word rather than using a lookbehind
+// (Safari < 16.4 has none), which is fine for a yes/no test. The patterns
+// are built once, on first use.
+let hgaInactivityPatterns = null;
+
+function hgaInactivityRe(source) {
+  return new RegExp(
+    source
+      .replaceAll("{B}", "(?:^|[^{W}])")
+      .replaceAll("{E}", "(?![{W}])")
+      .replaceAll("{W}", String.raw`\p{L}\p{N}_`)
+      .replaceAll("{D}", String.raw`\p{Nd}`)
+      .replaceAll(
+        "{S}",
+        String.raw`\t\n\v\f\r\x1c-\x1f \x85\xa0  -     　`
+      ),
+    "u"
+  );
+}
+
+function hgaGetInactivityPatterns() {
+  if (hgaInactivityPatterns) {
+    return hgaInactivityPatterns;
+  }
+  // A token containing a motion word, optionally followed by "sensor"; not a
+  // camera entity. (?:^|[^{W}.]) stands for Python's (?<![\w.]).
+  // After a space Python's lookbehind always holds, so the "no activity"
+  // phrase uses the token alone; a leading boundary there would have to
+  // consume the space the phrase already matched.
+  const token =
+    String.raw`(?!camera\.)[{W}.]*(?:motion|movement|occupancy|pir|vmd)[{W}.]*` +
+    String.raw`(?:[{S}]+sensors?)?`;
+  const subject = String.raw`(?:^|[^{W}.])` + token;
+  hgaInactivityPatterns = {
+    negatedMotion: hgaInactivityRe(
+      String.raw`{B}(?:no|without|zero|lack of|absence of)[{S}-]+(?:[{W}’']+[{S}]+){0,2}?` +
+        String.raw`(?:motion|movement){E}` +
+        String.raw`|{B}(?:motion|movement)[{S}]+(?:[{W}’']+[{S}]+){0,2}?` +
+        String.raw`(?:not|never|[{W}]+n[’']t){E}` +
+        String.raw`|(?:{B}not|{B}never|n[’']t)[{S}]+(?:been[{S}]+)?` +
+        String.raw`(?:detect|report|sens|see|seen|register|trigger)[{W}]*[{S}]+` +
+        String.raw`(?:[{W}’']+[{S}]+){0,2}?(?:motion|movement){E}` +
+        String.raw`|{B}inactiv(?:e|ity){E}|{B}motionless{E}`
+    ),
+    duration: hgaInactivityRe(
+      String.raw`{B}(?:[{D}]+(?:\.[{D}]+)?|an?|one|two|three|four|five|six|eight|ten|twelve` +
+        String.raw`|several|many|few|couple(?:[{S}]+of)?)[{S}]*-?[{S}]*` +
+        String.raw`(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?){E}` +
+        String.raw`|{B}since[{S}]+(?:yesterday|last[{S}]+[{W}]+|this[{S}]+[{W}]+|[{D}])`
+    ),
+    attachedAbsence: hgaInactivityRe(
+      String.raw`{B}no[{S}]+activity{E}(?:[{S}]+[{W}']+){0,4}?[{S}]+(?:on|from|at|by)[{S}]+` +
+        String.raw`(?:(?!(?:camera|cam|video){E})[{W}']+[{S}]+){0,2}?${token}` +
+        String.raw`|${subject}[{S}]+(?:stayed|remained)[{S}]+(?:off|idle|clear|quiet|inactive){E}` +
+        String.raw`|${subject}[{S}]+(?:has|have)[{S}]+been[{S}]+(?:idle|inactive|quiet){E}` +
+        String.raw`|${subject}[{S}]+(?:reports|detects|registers|sees)[{S}]+no[{S}]+motion{E}` +
+        String.raw`|{B}(?:if|when|whenever|unless)[{S}]+no[{S}]+motion[{S}]+(?:is|was|has[{S}]+been)[{S}]+` +
+        String.raw`detected{E}`
+    ),
+  };
+  return hgaInactivityPatterns;
+}
+
 class HgaProposalsCard extends HTMLElement {
   static RULE_REQUEST_URL =
     "https://github.com/goruck/home-generative-agent/issues/new";
@@ -519,205 +588,24 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
-  // Mirrors candidate_cites_motion in sentinel/evidence_paths.py: a motion
-  // entity in the evidence paths, or a binary sensor recorded as motion.
-  _candidateCitesMotion(candidate) {
-    const paths = candidate?.evidence_paths;
-    const motionPath = /(?:^|[^a-z0-9_.])binary_sensor\.[a-z0-9_]*(?:motion|occupancy|pir)/i;
-    if (
-      Array.isArray(paths) &&
-      paths.some((path) => typeof path === "string" && motionPath.test(path))
-    ) {
-      return true;
-    }
-    const recorded = candidate?.evidence_device_classes;
-    return Boolean(
-      recorded &&
-        typeof recorded === "object" &&
-        Object.entries(recorded).some(
-          ([entityId, deviceClass]) =>
-            entityId.startsWith("binary_sensor.") && deviceClass === "motion"
-        )
-    );
-  }
-
   // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py: the
-  // same fields in the same order, each its own sentence.
+  // text the normalizer reads, its fields in the same order.
   _candidateInactivitySignal(candidate) {
     return this._inactivitySignal(
       ["title", "summary", "pattern", "suggested_type"]
-        .map((field) => String(candidate?.[field] || ""))
-        .join(". ")
-        .toLowerCase(),
-      this._candidateCitesMotion(candidate)
+        .map((field) => String(candidate?.[field] ?? ""))
+        .join(" ")
+        .toLowerCase()
     );
   }
 
-  // Python's \w, \b and \d are Unicode-aware; JS's are ASCII-only, even with
-  // the u flag (issue #961: locale prose). So the inactivity patterns spell
-  // them out: {W} is a word character, {B} a word start and {E} a word end.
-  // {B} consumes the character before the word rather than using a
-  // lookbehind (Safari < 16.4 has none); wordStart skips that character.
-  _inactivityRe(source, flags = "") {
-    const word = String.raw`\p{L}\p{N}_`;
-    return new RegExp(
-      source
-        .replaceAll("{B}", `(?:^|[^${word}])`)
-        .replaceAll("{E}", `(?![${word}])`)
-        .replaceAll("{W}", word),
-      `${flags}u`
+  // Mirrors inactivity_signal in sentinel/evidence_paths.py, whose comment
+  // explains the two parts.
+  _inactivitySignal(text) {
+    const { negatedMotion, duration, attachedAbsence } = hgaGetInactivityPatterns();
+    return (
+      (negatedMotion.test(text) && duration.test(text)) || attachedAbsence.test(text)
     );
-  }
-
-  // Mirrors inactivity_signal in sentinel/evidence_paths.py (issues #1162,
-  // #1166), whose comment explains the steps; test_inactivity_signal_parity.py
-  // runs one table of examples through both. citesMotion says the candidate
-  // cites a motion entity, which lets a bare "inactivity" count.
-  _inactivitySignal(rawText, citesMotion = false) {
-    // Code points, as Python slices them; the checks cost grows with the
-    // square of the length.
-    const text = Array.from(rawText).slice(0, 2048).join("");
-    const re = (source, flags) => this._inactivityRe(source, flags);
-    const w = String.raw`[{W}'\u2019]+`;
-    const negator = String.raw`(?:no|without|zero|lack\s+of|absence\s+of)`;
-    const notCamera = String.raw`(?!(?:camera|cam|video){E})`;
-    const connector = String.raw`(?:and|or|but|while|when|whereas|if|during|until|unless)`;
-    const negatedMotion = re(
-      String.raw`(?<neg>{B}${negator}[\s-]+(?:${notCamera}${w}\s+){0,2}?(?:motion|movement){E}` +
-        String.raw`|{B}${negator}[\s-]+${notCamera}(?:${w}\s+)?activity{E}` +
-        String.raw`|{B}motionless{E})` +
-        String.raw`|{B}(?:motion|movement)\s+(?:(?!${connector}{E})${w}\s+){0,2}?` +
-        String.raw`(?:not|never|[{W}]+n['\u2019]t){E}` +
-        String.raw`|(?:{B}not|{B}never|n['\u2019]t)\s+(?:been\s+)?` +
-        String.raw`(?:detect|report|sens|see|seen|register|trigger)[{W}]*\s+` +
-        String.raw`(?:${w}\s+){0,2}?(?:motion|movement){E}` +
-        String.raw`|(?<state>{B}(?:stay|remain)(?:s|ed|ing)?\s+` +
-        String.raw`(?:off|clear|idle|inactive|quiet|still){E}` +
-        String.raw`|{B}(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet){E})` +
-        String.raw`|(?<noun>{B}inactiv(?:e|ity){E})`,
-      "g"
-    );
-    const trigger = re(
-      String.raw`{B}(?:detect|sens|see|register|trigger|pick|report)[{W}]*\s+(?:up\s+)?` +
-        String.raw`(?:any\s+|new\s+)?(?:motion|movement){E}` +
-        String.raw`|{B}(?:motion|movement)\s+(?:(?:is|was|gets|got|being)\s+)?` +
-        String.raw`(?:detected|sensed|seen|registered|triggered|occurs|happens){E}` +
-        String.raw`|{B}(?:motion|movement)(?:\s+sensors?)?\s+(?:is\s+)?(?:active|triggered|on){E}` +
-        String.raw`|{B}(?:motion|movement)\s+(?:events?|indicates?){E}` +
-        String.raw`|{B}any\s+(?:new\s+)?(?:motion|movement){E}` +
-        String.raw`|{B}(?:unexpected|suspicious|unusual)\s+(?:motion|movement){E}` +
-        String.raw`|{B}detects?\s+anything{E}` +
-        String.raw`|{B}chang(?:es|ed|ing)?\s+to\s+on{E}` +
-        String.raw`|{B}(?:alert|notify|warn)[{W}]*\s+(?:me\s+)?(?:on|about|of|for)\s+` +
-        String.raw`(?:any\s+)?(?:motion|movement){E}` +
-        String.raw`|{B}flag[{W}]*\s+(?:${w}\s+){0,2}?(?:motion|movement){E}` +
-        String.raw`|(?<verb>{B}(?:fires?|fired|firing|trips?|tripped|tripping){E}` +
-        String.raw`|{B}(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on{E})`,
-      "g"
-    );
-    const baseline = re(
-      String.raw`{B}(?:expected|expect|should|normally|usually|typically|normal|unusual){E}`
-    );
-    const habitual = re(String.raw`{B}(?:normally|usually|typically){E}`);
-    const sentenceBreak = re(String.raw`[.;:!?](?=\s)`);
-    const clauseBreak = re(String.raw`[.;:!?,](?=\s)|{B}${connector}{E}`);
-    const duration = re(
-      String.raw`{B}(?:\p{Nd}+(?:\.\p{Nd}+)?|an?|one|two|three|four|five|six|eight|ten|twelve` +
-        String.raw`|several|many|few|couple(?:\s+of)?)\s*-?\s*` +
-        String.raw`(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?){E}` +
-        String.raw`|{B}since\s+(?:yesterday|last\s+[{W}]+|this\s+[{W}]+|\p{Nd})`
-    );
-    const wordRe = re(String.raw`[{W}'\u2019]+`, "g");
-    const subjectToken = re(String.raw`[{W}.'\u2019]+`, "g");
-    const motionSubject = re(String.raw`motion|movement|sensor|{B}pir{E}|occupancy`);
-    const cameraSubject = re(String.raw`camera|{B}cams?{E}|video`);
-    const alarmSubject = re(String.raw`alarm`);
-    const leadingNonWord = re(String.raw`^[^{W}]`);
-    const negators = new Set(["no", "not", "never", "without", "zero", "lack", "absence"]);
-
-    const wordStart = (match) =>
-      match.index + (match[0].match(leadingNonWord)?.[0].length ?? 0);
-    const matchEnd = (match) => match.index + match[0].length;
-    const clauseBefore = (start) => text.slice(0, start).split(clauseBreak).pop();
-    const clauseAfter = (end) => text.slice(end).split(clauseBreak)[0];
-    const clauseAt = (start, end) =>
-      clauseBefore(start) + text.slice(start, end) + clauseAfter(end);
-    const subjectClass = (tokens) => {
-      for (const token of tokens) {
-        if (token.startsWith("camera.")) {
-          return "camera";
-        }
-        if (motionSubject.test(token)) {
-          return "motion";
-        }
-        if (cameraSubject.test(token)) {
-          return "camera";
-        }
-        if (alarmSubject.test(token)) {
-          return "alarm";
-        }
-      }
-      return null;
-    };
-    const subjectBefore = (start) =>
-      subjectClass((clauseBefore(start).match(subjectToken) || []).reverse());
-    // With no subject before a state word, the clause after it counts
-    // ("inactivity on the motion sensor", "inactive alarm").
-    const stateSubject = (start, end) =>
-      subjectBefore(start) || subjectClass(clauseAfter(end).match(subjectToken) || []);
-    const isNegatedAt = (start) =>
-      (clauseBefore(start).match(wordRe) || [])
-        .slice(-3)
-        .some(
-          (word) =>
-            negators.has(word) || word.endsWith("n't") || word.endsWith("n\u2019t")
-        );
-    const sentenceAt = (start, end) =>
-      text.slice(0, start).split(sentenceBreak).pop() +
-      text.slice(start, end) +
-      text.slice(end).split(sentenceBreak)[0];
-    const negationCounts = (match) => {
-      const start = wordStart(match);
-      const end = matchEnd(match);
-      if (baseline.test(clauseAt(start, end))) {
-        return false;
-      }
-      if (match.groups.state) {
-        return stateSubject(start, end) === "motion";
-      }
-      if (match.groups.noun) {
-        // A camera or alarm anywhere in the clause is its subject.
-        const subject = stateSubject(start, end);
-        return subject === "motion" || (subject === null && citesMotion);
-      }
-      const subject = subjectBefore(start);
-      if (match.groups.neg) {
-        return subject !== "camera";
-      }
-      return subject !== "camera" && subject !== "alarm";
-    };
-    const isLiveTrigger = (match) => {
-      const start = wordStart(match);
-      if (isNegatedAt(start) || habitual.test(clauseAt(start, matchEnd(match)))) {
-        return false;
-      }
-      return !match.groups.verb || subjectBefore(start) === "motion";
-    };
-
-    const negations = [...text.matchAll(negatedMotion)].filter(negationCounts);
-    if (negations.length === 0) {
-      return false;
-    }
-    if (
-      negations.some(
-        (match) =>
-          !match.groups.state &&
-          duration.test(sentenceAt(wordStart(match), matchEnd(match)))
-      )
-    ) {
-      return true;
-    }
-    return ![...text.matchAll(trigger)].some(isLiveTrigger);
   }
 
   _inferRuleIdFromCandidate(candidate) {

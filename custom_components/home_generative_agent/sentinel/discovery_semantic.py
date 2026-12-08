@@ -1084,8 +1084,13 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # the normalizer's motion routes. Keying it predicate=active would let
         # an active motion rule hide it as already covered, and let it
         # suppress a later genuine motion proposal on the same sensor (issue
-        # #1166). Like staleness, it gets a predicate of its own.
-        predicate = "inactivity" if inactive else "active"
+        # #1166). Like staleness, it gets a predicate of its own, and only
+        # with a resolved subject: subject-less inactivity candidates key
+        # None so identity-hash dedup applies.
+        if not inactive:
+            predicate = "active"
+        elif subject != "unknown":
+            predicate = "inactivity"
     if predicate == "unavailable" and sensor_ids:
         subject = "sensor"
         entities = sensor_ids
