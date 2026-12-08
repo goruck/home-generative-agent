@@ -519,6 +519,28 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
+  // Mirrors candidate_cites_motion in sentinel/evidence_paths.py: a motion
+  // entity in the evidence paths, or a binary sensor recorded as motion.
+  _candidateCitesMotion(candidate) {
+    const paths = candidate?.evidence_paths;
+    const motionPath = /(?:^|[^a-z0-9_.])binary_sensor\.[a-z0-9_]*(?:motion|occupancy|pir)/i;
+    if (
+      Array.isArray(paths) &&
+      paths.some((path) => typeof path === "string" && motionPath.test(path))
+    ) {
+      return true;
+    }
+    const recorded = candidate?.evidence_device_classes;
+    return Boolean(
+      recorded &&
+        typeof recorded === "object" &&
+        Object.entries(recorded).some(
+          ([entityId, deviceClass]) =>
+            entityId.startsWith("binary_sensor.") && deviceClass === "motion"
+        )
+    );
+  }
+
   // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py: the
   // same fields in the same order, each its own sentence.
   _candidateInactivitySignal(candidate) {
@@ -526,7 +548,8 @@ class HgaProposalsCard extends HTMLElement {
       ["title", "summary", "pattern", "suggested_type"]
         .map((field) => String(candidate?.[field] || ""))
         .join(". ")
-        .toLowerCase()
+        .toLowerCase(),
+      this._candidateCitesMotion(candidate)
     );
   }
 
@@ -547,30 +570,31 @@ class HgaProposalsCard extends HTMLElement {
   }
 
   // Mirrors inactivity_signal in sentinel/evidence_paths.py (issues #1162,
-  // #1166); test_inactivity_signal_parity.py runs one table of examples
-  // through both. Motion negated in the same sentence as a duration is
-  // inactivity; otherwise the text must negate motion and name no motion
-  // trigger that is not itself negated. A negation counts only when it is
-  // about motion, not about presence, the alarm or the camera.
-  _inactivitySignal(text) {
+  // #1166), whose comment explains the steps; test_inactivity_signal_parity.py
+  // runs one table of examples through both. citesMotion says the candidate
+  // cites a motion entity, which lets a bare "inactivity" count.
+  _inactivitySignal(rawText, citesMotion = false) {
+    // Code points, as Python slices them; the checks cost grows with the
+    // square of the length.
+    const text = Array.from(rawText).slice(0, 2048).join("");
     const re = (source, flags) => this._inactivityRe(source, flags);
     const w = String.raw`[{W}'\u2019]+`;
     const negator = String.raw`(?:no|without|zero|lack\s+of|absence\s+of)`;
     const notCamera = String.raw`(?!(?:camera|cam|video){E})`;
     const connector = String.raw`(?:and|or|but|while|when|whereas|if|during|until|unless)`;
     const negatedMotion = re(
-      String.raw`{B}${negator}[\s-]+(?:${notCamera}${w}\s+){0,2}?(?:motion|movement){E}` +
+      String.raw`(?<neg>{B}${negator}[\s-]+(?:${notCamera}${w}\s+){0,2}?(?:motion|movement){E}` +
         String.raw`|{B}${negator}[\s-]+${notCamera}(?:${w}\s+)?activity{E}` +
+        String.raw`|{B}motionless{E})` +
         String.raw`|{B}(?:motion|movement)\s+(?:(?!${connector}{E})${w}\s+){0,2}?` +
         String.raw`(?:not|never|[{W}]+n['\u2019]t){E}` +
         String.raw`|(?:{B}not|{B}never|n['\u2019]t)\s+(?:been\s+)?` +
         String.raw`(?:detect|report|sens|see|seen|register|trigger)[{W}]*\s+` +
         String.raw`(?:${w}\s+){0,2}?(?:motion|movement){E}` +
-        String.raw`|{B}motionless{E}` +
         String.raw`|(?<state>{B}(?:stay|remain)(?:s|ed|ing)?\s+` +
         String.raw`(?:off|clear|idle|inactive|quiet|still){E}` +
-        String.raw`|{B}(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet){E}` +
-        String.raw`|{B}inactiv(?:e|ity){E})`,
+        String.raw`|{B}(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet){E})` +
+        String.raw`|(?<noun>{B}inactiv(?:e|ity){E})`,
       "g"
     );
     const trigger = re(
@@ -579,8 +603,11 @@ class HgaProposalsCard extends HTMLElement {
         String.raw`|{B}(?:motion|movement)\s+(?:(?:is|was|gets|got|being)\s+)?` +
         String.raw`(?:detected|sensed|seen|registered|triggered|occurs|happens){E}` +
         String.raw`|{B}(?:motion|movement)(?:\s+sensors?)?\s+(?:is\s+)?(?:active|triggered|on){E}` +
-        String.raw`|{B}(?:motion|movement)\s+events?{E}` +
+        String.raw`|{B}(?:motion|movement)\s+(?:events?|indicates?){E}` +
         String.raw`|{B}any\s+(?:new\s+)?(?:motion|movement){E}` +
+        String.raw`|{B}(?:unexpected|suspicious|unusual)\s+(?:motion|movement){E}` +
+        String.raw`|{B}detects?\s+anything{E}` +
+        String.raw`|{B}chang(?:es|ed|ing)?\s+to\s+on{E}` +
         String.raw`|{B}(?:alert|notify|warn)[{W}]*\s+(?:me\s+)?(?:on|about|of|for)\s+` +
         String.raw`(?:any\s+)?(?:motion|movement){E}` +
         String.raw`|{B}flag[{W}]*\s+(?:${w}\s+){0,2}?(?:motion|movement){E}` +
@@ -588,6 +615,10 @@ class HgaProposalsCard extends HTMLElement {
         String.raw`|{B}(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on{E})`,
       "g"
     );
+    const baseline = re(
+      String.raw`{B}(?:expected|expect|should|normally|usually|typically|normal|unusual){E}`
+    );
+    const habitual = re(String.raw`{B}(?:normally|usually|typically){E}`);
     const sentenceBreak = re(String.raw`[.;:!?](?=\s)`);
     const clauseBreak = re(String.raw`[.;:!?,](?=\s)|{B}${connector}{E}`);
     const duration = re(
@@ -599,23 +630,31 @@ class HgaProposalsCard extends HTMLElement {
     const wordRe = re(String.raw`[{W}'\u2019]+`, "g");
     const subjectToken = re(String.raw`[{W}.'\u2019]+`, "g");
     const motionSubject = re(String.raw`motion|movement|sensor|{B}pir{E}|occupancy`);
-    const otherSubject = re(String.raw`camera|{B}cams?{E}|video|alarm`);
+    const cameraSubject = re(String.raw`camera|{B}cams?{E}|video`);
+    const alarmSubject = re(String.raw`alarm`);
     const leadingNonWord = re(String.raw`^[^{W}]`);
     const negators = new Set(["no", "not", "never", "without", "zero", "lack", "absence"]);
 
     const wordStart = (match) =>
       match.index + (match[0].match(leadingNonWord)?.[0].length ?? 0);
+    const matchEnd = (match) => match.index + match[0].length;
     const clauseBefore = (start) => text.slice(0, start).split(clauseBreak).pop();
+    const clauseAfter = (end) => text.slice(end).split(clauseBreak)[0];
+    const clauseAt = (start, end) =>
+      clauseBefore(start) + text.slice(start, end) + clauseAfter(end);
     const subjectClass = (tokens) => {
       for (const token of tokens) {
         if (token.startsWith("camera.")) {
-          return "other";
+          return "camera";
         }
         if (motionSubject.test(token)) {
           return "motion";
         }
-        if (otherSubject.test(token)) {
-          return "other";
+        if (cameraSubject.test(token)) {
+          return "camera";
+        }
+        if (alarmSubject.test(token)) {
+          return "alarm";
         }
       }
       return null;
@@ -625,8 +664,7 @@ class HgaProposalsCard extends HTMLElement {
     // With no subject before a state word, the clause after it counts
     // ("inactivity on the motion sensor", "inactive alarm").
     const stateSubject = (start, end) =>
-      subjectBefore(start) ||
-      subjectClass(text.slice(end).split(clauseBreak)[0].match(subjectToken) || []);
+      subjectBefore(start) || subjectClass(clauseAfter(end).match(subjectToken) || []);
     const isNegatedAt = (start) =>
       (clauseBefore(start).match(wordRe) || [])
         .slice(-3)
@@ -638,30 +676,48 @@ class HgaProposalsCard extends HTMLElement {
       text.slice(0, start).split(sentenceBreak).pop() +
       text.slice(start, end) +
       text.slice(end).split(sentenceBreak)[0];
-
-    const negations = [...text.matchAll(negatedMotion)].filter((match) => {
+    const negationCounts = (match) => {
       const start = wordStart(match);
-      return match.groups.state
-        ? stateSubject(start, match.index + match[0].length) === "motion"
-        : subjectBefore(start) !== "other";
-    });
+      const end = matchEnd(match);
+      if (baseline.test(clauseAt(start, end))) {
+        return false;
+      }
+      if (match.groups.state) {
+        return stateSubject(start, end) === "motion";
+      }
+      if (match.groups.noun) {
+        // A camera or alarm anywhere in the clause is its subject.
+        const subject = stateSubject(start, end);
+        return subject === "motion" || (subject === null && citesMotion);
+      }
+      const subject = subjectBefore(start);
+      if (match.groups.neg) {
+        return subject !== "camera";
+      }
+      return subject !== "camera" && subject !== "alarm";
+    };
+    const isLiveTrigger = (match) => {
+      const start = wordStart(match);
+      if (isNegatedAt(start) || habitual.test(clauseAt(start, matchEnd(match)))) {
+        return false;
+      }
+      return !match.groups.verb || subjectBefore(start) === "motion";
+    };
+
+    const negations = [...text.matchAll(negatedMotion)].filter(negationCounts);
     if (negations.length === 0) {
       return false;
     }
     if (
-      negations.some((match) =>
-        duration.test(sentenceAt(wordStart(match), match.index + match[0].length))
+      negations.some(
+        (match) =>
+          !match.groups.state &&
+          duration.test(sentenceAt(wordStart(match), matchEnd(match)))
       )
     ) {
       return true;
     }
-    return ![...text.matchAll(trigger)].some((match) => {
-      const start = wordStart(match);
-      return (
-        !isNegatedAt(start) &&
-        (!match.groups.verb || subjectBefore(start) === "motion")
-      );
-    });
+    return ![...text.matchAll(trigger)].some(isLiveTrigger);
   }
 
   _inferRuleIdFromCandidate(candidate) {

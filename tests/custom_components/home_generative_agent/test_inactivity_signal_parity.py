@@ -98,6 +98,73 @@ CASES: list[tuple[str, bool]] = [
     ("the hallway light stays off while away", False),
     ("the alarm stays off overnight", False),
     ("inactive alarm while away", False),
+    # #1167 review, round 3: "no motion" after another subject is still a
+    # negation; only a camera takes it over.
+    (
+        "alert when the alarm is disarmed with no motion for 24 hours at night",
+        True,
+    ),
+    # A duration in another sentence, and a habit that is not a trigger.
+    (
+        (
+            "no motion while away. normally the sensor detects motion. "
+            "alert after 24 hours of silence while away."
+        ),
+        True,
+    ),
+    # A negation that states a baseline is not inactivity.
+    (
+        (
+            "unexpected motion while away. "
+            "no motion is expected in the hallway while everyone is away."
+        ),
+        False,
+    ),
+    (
+        (
+            "motion while away is unusual since there should be no motion "
+            "when no one is home."
+        ),
+        False,
+    ),
+    (
+        "no movement is normal while away, so motion indicates a possible intruder.",
+        False,
+    ),
+    (
+        (
+            "the hallway should have no motion while nobody is home; "
+            "alert when it changes to on."
+        ),
+        False,
+    ),
+    (
+        (
+            "motion at night while the alarm is disarmed; "
+            "no motion is expected after midnight."
+        ),
+        False,
+    ),
+    # Triggers next to a negation that counts.
+    ("no motion while away; alert if the hallway sensor detects anything", False),
+    ("no motion while away. suspicious movement means an intruder.", False),
+    ("no motion while away, so motion indicates an intruder", False),
+    ("no motion while away; alert when the hallway sensor changes to on", False),
+    # A state word with a duration does not outweigh a trigger.
+    (
+        (
+            "alert when motion is detected in the hallway while away, "
+            "after the motion sensor has been off for 8 hours."
+        ),
+        False,
+    ),
+    (
+        (
+            "motion detected while away. the hallway sensor normally stays "
+            "clear for 8 hours when the house is empty."
+        ),
+        False,
+    ),
 ]
 
 
@@ -136,6 +203,131 @@ def test_candidate_fields_do_not_run_together() -> None:
         {"language": "en"}, [("_candidateInactivitySignal", [_SPLIT_FIELDS])]
     )
     assert out["results"] == [False]
+
+
+_MOTION_PATH = "entities[entity_ids contains binary_sensor.hallway_motion].state"
+_ALARM_PATH = "entities[entity_id=alarm_control_panel.home_alarm].state"
+_AWAY_PATH = "not derived.anyone_home"
+
+# (title, summary, evidence paths, recorded device classes, expected)
+CANDIDATE_CASES: list[tuple[str, str, tuple[str, ...], dict[str, str] | None, bool]] = [
+    # A bare "inactivity" counts when the candidate cites a motion entity.
+    (
+        "Hallway inactivity while away",
+        (
+            "Hallway inactivity for 24 hours while nobody is home "
+            "(binary_sensor.hallway_motion)."
+        ),
+        (_MOTION_PATH, _AWAY_PATH),
+        None,
+        True,
+    ),
+    (
+        "Prolonged inactivity while away",
+        (
+            "binary_sensor.hallway_motion: prolonged inactivity of 12 hours "
+            "while nobody is home"
+        ),
+        (_MOTION_PATH, _AWAY_PATH),
+        None,
+        True,
+    ),
+    # ...or a binary sensor recorded as motion, whatever its name.
+    (
+        "Flur inactivity while away",
+        "Flur inactivity for 24 hours while nobody is home.",
+        ("entities[entity_ids contains binary_sensor.flur].state", _AWAY_PATH),
+        {"binary_sensor.flur": "motion"},
+        True,
+    ),
+    # Without one, the noun has no subject and does not count.
+    (
+        "Hallway inactivity while away",
+        "Hallway inactivity for 24 hours while nobody is home.",
+        (_AWAY_PATH,),
+        None,
+        False,
+    ),
+    # A camera or the alarm in the clause keeps the noun from counting.
+    (
+        "Camera inactivity while away",
+        "Alert on camera inactivity while nobody is home.",
+        (_MOTION_PATH, _AWAY_PATH),
+        None,
+        False,
+    ),
+    # The negation in the title, the duration in the summary.
+    (
+        "No motion while away",
+        "Alert after 24 hours while nobody is home.",
+        (_MOTION_PATH, _AWAY_PATH),
+        None,
+        True,
+    ),
+    # The alarm-only proposal from the review still reads as inactivity; its
+    # key keeps the alarm predicate (test_discovery_semantic.py).
+    (
+        "Alarm disarmed while away",
+        "The alarm is disarmed while nobody is home and no motion is detected",
+        (_ALARM_PATH, _AWAY_PATH),
+        None,
+        True,
+    ),
+]
+
+
+def _candidate(
+    title: str,
+    summary: str,
+    paths: tuple[str, ...],
+    classes: dict[str, str] | None,
+) -> dict[str, object]:
+    candidate: dict[str, object] = {
+        "candidate_id": "candidate",
+        "title": title,
+        "summary": summary,
+        "pattern": "state_change",
+        "evidence_paths": list(paths),
+    }
+    if classes is not None:
+        candidate["evidence_device_classes"] = classes
+    return candidate
+
+
+@pytest.mark.parametrize(
+    ("title", "summary", "paths", "classes", "expected"), CANDIDATE_CASES
+)
+def test_candidate_inactivity_signal(
+    title: str,
+    summary: str,
+    paths: tuple[str, ...],
+    classes: dict[str, str] | None,
+    expected: bool,  # noqa: FBT001
+) -> None:
+    candidate = _candidate(title, summary, paths, classes)
+    assert candidate_inactivity_signal(candidate) is expected
+
+
+def test_card_candidate_inactivity_signal_matches_table() -> None:
+    """The card reads the candidate's evidence the same way."""
+    candidates = [
+        _candidate(title, summary, paths, classes)
+        for title, summary, paths, classes, _ in CANDIDATE_CASES
+    ]
+    out = _run_card(
+        {"language": "en"},
+        [("_candidateInactivitySignal", [candidate]) for candidate in candidates],
+    )
+    assert out["results"] == [expected for *_, expected in CANDIDATE_CASES]
+
+
+def test_long_text_is_capped() -> None:
+    """Only the first 2048 characters are read, on the server and in the card."""
+    text = "x " * 1100 + "no motion for 24 hours"
+    out = _run_card({"language": "en"}, [("_inactivitySignal", [text])])
+    assert inactivity_signal(text) is False
+    assert out["results"] == [False]
+    assert inactivity_signal("no motion for 24 hours " + text) is True
 
 
 def test_card_matches_python_on_unicode_words() -> None:

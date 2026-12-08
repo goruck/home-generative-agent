@@ -934,10 +934,12 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "open"
     elif _contains_any(text, ("unavailable", "offline", "unreachable")):
         predicate = "unavailable"
-    elif "disarmed" in text and not inactive:
+    elif "disarmed" in text and not (inactive and motion_ids):
         # An inactivity proposal on the alarm route falls through to the
         # motion leg below, so it does not key like a real alarm-motion
-        # proposal (issue #1166 review).
+        # proposal (issue #1166 review). Without a motion entity it is an
+        # alarm proposal that the normalizer still maps to
+        # alarm_state_mismatch, so it keeps the disarmed key.
         predicate = "disarmed"
     elif (
         (camera_ids or _contains_any(text, ("camera", "cam")))

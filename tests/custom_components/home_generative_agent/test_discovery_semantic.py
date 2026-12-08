@@ -3737,3 +3737,38 @@ def test_alarm_route_inactivity_is_not_keyed_as_disarmed_issue_1166() -> None:
     assert "predicate=inactivity" in inactivity_key
     assert inactivity_key != candidate_semantic_key(motion)
     assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
+
+
+def _alarm_only_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "alarm_disarmed_while_away",
+        "title": "Alarm disarmed while away",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=alarm_control_panel.house].state",
+            "not derived.anyone_home",
+        ],
+    }
+
+
+def test_alarm_only_inactivity_wording_keeps_the_disarmed_key_issue_1166() -> None:
+    """
+    Without a motion entity, "no motion" does not move an alarm proposal's key.
+
+    The normalizer still maps both proposals to alarm_state_mismatch, so they
+    must key alike (#1167 review).
+    """
+    plain = _alarm_only_candidate("The alarm is disarmed while nobody is home.")
+    no_motion = _alarm_only_candidate(
+        "The alarm is disarmed while nobody is home and no motion is detected."
+    )
+    for candidate in (plain, no_motion):
+        normalized = normalize_candidate(candidate)
+        assert normalized is not None
+        assert normalized.template_id == "alarm_state_mismatch"
+    key = candidate_semantic_key(no_motion)
+    assert key is not None
+    assert "predicate=disarmed" in key
+    assert key == candidate_semantic_key(plain)
