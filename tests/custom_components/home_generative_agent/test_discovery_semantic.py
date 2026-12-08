@@ -3529,3 +3529,124 @@ def test_the_low_side_key_reads_evidence_as_the_normalizer_does(
     assert normalized.params.get("below") is True
 
     assert rule_semantic_key(normalized.as_dict()) == candidate_semantic_key(candidate)
+
+
+def _own_rule_key(candidate: dict[str, Any]) -> str | None:
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    return rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+
+
+_LOCK_DURATION_RULE_KEY = (
+    "v1|subject=entity|predicate=state_duration|entities=lock.front|state=unlocked"
+)
+
+
+def test_lock_duration_rule_covers_its_candidate_issue_1165() -> None:
+    """An approved 'unlocked for too long' rule covers its own proposal."""
+    candidate = {
+        "title": "Front lock unlocked for more than 2 hours",
+        "summary": "lock.front has been unlocked for more than 2 hours.",
+        "pattern": "lock unlocked for a long time",
+        "evidence_paths": ["entities[entity_id=lock.front].state"],
+    }
+    rule_key = _own_rule_key(candidate)
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key == _LOCK_DURATION_RULE_KEY
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_offline_sensor_beside_a_lock_keys_its_own_rule_issue_1165() -> None:
+    """
+    A sensor offline 'for 2 hours' next to a lock keys its availability rule.
+
+    The normalizer's availability branch runs before its lock-duration
+    branch, so this registers unavailable_sensors; it must not key as the
+    lock, where an active lock-duration rule would hide it (#1168 review).
+    """
+    candidate = {
+        "title": "Lock bridge offline for 2 hours",
+        "summary": "binary_sensor.lock_bridge_connectivity unreachable for 2 hours.",
+        "pattern": "sensor offline",
+        "evidence_paths": [
+            "entities[entity_id=lock.front].state",
+            "entities[entity_id=binary_sensor.lock_bridge_connectivity].state",
+        ],
+    }
+    rule_key = _own_rule_key(candidate)
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+    assert not rule_key_covers_candidate_key(_LOCK_DURATION_RULE_KEY, candidate_key)
+
+
+@pytest.mark.parametrize(
+    ("title", "other_path"),
+    [
+        (
+            "Motion at night for 10 minutes while alarm disarmed, front lock locked",
+            "entities[entity_id=binary_sensor.hall_motion].state",
+        ),
+        # A bare dot-notation path the normalizer reads as an entry.
+        (
+            "Door open for 2 hours while the lock stays locked",
+            "binary_sensor.garage_door.state",
+        ),
+        # A motion-named cover is still an entry to the normalizer.
+        (
+            "Door open for 2 hours while the lock stays locked",
+            "entities[entity_id=cover.motionblinds_garage_door].state",
+        ),
+    ],
+)
+def test_lock_duration_rule_does_not_hide_other_proposals_issue_1165(
+    title: str, other_path: str
+) -> None:
+    """Candidates the normalizer sends elsewhere do not key as the lock."""
+    evidence = ["entities[entity_id=lock.front].state", other_path]
+    if "alarm" in title:
+        evidence.append("entities[entity_id=alarm_control_panel.house].state")
+    candidate = {
+        "title": title,
+        "summary": title,
+        "pattern": title.lower(),
+        "evidence_paths": evidence,
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.params.get("entity_id") != "lock.front"
+    candidate_key = candidate_semantic_key(candidate)
+    assert candidate_key is not None
+    assert not rule_key_covers_candidate_key(_LOCK_DURATION_RULE_KEY, candidate_key)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"confidence_hint": None},
+        {"confidence_hint": "high"},
+        {"candidate_id": "lock_\ud800"},
+    ],
+)
+def test_malformed_stored_lock_candidate_still_keys_issue_1165(
+    extra: dict[str, Any],
+) -> None:
+    """A stored record the normalizer cannot read still gets a key."""
+    candidate = {
+        "title": "Front lock unlocked for more than 2 hours",
+        "summary": "lock.front has been unlocked for more than 2 hours.",
+        "pattern": "lock unlocked for a long time",
+        "evidence_paths": ["entities[entity_id=lock.front].state"],
+        **extra,
+    }
+    candidate_key = candidate_semantic_key(candidate)
+    assert candidate_key is not None
+    assert "entities=lock.front" in candidate_key
