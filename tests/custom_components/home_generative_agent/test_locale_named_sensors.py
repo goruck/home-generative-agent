@@ -456,7 +456,7 @@ def test_card_mirrors_the_inactivity_gate() -> None:
         Path(__file__).parents[3]
         / "custom_components/home_generative_agent/www/hga-proposals-card.js"
     ).read_text(encoding="utf-8")
-    assert "const inactive = this._inactivitySignal(text);" in card
+    assert "const inactive = this._candidateInactivitySignal(candidate);" in card
     assert (
         '(text.includes("motion") || text.includes("vmd")) &&\n      !inactive &&'
         in card

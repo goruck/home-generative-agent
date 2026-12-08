@@ -22,9 +22,9 @@ from .evidence_paths import (
     NOT_ANYONE_HOME_PATH,
     NOT_ANYONE_HOME_TEXT_PATTERN,
     PresenceSignal,
+    candidate_inactivity_signal,
     diurnal_class_entity_ids,
     has_derived_path,
-    inactivity_signal,
     is_derived_path,
     motion_class_entity_ids,
     network_client_direction,
@@ -434,6 +434,9 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()
+    # Inactivity proposals ask to alert on the absence of motion, which no
+    # motion template can express (issues #1162, #1166).
+    inactive = candidate_inactivity_signal(candidate)
     # candidate_id is often the only English surface when the discovery LLM
     # writes title/summary in the home's locale (issue #522: Czech prose
     # whose low-battery signal lives solely in
@@ -545,7 +548,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and has_night
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
-        and not inactivity_signal(text)
+        and not inactive
     ):
         default_rule_id = "motion_detected_at_night_while_alarm_disarmed"
         return NormalizationResult(
@@ -571,7 +574,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and presence == "home"
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
-        and not inactivity_signal(text)
+        and not inactive
     ):
         default_rule_id = (
             f"motion_while_alarm_disarmed_and_home_present_{alarm_id.replace('.', '_')}"
@@ -622,6 +625,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         presence=presence,
         text=text,
         slug_text=slug_text,
+        inactive=inactive,
     )
     # Contrastive any-hour phrasing suppresses the night gate so "day or
     # night" candidates keep the all-hours coverage they proposed instead of
@@ -1041,7 +1045,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         motion_ids
         and camera_id
         and _contains_any(text, ("motion", "camera", "activity"))
-        and not inactivity_signal(text)
+        and not inactive
     ):
         return NormalizationResult(
             normalized=NormalizedRule(
@@ -1269,6 +1273,7 @@ def _is_away_motion_candidate(  # noqa: PLR0913
     presence: str,
     text: str,
     slug_text: str,
+    inactive: bool,
 ) -> bool:
     """
     Shared guard set for the two away-motion templates (issues #516/#518).
@@ -1289,7 +1294,7 @@ def _is_away_motion_candidate(  # noqa: PLR0913
         and not battery_sensor_ids
         and presence == "away"
         and _contains_any(text, ("motion", "vmd"))
-        and not inactivity_signal(text)
+        and not inactive
         and not _ALARM_TEXT_PATTERN.search(text)
         and not _contains_any(text, ("unavailable", "offline", "unreachable"))
         and not _has_low_battery_signal(text, slug_text)

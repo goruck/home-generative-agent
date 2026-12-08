@@ -20,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
 ANYONE_HOME_PATH: Final = "derived.anyone_home"
 NOT_ANYONE_HOME_PATH: Final = "not derived.anyone_home"
@@ -497,61 +497,170 @@ def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
 
 # Inactivity proposals ("no motion for 24 hours while away") ask to alert on
 # the *absence* of motion, but every motion template fires when motion is
-# detected (issues #1162, #1166). Negated motion wording alone is not enough:
-# models often state the expected baseline ("no motion is expected while
-# away") when proposing exactly a motion-detected rule, and then name the
-# trigger ("alert when the sensor detects motion"). So a proposal is about
-# inactivity when it negates motion and names no motion trigger that is not
-# itself negated. Word order is free ("no new motion", "motion has not been
-# detected"), and a word or two may sit inside the phrase. The proposals
-# card mirrors these patterns in www/hga-proposals-card.js.
+# detected (issues #1162, #1166). Models also state the expected baseline
+# ("no motion is expected while away") when they propose exactly a
+# motion-detected rule, so the decision takes two steps:
+#
+# 1. Motion negated in the same sentence as a duration ("no motion for 24
+#    hours") is inactivity, whatever else the text says (#1162).
+# 2. Without such a duration, the text is inactivity when it negates motion
+#    and names no motion trigger that is not itself negated ("reports no
+#    motion while nobody is home", "stayed off all day").
+#
+# A negation counts only when it is about motion: "residents aren't home",
+# "the alarm isn't armed" and "the camera shows no activity" negate
+# something else. State words ("idle", "stays off", "inactive") count only
+# when the nearest subject before them in their clause is motion or the
+# sensor. Callers join the candidate's fields with ". "
+# (candidate_inactivity_signal) so no lookback crosses from one field into
+# the next. The proposals card mirrors all of this in
+# www/hga-proposals-card.js, and one table of examples runs through both.
 _APOSTROPHE = "'\u2019"
+_WORD = rf"[\w{_APOSTROPHE}]+"
+_NEGATOR = r"(?:no|without|zero|lack\s+of|absence\s+of)"
+_NOT_CAMERA = r"(?!(?:camera|cam|video)\b)"
+# Words that start a new clause inside a sentence.
+_CONNECTOR = r"(?:and|or|but|while|when|whereas|if|during|until|unless)"
 _NEGATED_MOTION_RE: Final = re.compile(
-    # "no camera motion" negates the camera, not the motion sensor.
-    rf"\b(?:no|without|zero|lack of|absence of)[\s-]+"
-    rf"(?:(?!(?:camera|cam|video)\b)[\w{_APOSTROPHE}]+\s+){{0,2}}?"
-    r"(?:motion|movement)\b"
+    # "no new motion", "lack of detected motion"; "no camera motion" negates
+    # the camera, not the motion sensor.
+    rf"\b{_NEGATOR}[\s-]+(?:{_NOT_CAMERA}{_WORD}\s+){{0,2}}?(?:motion|movement)\b"
     # "no activity", but not "no camera activity" (the camera rule's wording).
-    rf"|\b(?:no|without|zero|lack of|absence of)[\s-]+(?!(?:camera|cam|video)\b)"
-    rf"(?:[\w{_APOSTROPHE}]+\s+)?activity\b"
-    rf"|\b(?:motion|movement)\s+(?:[\w{_APOSTROPHE}]+\s+){{0,2}}?"
+    rf"|\b{_NEGATOR}[\s-]+{_NOT_CAMERA}(?:{_WORD}\s+)?activity\b"
+    # "motion has not been detected"; in "motion when residents aren't home"
+    # the negation belongs to another clause.
+    rf"|\b(?:motion|movement)\s+(?:(?!{_CONNECTOR}\b){_WORD}\s+){{0,2}}?"
     rf"(?:not|never|\w+n[{_APOSTROPHE}]t)\b"
     rf"|(?:\bnot|\bnever|n[{_APOSTROPHE}]t)\s+(?:been\s+)?"
     r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
-    rf"(?:[\w{_APOSTROPHE}]+\s+){{0,2}}?(?:motion|movement)\b"
-    r"|\b(?:stay|remain)(?:s|ed|ing)?\s+(?:off|clear|idle|inactive|quiet|still)\b"
+    rf"(?:{_WORD}\s+){{0,2}}?(?:motion|movement)\b"
+    r"|\bmotionless\b"
+    # State words: their subject must be motion or the sensor.
+    r"|(?P<state>\b(?:stay|remain)(?:s|ed|ing)?\s+"
+    r"(?:off|clear|idle|inactive|quiet|still)\b"
     r"|\b(?:has|have|had)\s+been\s+(?:off|clear|idle|inactive|quiet)\b"
-    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+    r"|\binactiv(?:e|ity)\b)"
 )
 _MOTION_TRIGGER_RE: Final = re.compile(
-    r"\b(?:detect|sens|see|register|trigger|pick)\w*\s+(?:up\s+)?"
+    r"\b(?:detect|sens|see|register|trigger|pick|report)\w*\s+(?:up\s+)?"
     r"(?:any\s+|new\s+)?(?:motion|movement)\b"
     r"|\b(?:motion|movement)\s+(?:(?:is|was|gets|got|being)\s+)?"
     r"(?:detected|sensed|seen|registered|triggered|occurs|happens)\b"
     r"|\b(?:motion|movement)(?:\s+sensors?)?\s+(?:is\s+)?(?:active|triggered|on)\b"
-    r"|\b(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on\b"
+    r"|\b(?:motion|movement)\s+events?\b"
+    r"|\bany\s+(?:new\s+)?(?:motion|movement)\b"
     r"|\b(?:alert|notify|warn)\w*\s+(?:me\s+)?(?:on|about|of|for)\s+"
     r"(?:any\s+)?(?:motion|movement)\b"
+    rf"|\bflag\w*\s+(?:{_WORD}\s+){{0,2}}?(?:motion|movement)\b"
+    # Verbs with no motion word of their own: their subject must be motion
+    # or the sensor ("the sensor trips", not "the light turns on").
+    r"|(?P<verb>\b(?:fires?|fired|firing|trips?|tripped|tripping)\b"
+    r"|\b(?:turns?|turned|goes|went|switch(?:es|ed)?)\s+on\b)"
 )
-_CLAUSE_BREAK_RE: Final = re.compile(r"[.;:!?,]")
-_WORD_RE: Final = re.compile(rf"[\w{_APOSTROPHE}]+")
-_NEGATOR_WORDS: Final = frozenset({"no", "not", "never", "without", "zero"})
+# A period inside an entity ID ("binary_sensor.hallway") is not a break.
+_SENTENCE_BREAK_RE: Final = re.compile(r"[.;:!?](?=\s)")
+_CLAUSE_BREAK_RE: Final = re.compile(rf"[.;:!?,](?=\s)|\b{_CONNECTOR}\b")
+_INACTIVITY_DURATION_RE: Final = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
+    r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
+    r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+_WORD_RE: Final = re.compile(_WORD)
+_SUBJECT_TOKEN_RE: Final = re.compile(rf"[\w.{_APOSTROPHE}]+")
+_MOTION_SUBJECT_RE: Final = re.compile(r"motion|movement|sensor|\bpir\b|occupancy")
+_OTHER_SUBJECT_RE: Final = re.compile(r"camera|\bcams?\b|video|alarm")
+_NEGATOR_WORDS: Final = frozenset(
+    {"no", "not", "never", "without", "zero", "lack", "absence"}
+)
+_CANDIDATE_TEXT_FIELDS: Final = ("title", "summary", "pattern", "suggested_type")
+
+
+def _clause_before(text: str, start: int) -> str:
+    """Return the part of ``start``'s clause that comes before it."""
+    return _CLAUSE_BREAK_RE.split(text[:start])[-1]
+
+
+def _subject_class(tokens: Iterable[str]) -> Literal["motion", "other"] | None:
+    """Return the class of the first subject word in ``tokens``."""
+    for token in tokens:
+        if token.startswith("camera."):
+            return "other"
+        if _MOTION_SUBJECT_RE.search(token):
+            return "motion"
+        if _OTHER_SUBJECT_RE.search(token):
+            return "other"
+    return None
+
+
+def _subject_before(text: str, start: int) -> Literal["motion", "other"] | None:
+    """Return the class of the nearest subject word before ``start``."""
+    return _subject_class(
+        reversed(_SUBJECT_TOKEN_RE.findall(_clause_before(text, start)))
+    )
+
+
+def _state_subject(
+    text: str, start: int, end: int
+) -> Literal["motion", "other"] | None:
+    """
+    Return the subject class of a state word such as "inactive".
+
+    The subject usually comes first ("the sensor stays idle"); with none
+    before it, the clause after it counts ("inactivity on the motion sensor",
+    "inactive alarm").
+    """
+    return _subject_before(text, start) or _subject_class(
+        _SUBJECT_TOKEN_RE.findall(_CLAUSE_BREAK_RE.split(text[end:])[0])
+    )
 
 
 def _is_negated_at(text: str, start: int) -> bool:
     """Return True when one of the three words before ``start`` negates it."""
-    clause = _CLAUSE_BREAK_RE.split(text[:start])[-1]
-    for word in _WORD_RE.findall(clause)[-3:]:
+    for word in _WORD_RE.findall(_clause_before(text, start))[-3:]:
         if word in _NEGATOR_WORDS or word.endswith(("n't", "n\u2019t")):
             return True
     return False
 
 
+def _sentence_at(text: str, start: int, end: int) -> str:
+    """Return the sentence that holds ``text[start:end]``."""
+    before = _SENTENCE_BREAK_RE.split(text[:start])[-1]
+    after = _SENTENCE_BREAK_RE.split(text[end:])[0]
+    return before + text[start:end] + after
+
+
 def inactivity_signal(text: str) -> bool:
     """Return True when lowercased prose asks to alert on a lack of motion."""
-    if not _NEGATED_MOTION_RE.search(text):
+    negations = [
+        match
+        for match in _NEGATED_MOTION_RE.finditer(text)
+        if (
+            _state_subject(text, match.start(), match.end()) == "motion"
+            if match.group("state")
+            else _subject_before(text, match.start()) != "other"
+        )
+    ]
+    if not negations:
         return False
+    if any(
+        _INACTIVITY_DURATION_RE.search(_sentence_at(text, match.start(), match.end()))
+        for match in negations
+    ):
+        return True
     return not any(
         not _is_negated_at(text, match.start())
+        and (
+            not match.group("verb") or _subject_before(text, match.start()) == "motion"
+        )
         for match in _MOTION_TRIGGER_RE.finditer(text)
+    )
+
+
+def candidate_inactivity_signal(candidate: Mapping[str, object]) -> bool:
+    """Return True when a discovery candidate asks to alert on a lack of motion."""
+    return inactivity_signal(
+        ". ".join(
+            str(candidate.get(field) or "") for field in _CANDIDATE_TEXT_FIELDS
+        ).lower()
     )

@@ -18,8 +18,8 @@ from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TE
 # home=0, breaking dedup in both directions; issue #524).
 from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
+    candidate_inactivity_signal,
     canonicalize_evidence_path,
-    inactivity_signal,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
@@ -761,6 +761,8 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     """Build a stable semantic key for a discovery candidate."""
     evidence_paths = _string_list(candidate.get("evidence_paths"))
     text = _candidate_text_blob(candidate)
+    # Mirrors the normalizer's inactivity check (issues #1162, #1166).
+    inactive = candidate_inactivity_signal(candidate)
     # Mirrors the normalizer's slug_text (issue #522): candidate_id is
     # often the only English surface when the discovery LLM writes prose in
     # the home's locale, and the normalizer routes such candidates to
@@ -932,7 +934,10 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "open"
     elif _contains_any(text, ("unavailable", "offline", "unreachable")):
         predicate = "unavailable"
-    elif "disarmed" in text:
+    elif "disarmed" in text and not inactive:
+        # An inactivity proposal on the alarm route falls through to the
+        # motion leg below, so it does not key like a real alarm-motion
+        # proposal (issue #1166 review).
         predicate = "disarmed"
     elif (
         (camera_ids or _contains_any(text, ("camera", "cam")))
@@ -1078,7 +1083,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         # an active motion rule hide it as already covered, and let it
         # suppress a later genuine motion proposal on the same sensor (issue
         # #1166). Like staleness, it gets a predicate of its own.
-        predicate = "inactivity" if inactivity_signal(text) else "active"
+        predicate = "inactivity" if inactive else "active"
     if predicate == "unavailable" and sensor_ids:
         subject = "sensor"
         entities = sensor_ids

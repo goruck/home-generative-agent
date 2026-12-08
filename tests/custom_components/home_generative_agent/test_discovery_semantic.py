@@ -3703,3 +3703,37 @@ def test_baseline_wording_keeps_the_motion_key_issue_1166() -> None:
     normalized = normalize_candidate(candidate)
     assert normalized is not None
     assert rule_semantic_key(normalized.as_dict()) == candidate_semantic_key(candidate)
+
+
+def _issue_1166_alarm_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "hallway_motion_alarm_night",
+        "title": "Hallway at night",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=alarm_control_panel.house].state",
+            "entities[entity_id=binary_sensor.hallway_motion].state",
+            "derived.is_night",
+        ],
+    }
+
+
+def test_alarm_route_inactivity_is_not_keyed_as_disarmed_issue_1166() -> None:
+    """On the alarm route, inactivity keys apart from the alarm-motion rule."""
+    motion = _issue_1166_alarm_candidate("Motion at night while the alarm is disarmed.")
+    inactivity = _issue_1166_alarm_candidate(
+        "No motion for 24 hours at night while the alarm is disarmed."
+    )
+    normalized = normalize_candidate(motion)
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_at_night_while_alarm_disarmed"
+    assert normalize_candidate(inactivity) is None
+    rule_key = rule_semantic_key(normalized.as_dict())
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert rule_key is not None
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert inactivity_key != candidate_semantic_key(motion)
+    assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
