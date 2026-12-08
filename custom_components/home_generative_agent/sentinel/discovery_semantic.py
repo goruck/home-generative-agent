@@ -843,18 +843,22 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     # subject=entry_door here meant its active rule never covered the
     # proposal and discovery re-proposed it (issue #1138).
     entry_named = bool(window_ids or door_ids)
+    entry_unresolved = False
     window_ids = [e for e in window_ids if _is_entry_domain(e)]
     door_ids = [e for e in door_ids if _is_entry_domain(e)]
     if entry_named and not window_ids and not door_ids and not lock_ids:
         # Only non-entry domains were door- or window-named
         # (light.garage_door_light). The normalizer then takes the cited
-        # binary_sensor/cover from the prose (cover.garaz), so key on that;
-        # with none, return no key rather than one every such candidate
-        # shares (issue #1138 review).
+        # binary_sensor/cover from the prose (cover.garaz), so key on that.
+        # With none, the candidate may still be about something else it
+        # cites (a motion sensor beside camera.front_door), so it goes on to
+        # the other subjects; only a key that would name no entity at all is
+        # withheld at the end, since every such candidate would share it
+        # (issue #1138 review).
         text_entry_ids = _text_entry_entity_ids(entity_ids, text, motion_class_ids)
         if not text_entry_ids:
-            return None
-        if _WINDOW_TEXT_RE.search(text):
+            entry_unresolved = True
+        elif _WINDOW_TEXT_RE.search(text):
             window_ids = text_entry_ids
         else:
             door_ids = text_entry_ids
@@ -1103,6 +1107,8 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
         predicate = "open"
 
     if subject == "unknown" and predicate == "unknown":
+        return None
+    if entry_unresolved and not entities:
         return None
     entities_csv = ",".join(sorted(set(entities)))
     return (

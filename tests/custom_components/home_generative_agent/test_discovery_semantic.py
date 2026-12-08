@@ -518,6 +518,62 @@ def test_door_named_non_entry_alone_has_no_key_issue_1138() -> None:
 
 
 @pytest.mark.parametrize(
+    ("candidate", "template_id"),
+    [
+        (
+            {
+                "title": "Motion without camera activity",
+                "summary": "Motion with no camera activity.",
+                "pattern": "motion without camera",
+                "evidence_paths": [
+                    "entities[entity_id=binary_sensor.hall_motion].state",
+                    "entities[entity_id=camera.front_door].state",
+                ],
+            },
+            "motion_without_camera_activity",
+        ),
+        (
+            {
+                "title": "Motion while away",
+                "summary": "Motion detected while nobody is home.",
+                "pattern": "motion",
+                "evidence_paths": [
+                    "entities[entity_id=binary_sensor.hall_motion].state",
+                    "entities[entity_id=light.entry_light].state",
+                    "not derived.anyone_home",
+                ],
+            },
+            "motion_detected_while_away",
+        ),
+    ],
+)
+def test_door_named_non_entry_beside_another_subject_keeps_its_key_issue_1138(
+    candidate: dict[str, Any], template_id: str
+) -> None:
+    """
+    A door-named camera or light is context for another subject.
+
+    The candidate is about the motion sensor it cites, so it keeps
+    that key and its own rule still covers it. Returning no key here would
+    take it out of dedup altogether.
+    """
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == template_id
+    rule_key = rule_semantic_key(
+        {
+            "rule_id": normalized.rule_id,
+            "template_id": normalized.template_id,
+            "params": normalized.params,
+        }
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+@pytest.mark.parametrize(
     ("title", "entity_ids", "subject_entities"),
     [
         (
