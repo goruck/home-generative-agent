@@ -68,6 +68,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     enrolled_people,
     is_stranger_sighting,
     motion_subject,
+    occurrence_key,
     subject_entity,
     trust_device_ids,
 )
@@ -232,7 +233,8 @@ class SentinelNotifier:
         self._notification_times: list[datetime] = []
         self._held_batch: list[tuple[AnomalyFinding, str | None, str | None]] = []
         self._batch_cancel: Callable[[], None] | None = None
-        # Per-finding cooldown: anomaly_id -> time of last dispatch.
+        # Per-finding cooldown: occurrence key (the anomaly id, plus any new
+        # event of it) -> time of last dispatch.
         self._cooldown_times: dict[str, datetime] = {}
         # Daily digest time-change unsubscribe handle.
         self._digest_unsub: Callable[[], None] | None = None
@@ -378,7 +380,10 @@ class SentinelNotifier:
         # and so does a push saying what Sentinel did: an action is never
         # taken with nothing said (#789).
         if severity != "high":
-            last_fired = self._cooldown_times.get(finding.anomaly_id)
+            # A new event of the same anomaly (a plug switched on again) is
+            # not a repeat of the push already sent (#789).
+            repeat_key = occurrence_key(finding)
+            last_fired = self._cooldown_times.get(repeat_key)
             if (
                 not action_line
                 and last_fired is not None
@@ -392,6 +397,9 @@ class SentinelNotifier:
                 return False
             # Record cooldown before the batch check so that batched findings
             # also consume their cooldown slot (prevents re-fire after flush).
+            self._cooldown_times[repeat_key] = now_dt
+            # The anomaly itself was told now too: a repeat of it without a
+            # new event waits from this push, not the one before (#789).
             self._cooldown_times[finding.anomaly_id] = now_dt
             # Prune entries older than 2x the cooldown window to bound memory.
             cutoff_cd = now_dt - timedelta(seconds=_FINDING_COOLDOWN_SECS * 2)

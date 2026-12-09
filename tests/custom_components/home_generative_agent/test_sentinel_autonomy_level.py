@@ -57,6 +57,7 @@ class DummySuppression(SuppressionManager):
     def __init__(self) -> None:  # type: ignore[override]
         self._latch = StopLatch("Sentinel")
         self._state = SuppressionState()
+        self._read_only = False
 
     @property
     def state(self) -> SuppressionState:  # type: ignore[override]
@@ -327,7 +328,40 @@ def test_the_status_shows_an_override_and_when_it_ends() -> None:
         "autonomy_level": 0,
         "autonomy_override_expires": expires.isoformat(),
         "automatic_actions_stopped": False,
+        "automatic_actions_allowed": False,
     }
+
+
+def test_actions_are_not_allowed_at_level_zero_over_a_raised_level() -> None:
+    """A level 2 set by service then lowered stops actions with no saved stop."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 1})
+    engine.set_autonomy_level("test-entry-1", 2)
+    assert engine.autonomy_status()["automatic_actions_allowed"] is True
+    engine.set_autonomy_level("test-entry-1", 0)
+    status = engine.autonomy_status()
+    # No saved stop: the configured level 1 cannot act once the override ends.
+    assert status["automatic_actions_stopped"] is False
+    assert status["automatic_actions_allowed"] is False
+
+
+def test_actions_are_not_allowed_while_stopped_at_the_configured_level() -> None:
+    """A saved stop keeps actions off after the lowered level ends."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    assert engine.autonomy_status()["automatic_actions_allowed"] is True
+    engine.set_autonomy_level("test-entry-1", 0)
+    _AUTONOMY_OVERRIDES.pop("test-entry-1")
+    status = engine.autonomy_status()
+    assert status["autonomy_level"] == 2
+    assert status["automatic_actions_stopped"] is True
+    assert status["automatic_actions_allowed"] is False
+
+
+def test_actions_are_not_allowed_while_the_saved_state_is_read_only() -> None:
+    """Sentinel runs as level 0 then, whatever the level says."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    cast("Any", engine._suppression)._read_only = True
+
+    assert engine.autonomy_status()["automatic_actions_allowed"] is False
 
 
 def test_an_engine_without_an_entry_has_no_status() -> None:
@@ -343,6 +377,7 @@ def test_an_engine_without_an_entry_has_no_status() -> None:
         "autonomy_level": None,
         "autonomy_override_expires": None,
         "automatic_actions_stopped": False,
+        "automatic_actions_allowed": False,
     }
 
 
@@ -434,6 +469,7 @@ def test_the_status_shows_no_expiry_for_an_override_that_no_longer_applies() -> 
         "autonomy_level": 1,
         "autonomy_override_expires": None,
         "automatic_actions_stopped": False,
+        "automatic_actions_allowed": False,
     }
 
 

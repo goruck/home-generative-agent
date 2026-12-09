@@ -94,6 +94,7 @@ from custom_components.home_generative_agent.sentinel.logging_utils import (
 from custom_components.home_generative_agent.sentinel.models import (
     enrolled_people,
     has_unknown_person,
+    occurrence_key,
 )
 from custom_components.home_generative_agent.sentinel.power_units import (
     watts_per_unit,
@@ -570,7 +571,9 @@ def triage_memo_key(
     things the model weighs (severity, a power draw's size, a stranger label),
     and the prompt names no device. A new prompt field is covered as it lands.
     """
-    return finding.anomaly_id, _build_prompt(finding, snapshot)
+    # A new event of the same anomaly (a plug switched on again) is judged
+    # afresh: the prompt does not show it (#789).
+    return occurrence_key(finding), _build_prompt(finding, snapshot)
 
 
 def _build_prompt(

@@ -273,6 +273,10 @@ class AnomalyFinding:
 
 # The evidence key naming the inventory ids a Trust device tap trusts.
 TRUST_DEVICE_IDS_KEY = "device_ids"
+# The evidence key naming the plugs of a plug alert switched from off to on
+# again since an alert about them went out, each with that change of state
+# (#789). A new event of the same anomaly: see ``occurrence_key``.
+SWITCHED_ON_AGAIN_EVIDENCE_KEY = "switched_on_again"
 
 # A custom (lambda) rule's condition is free-form, so its template label
 # ("Custom rule alert") says nothing about what fired: the rule's own name is
@@ -492,3 +496,18 @@ STATE_AFTER_SERVICE: dict[str, str] = {
     "switch.turn_off": "off",
     "switch.turn_on": "on",
 }
+
+
+def occurrence_key(finding: AnomalyFinding) -> str:
+    """
+    Return the anomaly id, told apart for each new event of the same anomaly.
+
+    A plug switched on again on the same trip is the same anomaly with a new
+    event (#789): the notifier's repeat window and triage's remembered answer
+    must not take it for the alert already sent or judged.
+    """
+    switched = finding.evidence.get(SWITCHED_ON_AGAIN_EVIDENCE_KEY)
+    if not isinstance(switched, dict) or not switched:
+        return finding.anomaly_id
+    events = ",".join(sorted(f"{plug}@{at}" for plug, at in switched.items()))
+    return f"{finding.anomaly_id}|{events}"
