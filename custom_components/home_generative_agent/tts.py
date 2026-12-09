@@ -5,7 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
-from typing import TYPE_CHECKING, Any, NamedTuple
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from homeassistant.components.tts import (
     ATTR_PREFERRED_FORMAT,
@@ -17,7 +18,8 @@ from homeassistant.components.tts import (
 )
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
-from openai import AuthenticationError, OpenAIError
+from homeassistant.util import dt as dt_util
+from openai import AuthenticationError, NotFoundError, OpenAIError
 from propcache.api import cached_property
 from sentence_stream import SentenceBoundaryDetector
 
@@ -27,6 +29,12 @@ from .const import (
     CONF_TTS_OPENAI_PROVIDER_ID,
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
+    OPENAI_CUSTOM_VOICE_PREFIX,
+    OPENAI_REALTIME_TTS_FALLBACK_VOICE,
+    OPENAI_REALTIME_TTS_MODEL,
+    OPENAI_REALTIME_TTS_MODEL_PREFIX,
+    OPENAI_REALTIME_TTS_SPEED_MAX,
+    OPENAI_REALTIME_TTS_VOICES,
     OPENAI_TTS_VOICES,
     RECOMMENDED_LOCAL_TTS_MODEL,
     RECOMMENDED_LOCAL_TTS_VOICE,
@@ -38,6 +46,7 @@ from .const import (
     TTS_LOCAL_RESPONSE_FORMATS,
     TTS_OPENAI_RESPONSE_FORMATS,
     TTS_SPEED_DEFAULT,
+    TTS_SPEED_MIN,
     TTS_STREAM_RESPONSE_FORMAT,
 )
 from .core.fallback import echoes_request_headers
@@ -47,9 +56,20 @@ from .core.openai_endpoint import (
     load_model_settings,
     resolve_openai_connection,
 )
+from .core.realtime_tts import (
+    RealtimeSpeech,
+    RealtimeSpeechError,
+    async_realtime_speech,
+)
+from .core.retired_model_guard import (
+    RETIRED_OPENAI_TTS_MODELS,
+    is_openai_api_url,
+    retirement_for,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Mapping
+    import datetime as dt
+    from collections.abc import AsyncGenerator, AsyncIterable, Iterable
 
     from homeassistant.components.tts.entity import TTSAudioRequest
     from homeassistant.config_entries import ConfigEntry
@@ -191,6 +211,33 @@ def _wants_instructions(provider_type: str, model_name: str) -> bool:
     """Only OpenAI's gpt-4o-mini-tts family accepts the instructions parameter."""
     return provider_type == "openai" and model_name.startswith(
         TTS_INSTRUCTIONS_MODEL_PREFIX
+    )
+
+
+def _today() -> dt.date:
+    """Return today's local date (a seam the tests pin)."""
+    return dt_util.now().date()
+
+
+def _is_realtime(calls_openai: bool, model_name: str) -> bool:  # noqa: FBT001
+    """Return True for an OpenAI model that speaks only on the Realtime API."""
+    return calls_openai and model_name.startswith(OPENAI_REALTIME_TTS_MODEL_PREFIX)
+
+
+def _realtime_voice(voice: str) -> str:
+    """
+    Return ``voice`` if the Realtime API has it, else its fallback voice.
+
+    A custom voice id ("voice_1234") is kept: the Realtime API takes it too.
+    """
+    name = voice.strip()
+    if name.startswith(OPENAI_CUSTOM_VOICE_PREFIX):
+        return name
+    name = name.lower()
+    return (
+        name
+        if name in OPENAI_REALTIME_TTS_VOICES
+        else OPENAI_REALTIME_TTS_FALLBACK_VOICE
     )
 
 
@@ -503,6 +550,10 @@ class HGATtsEntity(TextToSpeechEntity):
         self._attr_unique_id = f"{entry.entry_id}_{subentry_id}"
         self._attr_name = self._subentry.title or "TTS"
         self._clients = OpenAIClientCache(TTS_REQUEST_TIMEOUT_S)
+        # Set when OpenAI answers 404 for a retired saved model before its
+        # local shutdown date (OpenAI's day may start hours earlier).
+        self._speech_endpoint_gone = False
+        self._logged_substitutions: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------ config
 
@@ -532,6 +583,20 @@ class HGATtsEntity(TextToSpeechEntity):
     def _provider_type(self) -> str:
         return str(self._subentry.data.get("provider_type") or "openai")
 
+    @property
+    def _calls_openai(self) -> bool:
+        """
+        Return True when requests go to OpenAI's own API.
+
+        A Local provider pointed at OpenAI's URL counts, as it does for the
+        retired-model Repairs issue (core/retired_model_guard.py).
+        """
+        if self._provider_type == "openai":
+            return True
+        settings = self._subentry.data.get("settings")
+        url = settings.get("base_url") if isinstance(settings, Mapping) else None
+        return self._provider_type == "local" and is_openai_api_url(url)
+
     def _model_settings(self) -> dict[str, Any]:
         return load_model_settings(self._subentry.data)
 
@@ -543,6 +608,38 @@ class HGATtsEntity(TextToSpeechEntity):
             RECOMMENDED_LOCAL_TTS_MODEL
             if self._provider_type == "local"
             else RECOMMENDED_OPENAI_TTS_MODEL
+        )
+
+    def _effective_model(self) -> str:
+        """
+        Return the model the next request uses.
+
+        A retired speech-endpoint model is spoken by the Realtime model from
+        its shutdown date (or once OpenAI already rejects it), so a provider
+        nobody reconfigured keeps speaking (Repairs says so beforehand).
+        """
+        model = self._configured_model()
+        if not self._calls_openai:
+            return model
+        retirement = retirement_for(model, RETIRED_OPENAI_TTS_MODELS)
+        if retirement is None:
+            return model
+        if self._speech_endpoint_gone or _today() >= retirement.shutdown:
+            self._log_substitution(model, OPENAI_REALTIME_TTS_MODEL)
+            return OPENAI_REALTIME_TTS_MODEL
+        return model
+
+    def _log_substitution(self, saved: str, used: str) -> None:
+        """Log once per entity that a saved setting is replaced at runtime."""
+        if (saved, used) in self._logged_substitutions:
+            return
+        self._logged_substitutions.add((saved, used))
+        LOGGER.warning(
+            "%s: OpenAI no longer serves %r; speaking with %r instead. "
+            "Reconfigure the TTS provider to choose it yourself",
+            self.entity_id,
+            saved,
+            used,
         )
 
     def _configured_voice(self) -> str:
@@ -581,7 +678,13 @@ class HGATtsEntity(TextToSpeechEntity):
         configured = self._configured_voice()
         if self._provider_type != "openai":
             return [Voice(configured, configured)]
-        voices = [Voice(name.lower(), name) for name in OPENAI_TTS_VOICES]
+        names = OPENAI_TTS_VOICES
+        if _is_realtime(self._calls_openai, self._effective_model()):
+            configured = _realtime_voice(configured)
+            names = tuple(
+                name for name in names if name.lower() in OPENAI_REALTIME_TTS_VOICES
+            )
+        voices = [Voice(name.lower(), name) for name in names]
         voices.sort(key=lambda voice: voice.voice_id != configured)
         if voices[0].voice_id != configured:
             voices.insert(0, Voice(configured, configured))
@@ -601,7 +704,7 @@ class HGATtsEntity(TextToSpeechEntity):
         """Return ``(extension, kwargs)`` for ``client.audio.speech.create``."""
         provider_type = self._provider_type
         model_settings = self._model_settings()
-        model_name = self._configured_model()
+        model_name = self._effective_model()
         supported = (
             TTS_LOCAL_RESPONSE_FORMATS
             if provider_type == "local"
@@ -623,7 +726,10 @@ class HGATtsEntity(TextToSpeechEntity):
         if (
             isinstance(instructions, str)
             and instructions
-            and _wants_instructions(provider_type, model_name)
+            and (
+                _wants_instructions(provider_type, model_name)
+                or _is_realtime(self._calls_openai, model_name)
+            )
         ):
             request["instructions"] = instructions
         return extension, request
@@ -804,6 +910,8 @@ class HGATtsEntity(TextToSpeechEntity):
             msg = f"TTS {err} for {self.entity_id}"
             raise HomeAssistantError(msg) from err
         extension, request = self._build_request(message, options)
+        if _is_realtime(self._calls_openai, request["model"]):
+            return await self._synthesize_realtime(connection, request)
         connection.apply_to_request(request)
 
         try:
@@ -814,16 +922,64 @@ class HGATtsEntity(TextToSpeechEntity):
             LOGGER.warning("TTS authentication failed for %s", self.entity_id)
             msg = f"TTS authentication failed for {self.entity_id}"
             raise HomeAssistantError(msg) from err
+        except NotFoundError as err:
+            if (
+                self._calls_openai
+                and not self._speech_endpoint_gone
+                and retirement_for(request["model"], RETIRED_OPENAI_TTS_MODELS)
+            ):
+                # OpenAI's shutdown day can start before the local date
+                # turns; this entity uses the Realtime model from now on.
+                self._speech_endpoint_gone = True
+                return await self._synthesize(message, options)
+            self._raise_request_failed(err)
         except OpenAIError as err:
-            LOGGER.warning("TTS request failed for %s: %s", self.entity_id, err)
-            msg = f"TTS request failed for {self.entity_id}: {err}"
-            if echoes_request_headers(err):
-                # Its causes repeat a rejected header, the API key, and a
-                # caller logging this with its traceback would print them.
-                raise HomeAssistantError(msg) from None
-            raise HomeAssistantError(msg) from err
+            self._raise_request_failed(err)
 
         if not audio:
             msg = f"TTS backend returned no audio for {self.entity_id}"
             raise HomeAssistantError(msg)
         return extension, audio
+
+    def _raise_request_failed(self, err: OpenAIError) -> NoReturn:
+        """Log a failed speech request and raise it as a HomeAssistantError."""
+        LOGGER.warning("TTS request failed for %s: %s", self.entity_id, err)
+        msg = f"TTS request failed for {self.entity_id}: {err}"
+        if echoes_request_headers(err):
+            # Its causes repeat a rejected header, the API key, and a
+            # caller logging this with its traceback would print them.
+            raise HomeAssistantError(msg) from None
+        raise HomeAssistantError(msg) from err
+
+    async def _synthesize_realtime(
+        self, connection: Any, request: Mapping[str, Any]
+    ) -> tuple[str, bytes]:
+        """Speak one request through the Realtime API; always WAV."""
+        model = str(request["model"])
+        asked = str(request["voice"])
+        voice = _realtime_voice(asked)
+        if voice.lower() != asked.strip().lower():
+            self._log_substitution(f"voice {asked}", f"voice {voice}")
+        speed = float(request.get("speed", TTS_SPEED_DEFAULT))
+        speed = min(max(speed, TTS_SPEED_MIN), OPENAI_REALTIME_TTS_SPEED_MAX)
+        try:
+            client = self._get_client(connection.api_key, connection.base_url)
+            audio = await async_realtime_speech(
+                client,
+                RealtimeSpeech(
+                    model=model,
+                    voice=voice,
+                    speed=speed,
+                    text=str(request["input"]),
+                    style=request.get("instructions"),
+                ),
+            )
+        except RealtimeSpeechError as err:
+            if err.auth:
+                LOGGER.warning("TTS authentication failed for %s", self.entity_id)
+                msg = f"TTS authentication failed for {self.entity_id}"
+            else:
+                LOGGER.warning("TTS request failed for %s: %s", self.entity_id, err)
+                msg = f"TTS request failed for {self.entity_id}: {err}"
+            raise HomeAssistantError(msg) from err
+        return "wav", audio

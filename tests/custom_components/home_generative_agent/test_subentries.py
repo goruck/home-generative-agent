@@ -614,8 +614,8 @@ async def test_tts_provider_flow_reuses_openai_provider(hass: HomeAssistant) -> 
         {"openai_provider_subentry_id": "openai1", "api_key": "ignored"}
     )
     assert third.get("type") == "form"
-    assert _schema_marker(third, "model_name").default() == "gpt-4o-mini-tts"
-    assert _schema_marker(third, "voice").default() == "alloy"
+    assert _schema_marker(third, "model_name").default() == "gpt-realtime-2.1-mini"
+    assert _schema_marker(third, "voice").default() == "marin"
 
     # Display-cased voice (as the entity itself advertises it) is normalized.
     result = await flow.async_step_model(
@@ -671,7 +671,7 @@ async def test_tts_provider_flow_uses_separate_key(
     # runtime, not the flow, decides whether the model accepts them).
     assert data["model"] == {
         "model_name": "tts-1",
-        "voice": "alloy",
+        "voice": "marin",
         "speed": 1.0,
         "instructions": "Warm and slow.",
     }

@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "模型、声音和高级选项",
-          "description": "选择模型和声音，以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-01-06 停用其全部语音模型（gpt-4o-mini-tts、tts-1、tts-1-hd），OpenAI 类型的提供方自该日起将无法发声。Local 类型的提供方不受影响。",
+          "description": "选择模型和声音，以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-01-06 停用其语音模型 gpt-4o-mini-tts、tts-1 和 tts-1-hd。自该日起，仍保存其中某个模型的提供方将改用 gpt-realtime-2.1-mini 发声。Local 类型的提供方不受影响。",
           "data": {
             "model_name": "模型",
             "voice": "声音类型",
@@ -206,9 +206,9 @@
             "instructions": "声音要求（可选）"
           },
           "data_description": {
-            "voice": "OpenAI：alloy、ash、ballad、cedar、coral、echo、fable、marin、nova、onyx、sage、shimmer 或 verse。本地：服务器模型提供的声音 ID，例如 Kokoro 的 af_heart。",
-            "speed": "播放速度倍数，0.25 到 4.0。1.0 为正常速度。",
-            "instructions": "声音听起来应该是什么样，例如语气或节奏。仅 OpenAI 的 gpt-4o-mini-tts 模型使用，其他模型会忽略。"
+            "voice": "OpenAI gpt-realtime-2.1-mini：alloy、ash、ballad、cedar、coral、echo、marin、sage、shimmer 或 verse（marin 和 cedar 效果最好；fable、nova 和 onyx 将以 marin 朗读）。较早的 OpenAI 模型另有 fable、nova 和 onyx。本地：服务器模型提供的声音 ID，例如 Kokoro 的 af_heart。",
+            "speed": "播放速度倍数，0.25 到 4.0。1.0 为正常速度。gpt-realtime-2.1-mini 最快为 1.5。",
+            "instructions": "声音听起来应该是什么样，例如语气或节奏。仅 OpenAI 的 gpt-realtime-2.1-mini 和 gpt-4o-mini-tts 模型使用，其他模型会忽略。"
           }
         }
       },
@@ -662,12 +662,8 @@
       "description": "以下功能运行在 OpenAI 兼容服务器上，所用模型名称属于 OpenAI 将在所示日期停用（或已停用）的模型：\n\n{features}\n\n如果该服务器会把请求转发给 OpenAI（例如 LiteLLM 或 OpenRouter），那么从该日期起，它对这些模型的请求都会失败。Home Generative Agent 无法从这里判断。如果服务器用这个名称提供的是它自己的模型，则不受影响；Azure OpenAI 也有自己的停用日期。\n\n每一行依次列出功能、当前使用的模型、应改选的 OpenAI 模型以及 OpenAI 的停用日期。如果服务器会转发给 OpenAI，请打开 **设置 → 设备与服务 → Home Generative Agent**，逐个打开所列功能（例如 **Conversation**），并选择箭头后面的模型（使用你的服务器为它起的名称）。OpenAI Compatible 类型的提供方始终使用 Chat Completions，而 GPT-6 模型进行带推理的工具调用需要 OpenAI 的 Responses API，因此 **Conversation** 可能需要使用 **OpenAI** 类型的提供方。如果服务器不会转发给 OpenAI，请选择 **忽略**。当兼容服务器上不再有功能使用这些模型名称时，此问题会自动清除。"
     },
     "retired_openai_tts_model": {
-      "title": "某个文字转语音提供方使用的 OpenAI 语音模型即将被 OpenAI 停用",
-      "description": "从所示日期起，OpenAI 会拒绝对这些语音模型的所有请求，以下文字转语音提供方将无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 的停用日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要让语音继续工作，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有调用 OpenAI 的 TTS 提供方使用这些模型，此问题会立即清除。"
-    },
-    "retired_openai_tts_model_shut_down": {
-      "title": "某个文字转语音提供方的 OpenAI 语音模型已停用：它无法发声",
-      "description": "OpenAI 已停用这些语音模型，并拒绝对它们的所有请求，因此以下文字转语音提供方无法发声：\n\n{features}\n\n每一行依次列出 TTS 提供方、它使用的模型以及 OpenAI 停用它的日期。OpenAI 的替代模型只能通过其 Realtime API 使用，而 Home Generative Agent 的文字转语音目前尚不支持，因此没有其他 OpenAI 模型可供改选。\n\n要恢复语音，请打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个类型为 **Local** 的 TTS 提供方（例如运行 Kokoro 的 Speaches 服务器），并在 **设置 → 语音助手** 中，为每个使用所列提供方的 Assist 管道选择它。然后删除所列的每个提供方（在 Home Generative Agent 中打开它并选择 **删除**）。一旦不再有调用 OpenAI 的 TTS 提供方使用这些模型，此问题会立即清除。"
+      "title": "某个文字转语音提供方使用了 OpenAI 即将停用的语音模型",
+      "description": "从所示日期起，OpenAI 将拒绝对这些语音模型的所有请求：\n\n{features}\n\n每一行列出 TTS 提供方、其保存的模型、替代模型以及 OpenAI 的停用日期。从该日期起，Home Generative Agent 会改用替代模型朗读，因此语音仍可正常工作。替代模型的计费方式不同，且没有 Fable、Nova 和 Onyx 音色：使用这些音色的提供方将改用 Marin 朗读。\n\n如需现在切换或自行选择音色，请打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每个 TTS 提供方，并选择箭头后所示的模型。当不再有调用 OpenAI 的 TTS 提供方保存这些模型时，此问题会自动清除。"
     }
   }
 }
