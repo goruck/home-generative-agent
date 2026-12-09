@@ -558,8 +558,9 @@ The same rules screen two surfaces: direct tool calls from the conversation agen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-4o-mini-tts` | Default OpenAI speech model for the TTS provider. Supported values: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`, all shut down by OpenAI on 2027-01-06. |
-| `RECOMMENDED_OPENAI_TTS_VOICE` | `voice` | `alloy` | Default OpenAI voice; any of the 13 built-in voices in `OPENAI_TTS_VOICES` can be chosen, and the configured one leads the Assist pipeline's voice list. |
+| `RECOMMENDED_OPENAI_TTS_MODEL` | `model_name` | `gpt-realtime-2.1-mini` (`OPENAI_REALTIME_TTS_MODEL`) | Default OpenAI model for the TTS provider, spoken through the Realtime API (`core/realtime_tts.py`). Also offered: `gpt-4o-mini-tts`, `tts-1`, `tts-1-hd`, shut down by OpenAI on 2027-01-06; from that date a provider with one of them saved is spoken by `OPENAI_REALTIME_TTS_MODEL`. Any model starting with `OPENAI_REALTIME_TTS_MODEL_PREFIX` (`gpt-realtime`) goes through the Realtime API. |
+| `RECOMMENDED_OPENAI_TTS_VOICE` | `voice` | `marin` (`OPENAI_REALTIME_TTS_FALLBACK_VOICE`) | Default OpenAI voice; the configured one leads the Assist pipeline's voice list. `OPENAI_TTS_VOICES` lists all 13 built-in voices; `OPENAI_REALTIME_TTS_VOICES` the 10 the Realtime API has. Another saved voice is spoken as `marin` on a Realtime model, except a custom voice id (`OPENAI_CUSTOM_VOICE_PREFIX`, `voice_`). |
+| `OPENAI_REALTIME_TTS_SPEED_MAX` | `const.py` | `1.5` | The Realtime API's top output speed; a faster saved speed (the form allows `TTS_SPEED_MAX`) is clamped to it. |
 | `RECOMMENDED_LOCAL_TTS_MODEL` | `model_name` | `speaches-ai/Kokoro-82M-v1.0-ONNX` | Default model for a local OpenAI-compatible TTS server (Speaches). Any model ID the server serves can be typed in. |
 | `RECOMMENDED_LOCAL_TTS_VOICE` | `voice` | `af_heart` | Default voice for the local model. |
 | `TTS_SPEED_DEFAULT` | `speed` | `1.0` (range `TTS_SPEED_MIN`–`TTS_SPEED_MAX`, 0.25–4.0) | Playback speed multiplier; the default is not sent to the backend. |

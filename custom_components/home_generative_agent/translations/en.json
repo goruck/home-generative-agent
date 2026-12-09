@@ -198,7 +198,7 @@
         },
         "model": {
           "title": "Model, voice & advanced options",
-          "description": "Select a model and voice, and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down all of its speech models (gpt-4o-mini-tts, tts-1, tts-1-hd) on 2027-01-06, and a provider of type OpenAI stops speaking on that date. Local providers are not affected.",
+          "description": "Select a model and voice, and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down its speech models gpt-4o-mini-tts, tts-1 and tts-1-hd on 2027-01-06. From that date a provider that still has one of them saved speaks with gpt-realtime-2.1-mini instead. Local providers are not affected.",
           "data": {
             "model_name": "Model",
             "voice": "Voice",
@@ -206,9 +206,9 @@
             "instructions": "Voice instructions (optional)"
           },
           "data_description": {
-            "voice": "OpenAI: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova, onyx, sage, shimmer, or verse. Local: a voice id the server's model provides, e.g. af_heart for Kokoro.",
-            "speed": "Playback speed multiplier, 0.25 to 4.0. 1.0 is normal speed.",
-            "instructions": "How the voice should sound, e.g. tone or pacing. Used only by OpenAI gpt-4o-mini-tts models; ignored elsewhere."
+            "voice": "OpenAI gpt-realtime-2.1-mini: alloy, ash, ballad, cedar, coral, echo, marin, sage, shimmer, or verse (marin and cedar sound best; fable, nova and onyx are spoken as marin). The older OpenAI models also have fable, nova and onyx. Local: a voice id the server's model provides, e.g. af_heart for Kokoro.",
+            "speed": "Playback speed multiplier, 0.25 to 4.0. 1.0 is normal speed. gpt-realtime-2.1-mini goes no faster than 1.5.",
+            "instructions": "How the voice should sound, e.g. tone or pacing. Used only by the OpenAI models gpt-realtime-2.1-mini and gpt-4o-mini-tts; ignored elsewhere."
           }
         }
       },
@@ -644,11 +644,7 @@
     },
     "retired_openai_tts_model": {
       "title": "A text-to-speech provider uses an OpenAI speech model that OpenAI is shutting down",
-      "description": "On the date shown, OpenAI starts rejecting every request to these speech models, and these text-to-speech providers stop speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and OpenAI's shutdown date. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo keep speech working, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider that calls OpenAI uses these models."
-    },
-    "retired_openai_tts_model_shut_down": {
-      "title": "A text-to-speech provider's OpenAI speech model has been shut down: it is not speaking",
-      "description": "OpenAI has shut these speech models down and now rejects every request to them, so these text-to-speech providers are not speaking:\n\n{features}\n\nEach line names the TTS provider, the model it uses, and the date OpenAI shut it down. OpenAI's replacement runs only on its Realtime API, which Home Generative Agent's text-to-speech does not use yet, so there is no other OpenAI model to pick.\n\nTo restore speech, open **Settings → Devices & services → Home Generative Agent**, add a TTS provider of type **Local** (for example a Speaches server with Kokoro), and select it under **Settings → Voice assistants** in each Assist pipeline that uses the providers listed. Then delete each provider listed (open it under Home Generative Agent and choose **Delete**). This issue clears as soon as no TTS provider that calls OpenAI uses these models."
+      "description": "On the date shown, OpenAI starts rejecting every request to these speech models:\n\n{features}\n\nEach line names the TTS provider, the model it has saved, the model that replaces it, and OpenAI's shutdown date. From that date, Home Generative Agent speaks with the replacement model instead, so speech keeps working. The replacement is priced differently, and it has no Fable, Nova or Onyx voice: a provider with one of those is spoken with Marin.\n\nTo switch now, or to pick the voice yourself, open **Settings → Devices & services → Home Generative Agent**, open each TTS provider listed, and pick the model shown after the arrow. This issue clears as soon as no TTS provider that calls OpenAI has these models saved."
     }
   }
 }

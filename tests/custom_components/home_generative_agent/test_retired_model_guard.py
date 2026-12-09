@@ -28,6 +28,7 @@ from custom_components.home_generative_agent.const import (
     CONF_FEATURE_MODEL_NAME,
     DOMAIN,
     MODEL_CATEGORY_SPECS,
+    OPENAI_REALTIME_TTS_MODEL,
     SUBENTRY_TYPE_TTS_PROVIDER,
     SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
     TTS_MODEL_OPENAI_SUPPORTED,
@@ -299,11 +300,14 @@ def test_compatible_pickers_offer_their_own_default(category: str) -> None:
 
 def test_every_offered_tts_model_is_covered() -> None:
     """All three speech models shut down; none may slip past the TTS notice."""
-    for model in get_args(TTS_MODEL_OPENAI_SUPPORTED):
+    offered = set(get_args(TTS_MODEL_OPENAI_SUPPORTED))
+    assert OPENAI_REALTIME_TTS_MODEL in offered
+    assert retirement_for(OPENAI_REALTIME_TTS_MODEL, RETIRED_OPENAI_TTS_MODELS) is None
+    for model in offered - {OPENAI_REALTIME_TTS_MODEL}:
         retirement = retirement_for(model, RETIRED_OPENAI_TTS_MODELS)
         assert retirement is not None
         assert retirement.shutdown == TTS
-        assert retirement.replacement is None
+        assert retirement.replacement == OPENAI_REALTIME_TTS_MODEL
 
 
 def test_tts_and_chat_tables_do_not_read_each_other() -> None:
@@ -358,10 +362,12 @@ def test_saved_tts_models_reads_only_openai_tts_providers() -> None:
             ],
         ),
     )
+    # A provider with no saved model speaks the current default, which is
+    # not retiring.
     assert sorted(saved_tts_models(entry)) == [
-        ("Defaulted", "gpt-4o-mini-tts"),
+        ("Defaulted", OPENAI_REALTIME_TTS_MODEL),
         ("Picked", "tts-1"),
-        ("Untyped", "gpt-4o-mini-tts"),
+        ("Untyped", OPENAI_REALTIME_TTS_MODEL),
     ]
 
 
@@ -578,7 +584,7 @@ async def test_ids_the_tables_no_longer_name_are_cleared(
 
 @pytest.mark.asyncio
 async def test_a_tts_provider_gets_its_own_issue(hass: HomeAssistant) -> None:
-    """No model to pick, so its own text; and its own id next to a chat one."""
+    """Its own text and id next to a chat one, naming the Realtime model."""
     with _at(dt.date(2026, 12, 1)):
         next_date = async_sync_retired_model_issue(
             hass, ENTRY_ID, GPT5_CONVERSATION, PROVIDERS, TTS_ON_OPENAI
@@ -590,25 +596,48 @@ async def test_a_tts_provider_gets_its_own_issue(hass: HomeAssistant) -> None:
     assert issue is not None
     assert issue.severity == ir.IssueSeverity.WARNING
     assert issue.translation_key == ISSUE_RETIRED_OPENAI_TTS_MODEL
-    assert _placeholder(issue) == "- **TTS - OpenAI**: `gpt-4o-mini-tts` (2027-01-06)"
+    assert _placeholder(issue) == (
+        "- **TTS - OpenAI**: `gpt-4o-mini-tts` → `gpt-realtime-2.1-mini` (2027-01-06)"
+    )
     assert "gpt-4o-mini-tts" not in _placeholder(_issue(hass, _warning(GPT5)))
 
 
 @pytest.mark.asyncio
-async def test_the_tts_issue_turns_to_an_error_on_its_date(
+async def test_the_tts_issue_stays_a_warning_after_its_date(
     hass: HomeAssistant,
 ) -> None:
+    """Speech goes on with the Realtime model, so it never says "not speaking"."""
     with _at(TTS):
         next_date = async_sync_retired_model_issue(
             hass, ENTRY_ID, {}, PROVIDERS, TTS_ON_OPENAI
         )
 
     assert next_date is None
-    assert _present(hass) == {_tts_error()}
-    issue = _issue(hass, _tts_error())
+    assert _present(hass) == {_tts_warning()}
+    issue = _issue(hass, _tts_warning())
     assert issue is not None
-    assert issue.severity == ir.IssueSeverity.ERROR
-    assert issue.translation_key == ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN
+    assert issue.severity == ir.IssueSeverity.WARNING
+
+
+@pytest.mark.asyncio
+async def test_an_error_from_an_older_release_is_deleted(
+    hass: HomeAssistant,
+) -> None:
+    """3.46.1 raised the TTS error on the date; this release replaces it."""
+    stale = f"{ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN}_20270106_01234567_{ENTRY_ID}"
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        stale,
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
+    )
+    with _at(dt.date(2027, 1, 7)):
+        async_sync_retired_model_issue(hass, ENTRY_ID, {}, PROVIDERS, TTS_ON_OPENAI)
+
+    assert _issue(hass, stale) is None
+    assert _present(hass) == {_tts_warning()}
 
 
 TTS_ENTRY_ID = "entry-tts"
@@ -643,10 +672,10 @@ def _tts_present(hass: HomeAssistant) -> set[str]:
 
 
 @pytest.mark.asyncio
-async def test_a_loaded_entry_moves_tts_then_chat_to_their_errors(
+async def test_a_loaded_entry_keeps_tts_a_warning_and_moves_chat_to_its_error(
     hass: HomeAssistant,
 ) -> None:
-    """The timer re-arms across kinds: Jan 6 for speech, then Jan 14 for chat."""
+    """Only the chat date arms the timer; the TTS warning outlives Jan 6."""
     tts_entry = _tts_entry(hass)
     features = _features(_feature("conversation", "openai1", "gpt-4o"))
     with _at(dt.date(2026, 12, 20)):
@@ -655,11 +684,11 @@ async def test_a_loaded_entry_moves_tts_then_chat_to_their_errors(
     assert _issue(hass, _warning(GPT4O, TTS_ENTRY_ID)) is not None
 
     await _fire(hass, TTS)
-    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
     assert _issue(hass, _warning(GPT4O, TTS_ENTRY_ID)) is not None
 
     await _fire(hass, GPT4O)
-    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
     assert _issue(hass, _error(GPT4O, TTS_ENTRY_ID)) is not None
     await tts_entry._async_process_on_unload(hass)
 
@@ -782,15 +811,15 @@ async def test_a_failed_sync_is_retried_on_the_next_change(
 
 
 @pytest.mark.asyncio
-async def test_after_the_dates_deleting_tts_drops_only_its_error(
+async def test_after_the_dates_deleting_tts_drops_only_its_warning(
     hass: HomeAssistant,
 ) -> None:
-    """Past both dates: the TTS error goes with its provider, the chat one stays."""
+    """Past both dates: the TTS warning goes with its provider, the chat error stays."""
     tts_entry = _tts_entry(hass)
     late = dt.date(2027, 1, 7)
     with _at(late):
         async_setup_retired_model_issue(hass, tts_entry, _reader(GPT5_CONVERSATION))
-    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
     assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is not None
 
     with _at(late):
@@ -810,7 +839,7 @@ async def test_unload_keeps_the_errors_and_clear_drops_them(
     with _at(late):
         async_setup_retired_model_issue(hass, tts_entry, _reader(GPT5_CONVERSATION))
     await tts_entry._async_process_on_unload(hass)
-    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
     assert _issue(hass, _error(GPT5, TTS_ENTRY_ID)) is not None
 
     async_clear_retired_model_issue(hass, TTS_ENTRY_ID)
@@ -861,22 +890,22 @@ async def test_a_fault_at_the_shutdown_timer_retries_later(
         if fail["on"]:
             msg = "malformed subentry"
             raise RuntimeError(msg)
-        return _reader({})(e)
+        return _reader(_features(_feature("conversation", "openai1", "gpt-4o")))(e)
 
     with _at(dt.date(2026, 12, 15)):
         async_setup_retired_model_issue(hass, tts_entry, _read)
     fail["on"] = True
-    await _fire(hass, TTS)
+    await _fire(hass, GPT4O)
     assert "Could not re-check features for retired OpenAI models" in caplog.text
-    assert _tts_present(hass) == {_tts_warning(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _warning(GPT4O, TTS_ENTRY_ID)) is not None
 
     fail["on"] = False
-    with _at(TTS):
+    with _at(GPT4O):
         async_fire_time_changed(
-            hass, dt_util.start_of_local_day(TTS) + dt.timedelta(hours=1, seconds=2)
+            hass, dt_util.start_of_local_day(GPT4O) + dt.timedelta(hours=1, seconds=2)
         )
         await hass.async_block_till_done()
-    assert _tts_present(hass) == {_tts_error(TTS, TTS_ENTRY_ID)}
+    assert _issue(hass, _error(GPT4O, TTS_ENTRY_ID)) is not None
     await tts_entry._async_process_on_unload(hass)
 
 
@@ -984,7 +1013,6 @@ async def test_unload_cancels_the_shutdown_timer(
         ISSUE_RETIRED_OPENAI_MODEL,
         ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
         ISSUE_RETIRED_OPENAI_TTS_MODEL,
-        ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
         ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL,
         ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL_SHUT_DOWN,
         ISSUE_RETIRED_OPENAI_MODEL_PROXY,

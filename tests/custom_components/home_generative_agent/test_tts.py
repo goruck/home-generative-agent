@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import datetime as dt
 import struct
 import traceback
 from types import MappingProxyType, SimpleNamespace
@@ -15,7 +16,7 @@ import pytest
 from homeassistant.components.tts import ATTR_PREFERRED_FORMAT, ATTR_VOICE
 from homeassistant.components.tts.entity import TTSAudioRequest
 from homeassistant.exceptions import HomeAssistantError
-from openai import AuthenticationError, Omit, OpenAIError
+from openai import AuthenticationError, NotFoundError, Omit, OpenAIError
 from openai._models import FinalRequestOptions
 
 from custom_components.home_generative_agent import tts as hga_tts
@@ -26,6 +27,10 @@ from custom_components.home_generative_agent.const import (
     CONF_TTS_SPEED,
     CONF_TTS_VOICE,
     LOCAL_KEYLESS_API_KEY,
+    OPENAI_REALTIME_TTS_FALLBACK_VOICE,
+    OPENAI_REALTIME_TTS_MODEL,
+    OPENAI_REALTIME_TTS_SPEED_MAX,
+    OPENAI_REALTIME_TTS_VOICES,
     OPENAI_TTS_VOICES,
     RECOMMENDED_LOCAL_TTS_MODEL,
     RECOMMENDED_LOCAL_TTS_VOICE,
@@ -35,6 +40,11 @@ from custom_components.home_generative_agent.const import (
     SUBENTRY_TYPE_TTS_PROVIDER,
 )
 from custom_components.home_generative_agent.core import openai_endpoint
+from custom_components.home_generative_agent.core.realtime_tts import (
+    RealtimeSpeech,
+    RealtimeSpeechError,
+    pcm16_wav,
+)
 from custom_components.home_generative_agent.tts import HGATtsEntity
 
 if TYPE_CHECKING:
@@ -92,6 +102,19 @@ class _FakeEntry:
         self.subentries = subentries
 
 
+# Most tests here exercise the speech endpoint, so an OpenAI entity saves this
+# model unless the test passes its own; the clock is pinned before its
+# shutdown date (pinned_today) so they keep testing it after that date.
+SPEECH_MODEL = "gpt-4o-mini-tts"
+BEFORE_SHUTDOWN = dt.date(2026, 12, 15)
+
+
+@pytest.fixture(autouse=True)
+def pinned_today(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the TTS platform's date before the speech models shut down."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: BEFORE_SHUTDOWN)
+
+
 def _make_entity(
     settings: dict[str, Any] | None = None,
     model: dict[str, Any] | None = None,
@@ -99,6 +122,8 @@ def _make_entity(
     provider_type: str = "openai",
 ) -> tuple[HGATtsEntity, _FakeEntry]:
     """Build a TTS entity backed by fake subentries."""
+    if provider_type == "openai":
+        model = {CONF_TTS_MODEL_NAME: SPEECH_MODEL, **(model or {})}
     subentries: dict[str, _FakeSubentry] = {
         "tts_1": _FakeSubentry(
             SUBENTRY_TYPE_TTS_PROVIDER,
@@ -272,7 +297,11 @@ async def test_client_rebuilt_when_api_key_changes(patched_client: Any) -> None:
     entity, entry = _make_entity()
     await _speak(entity)
     entry.subentries["tts_1"].reconfigure(
-        {"provider_type": "openai", "settings": {"api_key": "key-2"}, "model": {}}
+        {
+            "provider_type": "openai",
+            "settings": {"api_key": "key-2"},
+            "model": {CONF_TTS_MODEL_NAME: SPEECH_MODEL},
+        }
     )
     await _speak(entity)
     assert [k["api_key"] for k in patched_client["kwargs"]] == ["key-1", "key-2"]
@@ -1042,7 +1071,10 @@ def test_openai_custom_voice_is_offered_first() -> None:
 
 def test_openai_defaults() -> None:
     """Default options and model fall back to the recommended OpenAI values."""
-    entity, _ = _make_entity()
+    entity, entry = _make_entity()
+    entry.subentries["tts_1"].reconfigure(
+        {"provider_type": "openai", "settings": {"api_key": "key-1"}, "model": {}}
+    )
     assert entity.default_options == {
         ATTR_VOICE: RECOMMENDED_OPENAI_TTS_VOICE,
         ATTR_PREFERRED_FORMAT: "mp3",
@@ -1090,3 +1122,203 @@ async def test_setup_entry_adds_one_entity_per_tts_subentry() -> None:
     entities, subentry_id = added[0]
     assert subentry_id == "tts_1"
     assert isinstance(entities[0], HGATtsEntity)
+
+
+# --------------------------------------------------------------- realtime
+
+REALTIME_SAMPLES = b"\x10\x00" * 300
+SHUTDOWN = dt.date(2027, 1, 6)
+
+
+@pytest.fixture
+def realtime_calls(monkeypatch: pytest.MonkeyPatch) -> list[RealtimeSpeech]:
+    """Stub the Realtime API call, recording each request."""
+    calls: list[RealtimeSpeech] = []
+
+    async def _speech(_client: Any, speech: RealtimeSpeech) -> bytes:
+        calls.append(speech)
+        return pcm16_wav(REALTIME_SAMPLES)
+
+    monkeypatch.setattr(hga_tts, "async_realtime_speech", _speech)
+    return calls
+
+
+def _not_found() -> NotFoundError:
+    request = httpx.Request("POST", "https://api.openai.com/v1/audio/speech")
+    response = httpx.Response(404, request=request)
+    return NotFoundError("model not found", response=response, body=None)  # pyright: ignore[reportArgumentType]  # httpx vs openai 3's httpx2
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_realtime_model_speaks_through_the_realtime_api(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, _ = _make_entity(
+        model={CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL, CONF_TTS_VOICE: "cedar"}
+    )
+    (extension, audio), seen = await _speak(entity, message="Hello there.")
+    assert seen == []  # the speech endpoint is never called
+    assert extension == "wav"
+    assert audio == pcm16_wav(REALTIME_SAMPLES)
+    (speech,) = realtime_calls
+    assert speech == RealtimeSpeech(
+        model=OPENAI_REALTIME_TTS_MODEL, voice="cedar", speed=1.0, text="Hello there."
+    )
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_new_openai_providers_default_to_realtime_and_marin(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, entry = _make_entity()
+    entry.subentries["tts_1"].reconfigure(
+        {"provider_type": "openai", "settings": {"api_key": "key-1"}, "model": {}}
+    )
+    await _speak(entity)
+    assert realtime_calls[0].model == OPENAI_REALTIME_TTS_MODEL
+    assert realtime_calls[0].voice == "marin"
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_voice_speed_and_style_are_fitted_to_the_realtime_api(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    """Fable has no Realtime voice; the form allows 4.0 but Realtime stops at 1.5."""
+    entity, _ = _make_entity(
+        model={
+            CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL,
+            CONF_TTS_VOICE: "fable",
+            CONF_TTS_SPEED: 4.0,
+            CONF_TTS_INSTRUCTIONS: "Warm and calm.",
+        }
+    )
+    await _speak(entity)
+    (speech,) = realtime_calls
+    assert speech.voice == OPENAI_REALTIME_TTS_FALLBACK_VOICE
+    assert speech.speed == OPENAI_REALTIME_TTS_SPEED_MAX
+    assert speech.style == "Warm and calm."
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_custom_voice_is_kept_on_the_realtime_api(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, _ = _make_entity(
+        model={
+            CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL,
+            CONF_TTS_VOICE: "voice_1234",
+        }
+    )
+    await _speak(entity)
+    assert realtime_calls[0].voice == "voice_1234"
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_retired_model_switches_to_realtime_on_its_shutdown_date(
+    monkeypatch: pytest.MonkeyPatch,
+    realtime_calls: list[RealtimeSpeech],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A provider nobody reconfigured keeps speaking, and says why once."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: SHUTDOWN)
+    entity, _ = _make_entity(model={CONF_TTS_VOICE: "nova"})
+    _, seen = await _speak(entity)
+    await _speak(entity)
+    assert seen == []
+    assert [s.model for s in realtime_calls] == [OPENAI_REALTIME_TTS_MODEL] * 2
+    assert realtime_calls[0].voice == "marin"
+    assert caplog.text.count("no longer serves 'gpt-4o-mini-tts'") == 1
+    assert caplog.text.count("no longer serves 'voice nova'") == 1
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_retired_model_keeps_the_speech_endpoint_before_its_date(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: "tts-1-hd"})
+    _, seen = await _speak(entity)
+    assert seen[0]["model"] == "tts-1-hd"
+    assert realtime_calls == []
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_404_for_a_retired_model_switches_to_realtime_early(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    """OpenAI's shutdown day can begin before the local date turns."""
+    entity, _ = _make_entity()
+    (extension, _), seen = await _speak(entity, responses=[_not_found()])
+    assert extension == "wav"
+    assert len(seen) == 1
+    assert len(realtime_calls) == 1
+    # From then on, no request to the speech endpoint first.
+    _, seen = await _speak(entity)
+    assert seen == []
+    assert len(realtime_calls) == 2
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_404_from_a_local_server_is_still_an_error(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, _ = _make_local_entity(model={CONF_TTS_MODEL_NAME: "tts-1"})
+    with pytest.raises(HomeAssistantError, match="TTS request failed"):
+        await _speak(entity, responses=[_not_found()])
+    assert realtime_calls == []
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_local_provider_at_openai_switches_too(
+    monkeypatch: pytest.MonkeyPatch, realtime_calls: list[RealtimeSpeech]
+) -> None:
+    """Repairs warns about it, so it gets the same switch."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: SHUTDOWN)
+    entity, _ = _make_local_entity(
+        settings={"base_url": "https://api.openai.com/v1", "api_key": "key-1"},
+        model={CONF_TTS_MODEL_NAME: "tts-1"},
+    )
+    _, seen = await _speak(entity)
+    assert seen == []
+    assert realtime_calls[0].model == OPENAI_REALTIME_TTS_MODEL
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_rejected_realtime_key_is_an_authentication_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _refused(_client: Any, _speech: RealtimeSpeech) -> bytes:
+        msg = "Realtime API refused the connection (HTTP 401)"
+        raise RealtimeSpeechError(msg, auth=True)
+
+    monkeypatch.setattr(hga_tts, "async_realtime_speech", _refused)
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL})
+    with pytest.raises(HomeAssistantError, match="authentication failed"):
+        await _speak(entity)
+
+
+def test_realtime_voices_leave_out_the_speech_only_ones() -> None:
+    """A saved Fable is spoken as Marin, so Marin leads the list."""
+    entity, _ = _make_entity(
+        model={CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL, CONF_TTS_VOICE: "fable"}
+    )
+    voices = entity.async_get_supported_voices("en-US")
+    assert voices is not None
+    assert voices[0].voice_id == "marin"
+    assert {v.voice_id for v in voices} == set(OPENAI_REALTIME_TTS_VOICES)
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_live_reply_streams_realtime_batches_as_one_wav(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL})
+    extension, audio = await _stream(
+        entity, _live("One is short. Two follows. ", "Three ends it.")
+    )
+    assert extension == "wav"
+    _assert_stream_start(audio[0], REALTIME_SAMPLES)
+    assert audio[1:] == [REALTIME_SAMPLES]
+    assert [s.text for s in realtime_calls] == [
+        "One is short.",
+        "Two follows. Three ends it.",
+    ]

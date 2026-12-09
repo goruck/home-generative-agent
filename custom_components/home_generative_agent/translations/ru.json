@@ -192,9 +192,9 @@
             "instructions": "Voice instructions (optional)"
           },
           "data_description": {
-            "voice": "OpenAI: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova, onyx, sage, shimmer, or verse. Local: a voice id the server's model provides, e.g. af_heart for Kokoro.",
-            "speed": "Playback speed multiplier, 0.25 to 4.0. 1.0 is normal speed.",
-            "instructions": "How the voice should sound, e.g. tone or pacing. Used only by OpenAI gpt-4o-mini-tts models; ignored elsewhere."
+            "voice": "OpenAI gpt-realtime-2.1-mini: alloy, ash, ballad, cedar, coral, echo, marin, sage, shimmer, or verse (marin and cedar sound best; fable, nova and onyx are spoken as marin). The older OpenAI models also have fable, nova and onyx. Local: a voice id the server's model provides, e.g. af_heart for Kokoro.",
+            "speed": "Playback speed multiplier, 0.25 to 4.0. 1.0 is normal speed. gpt-realtime-2.1-mini goes no faster than 1.5.",
+            "instructions": "How the voice should sound, e.g. tone or pacing. Used only by the OpenAI models gpt-realtime-2.1-mini and gpt-4o-mini-tts; ignored elsewhere."
           }
         }
       },

@@ -192,9 +192,9 @@
             "instructions": "Ses yönergeleri (isteğe bağlı)"
           },
           "data_description": {
-            "voice": "OpenAI: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova, onyx, sage, shimmer veya verse. Yerel: sunucunun modelinin sağladığı bir ses kimliği, örn. Kokoro için af_heart.",
-            "speed": "Oynatma hızı çarpanı, 0,25 ile 4,0 arası. 1,0 normal hızdır.",
-            "instructions": "Sesin nasıl olması gerektiği, örn. ton veya tempo. Yalnızca OpenAI gpt-4o-mini-tts modelleri kullanır; diğerlerinde yok sayılır."
+            "voice": "OpenAI gpt-realtime-2.1-mini: alloy, ash, ballad, cedar, coral, echo, marin, sage, shimmer veya verse (en iyi marin ve cedar; fable, nova ve onyx marin ile okunur). Eski OpenAI modellerinde ayrıca fable, nova ve onyx vardır. Yerel: sunucunun modelinin sağladığı bir ses kimliği, örn. Kokoro için af_heart.",
+            "speed": "Oynatma hızı çarpanı, 0,25 ile 4,0 arası. 1,0 normal hızdır. gpt-realtime-2.1-mini en fazla 1,5 hızındadır.",
+            "instructions": "Sesin nasıl olması gerektiği, örn. ton veya tempo. Yalnızca OpenAI gpt-realtime-2.1-mini ve gpt-4o-mini-tts modelleri kullanır; diğerlerinde yok sayılır."
           }
         }
       },
