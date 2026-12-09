@@ -20,7 +20,7 @@ import re
 from typing import TYPE_CHECKING, Final, Literal, cast
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
 ANYONE_HOME_PATH: Final = "derived.anyone_home"
 NOT_ANYONE_HOME_PATH: Final = "not derived.anyone_home"
@@ -493,3 +493,160 @@ def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
         for entity_id, device_class in evidence_device_classes(candidate).items()
         if device_class in DIURNAL_DEVICE_CLASSES
     )
+
+
+# Inactivity proposals ("no motion for 24 hours while away") ask to alert on
+# the *absence* of motion, but every motion template fires when motion is
+# detected (issues #1162, #1166). A refusal is the safe failure: the user
+# sees "unsupported" and gets no rule, while a wrong motion rule alerts on
+# the opposite of what was asked. So this check only ever adds refusals to
+# the rule from #1163, never removes one:
+#
+# 1. The #1163 rule, unchanged: negated-motion wording plus a duration.
+#    Models often state the expected baseline ("no motion is expected while
+#    away") when proposing exactly a motion-detected rule, so the negation
+#    alone is not enough.
+# 2. A few phrases where the absence is attached to a motion subject
+#    ("motion sensor stayed off all day", "binary_sensor.hallway_motion
+#    reports no motion"). "No activity" on a motion sensor also needs a time
+#    span, since models write it as a baseline too ("normally there is no
+#    activity from the motion sensor while away, so any motion is
+#    suspicious").
+#
+# The normalizer refuses a proposal that matches part 2 outright when it
+# cites a motion sensor, rather than letting it fall through to a rule about
+# something else it cites (a door, a lock, a temperature sensor);
+# availability, low-battery and staleness proposals keep their own rules
+# (inactivity_route_exempt). Wording that only part 1 matches keeps main's
+# routing: main's rule also matches lock and door proposals that mention a
+# quiet motion sensor ("front door unlocked for 1 hour with no movement
+# inside"), and those keep their rules.
+#
+# Whitespace runs are collapsed before matching, so no pattern backtracks
+# across a long run of spaces.
+#
+# The proposals card mirrors all of this in www/hga-proposals-card.js, and
+# one table of examples runs through both.
+_NEGATED_MOTION_PATTERN: Final = re.compile(
+    r"\b(?:no|without|zero|lack of|absence of)[\s-]+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:motion|movement)\b"
+    r"|\b(?:motion|movement)\s+(?:[\w\u2019']+\s+){0,2}?"
+    r"(?:not|never|\w+n[\u2019']t)\b"
+    r"|(?:\bnot|\bnever|n[\u2019']t)\s+(?:been\s+)?"
+    r"(?:detect|report|sens|see|seen|register|trigger)\w*\s+"
+    r"(?:[\w\u2019']+\s+){0,2}?(?:motion|movement)\b"
+    r"|\binactiv(?:e|ity)\b|\bmotionless\b"
+)
+_INACTIVITY_DURATION_PATTERN: Final = re.compile(
+    r"\b(?:\d+(?:\.\d+)?|an?|one|two|three|four|five|six|eight|ten|twelve"
+    r"|several|many|few|couple(?:\s+of)?)\s*-?\s*"
+    r"(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?)\b"
+    r"|\bsince\s+(?:yesterday|last\s+\w+|this\s+\w+|\d)"
+)
+# A time span without a number, for the "no activity" phrase only; main's
+# rule above keeps its own duration words.
+_INACTIVITY_SPAN_PATTERN: Final = re.compile(
+    r"\ball\s+(?:day|night|week|weekend|morning|afternoon|evening)\b"
+    r"|\btoday\b|\bovernight\b"
+)
+# A motion subject: a token containing a motion word ("motion",
+# "binary_sensor.hallway_motion"), optionally followed by "sensor". A camera
+# entity is not one: its motion is the camera rule's. The motion word sits
+# in a lookahead so the token is scanned once; "[\w.]*motion[\w.]*" took
+# quadratic time on a long run of "motion" (11 s for 24,000 characters).
+_MOTION_SUBJECT = (
+    r"(?<![\w.])(?!camera\.)(?=[\w.]*?(?:motion|movement|occupancy|pir|vmd))"
+    r"[\w.]+(?:\s+sensors?)?"
+)
+# "no activity for 24 hours on the motion sensor"
+_NO_ACTIVITY_PATTERN: Final = re.compile(
+    r"\bno\s+activity\b(?:\s+[\w'.]+){0,6}?\s+(?:on|from|at|by)\s+"
+    rf"(?:(?!(?:camera|cam|video)\b)[\w']+\s+){{0,2}}?{_MOTION_SUBJECT}"
+)
+_ATTACHED_ABSENCE_PATTERN: Final = re.compile(
+    # "motion sensor stayed off all day"
+    rf"{_MOTION_SUBJECT}\s+(?:stayed|remained)\s+"
+    r"(?:off|idle|clear|quiet|inactive)\b"
+    # "binary_sensor.hallway_motion has been idle since the morning"; not
+    # "has been off", which also describes the quiet time before a real
+    # motion alert ("after the motion sensor has been off for 8 hours").
+    rf"|{_MOTION_SUBJECT}\s+(?:has|have)\s+been\s+(?:idle|inactive|quiet)\b"
+    # "binary_sensor.hallway_motion reports no motion"
+    rf"|{_MOTION_SUBJECT}\s+(?:reports|detects|registers|sees)\s+no\s+motion\b"
+    # "notify if no motion is detected in the hallway"
+    r"|\b(?:if|when|whenever|unless)\s+no\s+motion\s+(?:is|was|has\s+been)\s+"
+    r"detected\b"
+)
+# Wording whose own rule an inactivity proposal on a motion sensor keeps:
+# the normalizer's availability, low-battery and staleness routes. Low
+# battery is checked by each caller, which has its own slug-aware signal.
+_INACTIVITY_EXEMPT_TERMS: Final = (
+    "unavailable",
+    "offline",
+    "unreachable",
+    "stale",
+    "not updated",
+    "last seen",
+    "last updated",
+)
+_CANDIDATE_TEXT_FIELDS: Final = ("title", "summary", "pattern", "suggested_type")
+
+
+def _collapse_spaces(text: str) -> str:
+    # str.split() splits on exactly the characters Python's \s matches.
+    return " ".join(text.split())
+
+
+def attached_inactivity_signal(text: str) -> bool:
+    """Return True when lowercased prose ties a lack of motion to a motion sensor."""
+    text = _collapse_spaces(text)
+    return bool(
+        _ATTACHED_ABSENCE_PATTERN.search(text)
+        or (
+            _NO_ACTIVITY_PATTERN.search(text)
+            and (
+                _INACTIVITY_DURATION_PATTERN.search(text)
+                or _INACTIVITY_SPAN_PATTERN.search(text)
+            )
+        )
+    )
+
+
+def inactivity_signal(text: str) -> bool:
+    """Return True when lowercased prose asks to alert on a lack of motion."""
+    collapsed = _collapse_spaces(text)
+    return bool(
+        (
+            _NEGATED_MOTION_PATTERN.search(collapsed)
+            and _INACTIVITY_DURATION_PATTERN.search(collapsed)
+        )
+        or attached_inactivity_signal(collapsed)
+    )
+
+
+def inactivity_route_exempt(text: str) -> bool:
+    """
+    Return True when lowercased prose keeps a non-motion route despite inactivity.
+
+    An unavailable or stale motion sensor "stayed idle all day" too; those
+    proposals keep the availability and staleness rules main gave them
+    instead of the inactivity refusal.
+    """
+    return any(term in text for term in _INACTIVITY_EXEMPT_TERMS)
+
+
+def _candidate_text(candidate: Mapping[str, object]) -> str:
+    # The same text the normalizer reads.
+    return " ".join(
+        str(candidate.get(field, "")) for field in _CANDIDATE_TEXT_FIELDS
+    ).lower()
+
+
+def candidate_inactivity_signal(candidate: Mapping[str, object]) -> bool:
+    """Return True when a discovery candidate asks to alert on a lack of motion."""
+    return inactivity_signal(_candidate_text(candidate))
+
+
+def candidate_attached_inactivity_signal(candidate: Mapping[str, object]) -> bool:
+    """Return True when a candidate ties a lack of motion to a motion sensor."""
+    return attached_inactivity_signal(_candidate_text(candidate))

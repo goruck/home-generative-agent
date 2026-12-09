@@ -3650,3 +3650,217 @@ def test_malformed_stored_lock_candidate_still_keys_issue_1165(
     candidate_key = candidate_semantic_key(candidate)
     assert candidate_key is not None
     assert "entities=lock.front" in candidate_key
+
+
+def _issue_1166_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "hallway_motion_while_away",
+        "title": "Hallway while away",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.hallway_motion].state",
+            "not derived.anyone_home",
+        ],
+    }
+
+
+def test_inactivity_proposal_is_not_keyed_as_motion_issue_1166() -> None:
+    """
+    An inactivity proposal and a motion rule on one sensor stay distinct.
+
+    The normalizer refuses the inactivity proposal, so an active motion rule
+    must not hide it as covered, and it must not suppress a later genuine
+    motion proposal for the same sensor.
+    """
+    inactivity = _issue_1166_candidate(
+        "No motion for 24 hours on binary_sensor.hallway_motion while away."
+    )
+    motion = _issue_1166_candidate(
+        "binary_sensor.hallway_motion detects motion while no one is home."
+    )
+    assert normalize_candidate(inactivity) is None
+    normalized = normalize_candidate(motion)
+    assert normalized is not None
+    rule_key = rule_semantic_key(normalized.as_dict())
+    motion_key = candidate_semantic_key(motion)
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert rule_key is not None
+    assert rule_key == motion_key
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert _effective_dedup_key(inactivity) != _effective_dedup_key(motion)
+    assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
+
+
+def test_subjectless_inactivity_gets_no_semantic_key_issue_1166() -> None:
+    """Inactivity with no motion entity falls back to identity-hash dedup."""
+    candidate = _issue_1166_candidate("No motion for 24 hours while away.")
+    candidate["evidence_paths"] = ["not derived.anyone_home"]
+    assert normalize_candidate(candidate) is None
+    assert candidate_semantic_key(candidate) is None
+
+
+def test_baseline_wording_keeps_the_motion_key_issue_1166() -> None:
+    """A proposal that names the trigger keys like the rule it becomes."""
+    candidate = _issue_1166_candidate(
+        "No motion is expected while away; alert when "
+        "binary_sensor.hallway_motion detects motion."
+    )
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert rule_semantic_key(normalized.as_dict()) == candidate_semantic_key(candidate)
+
+
+def _issue_1166_alarm_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "hallway_motion_alarm_night",
+        "title": "Hallway at night",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=alarm_control_panel.house].state",
+            "entities[entity_id=binary_sensor.hallway_motion].state",
+            "derived.is_night",
+        ],
+    }
+
+
+def test_alarm_route_inactivity_is_not_keyed_as_disarmed_issue_1166() -> None:
+    """On the alarm route, inactivity keys apart from the alarm-motion rule."""
+    motion = _issue_1166_alarm_candidate("Motion at night while the alarm is disarmed.")
+    inactivity = _issue_1166_alarm_candidate(
+        "No motion for 24 hours at night while the alarm is disarmed."
+    )
+    normalized = normalize_candidate(motion)
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_at_night_while_alarm_disarmed"
+    assert normalize_candidate(inactivity) is None
+    rule_key = rule_semantic_key(normalized.as_dict())
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert rule_key is not None
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert inactivity_key != candidate_semantic_key(motion)
+    assert not rule_key_covers_candidate_key(rule_key, inactivity_key)
+
+
+def _alarm_only_candidate(summary: str) -> dict[str, Any]:
+    return {
+        "candidate_id": "alarm_disarmed_while_away",
+        "title": "Alarm disarmed while away",
+        "summary": summary,
+        "pattern": "state_change",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=alarm_control_panel.house].state",
+            "not derived.anyone_home",
+        ],
+    }
+
+
+def test_alarm_only_inactivity_wording_keeps_the_disarmed_key_issue_1166() -> None:
+    """
+    Without a motion entity, "no motion" does not move an alarm proposal's key.
+
+    The normalizer still maps both proposals to alarm_state_mismatch, so they
+    must key alike (#1167 review).
+    """
+    plain = _alarm_only_candidate("The alarm is disarmed while nobody is home.")
+    no_motion = _alarm_only_candidate(
+        "The alarm is disarmed while nobody is home and no motion is detected."
+    )
+    for candidate in (plain, no_motion):
+        normalized = normalize_candidate(candidate)
+        assert normalized is not None
+        assert normalized.template_id == "alarm_state_mismatch"
+    key = candidate_semantic_key(no_motion)
+    assert key is not None
+    assert "predicate=disarmed" in key
+    assert key == candidate_semantic_key(plain)
+
+
+def test_vmd_inactivity_does_not_share_a_motion_key_issue_1166() -> None:
+    """A refused VMD inactivity proposal keys apart from a VMD motion proposal."""
+    inactivity = _issue_1166_candidate("binary_sensor.hall_vmd stayed idle while away.")
+    motion = _issue_1166_candidate("binary_sensor.hall_vmd turns on while away.")
+    for candidate in (inactivity, motion):
+        candidate["evidence_paths"] = [
+            "entities[entity_id=binary_sensor.hall_vmd].state",
+            "not derived.anyone_home",
+        ]
+    assert normalize_candidate(inactivity) is None
+    assert normalize_candidate(motion) is not None
+    inactivity_key = candidate_semantic_key(inactivity)
+    assert inactivity_key is not None
+    assert "predicate=inactivity" in inactivity_key
+    assert inactivity_key != candidate_semantic_key(motion)
+
+
+@pytest.mark.parametrize(
+    "extra_path",
+    [
+        "entities[entity_id=binary_sensor.front_door].state",
+        "entities[entity_id=lock.front_door].state",
+    ],
+)
+def test_inactivity_keys_on_the_motion_sensor_issue_1166(extra_path: str) -> None:
+    """
+    An inactivity proposal citing a door or lock keys as inactivity on the motion sensor.
+
+    The normalizer refuses it before its door and lock routes, so an active
+    door or lock rule must not cover it.
+    """
+    candidate = _issue_1166_candidate(
+        "binary_sensor.hallway_motion stayed off at night while the alarm is "
+        "disarmed and the front door is part of the alarm."
+    )
+    candidate["evidence_paths"] = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.house].state",
+        extra_path,
+        "derived.is_night",
+    ]
+    assert normalize_candidate(candidate) is None
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=motion|predicate=inactivity" in key
+    assert key.endswith("entities=binary_sensor.hallway_motion")
+
+
+def test_mains_alarm_wording_does_not_share_the_disarmed_key_issue_1166() -> None:
+    """Main's inactivity wording on the alarm route keys apart from alarm motion."""
+    evidence = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.house].state",
+        "derived.is_night",
+    ]
+    inactivity = _issue_1166_candidate(
+        "No motion for 24 hours at night while the alarm is disarmed."
+    )
+    motion = _issue_1166_candidate("Motion at night while the alarm is disarmed.")
+    for candidate in (inactivity, motion):
+        candidate["evidence_paths"] = evidence
+    assert normalize_candidate(inactivity) is None
+    assert normalize_candidate(motion) is not None
+    assert candidate_semantic_key(inactivity) != candidate_semantic_key(motion)
+
+
+def test_staleness_wording_beside_a_door_is_still_refused_issue_1166() -> None:
+    """The staleness exemption does not apply when a door route would run first."""
+    candidate = _issue_1166_candidate(
+        "Motion sensor stayed off all day while the alarm is disarmed at night; "
+        "last seen yesterday with the door closed."
+    )
+    candidate["evidence_paths"] = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.home].state",
+        "entities[entity_id=binary_sensor.front_door].state",
+        "derived.is_night",
+    ]
+    assert normalize_candidate(candidate) is None
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=motion|predicate=inactivity" in key

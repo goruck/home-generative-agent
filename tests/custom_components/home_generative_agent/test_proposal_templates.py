@@ -7,6 +7,9 @@ import hashlib
 
 import pytest
 
+from custom_components.home_generative_agent.sentinel.evidence_paths import (
+    inactivity_signal,
+)
 from custom_components.home_generative_agent.sentinel.proposal_templates import (
     _entry_kind,
     _extract_entity_id_from_evidence_path,
@@ -2833,7 +2836,7 @@ def test_issue_1162_inactivity_is_not_a_motion_rule(title: str, summary: str) ->
             "binary_sensor.hallway_motion detects motion while no one is home.",
         ),
         # Wording that states the expected baseline is still a motion rule:
-        # without a duration the absence is not the trigger.
+        # it names the trigger, so the absence is not what it alerts on.
         (
             "Unexpected motion while away",
             (
@@ -2939,6 +2942,79 @@ def test_issue_1162_alarm_motion_routes(night: bool, template_id: str) -> None: 
     normalized = normalize_candidate(motion)
     assert normalized is not None
     assert normalized.template_id == template_id
+
+
+@pytest.mark.parametrize(
+    ("title", "summary"),
+    [
+        (
+            "Hallway quiet while away",
+            "No activity for 24 hours on the motion sensor while away.",
+        ),
+        ("Hallway quiet while away", "Motion sensor stayed off all day while away."),
+        (
+            "Hallway quiet while away",
+            "binary_sensor.hallway_motion reports no motion while nobody is home.",
+        ),
+        (
+            "Hallway quiet while away",
+            "binary_sensor.hallway_motion has been idle since the morning.",
+        ),
+    ],
+)
+def test_issue_1166_inactivity_without_a_duration(title: str, summary: str) -> None:
+    """Inactivity wording needs no duration and no motion word next to it."""
+    result = explain_normalize_candidate(_issue_1162_candidate(title, summary))
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+def test_issue_1166_baseline_with_an_unrelated_duration_stays_refused() -> None:
+    """A baseline plus a duration stays refused, as on main; it fails safe."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(
+            "Unexpected motion while away",
+            (
+                "No motion is expected while away. Alert if motion is detected "
+                "more than 10 minutes after everyone leaves."
+            ),
+        )
+    )
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+def test_issue_1166_camera_rule_wording_stays_refused() -> None:
+    """The camera rule's own wording stays refused, as on main; it fails safe."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(
+            "Motion without camera activity",
+            "Motion sensor active but no camera motion detected within 5 minutes.",
+            ("camera_activity[entity_id=camera.hallway]",),
+        )
+    )
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("no motion for 24 hours", True),
+        # No duration and no attached motion subject: left as on main.
+        ("motion hasn\u2019t been detected today", False),
+        ("the hallway sensor has been quiet", False),
+        ("no motion expected; alert when the sensor detects motion", False),
+        ("no motion expected. motion sensor active at night", False),
+        # A negated trigger is part of the inactivity wording.
+        ("alert if motion is not detected for an hour", True),
+        ("sensor does not detect motion for 2 hours", True),
+        ("no camera activity when motion is detected", False),
+        ("motion detected while away", False),
+    ],
+)
+def test_issue_1166_inactivity_signal(text: str, expected: bool) -> None:  # noqa: FBT001
+    assert inactivity_signal(text) is expected
 
 
 def test_issue_518_open_entry_prose_stays_unsupported() -> None:
@@ -4460,3 +4536,138 @@ def test_the_unit_is_kept_only_for_a_power_sensor(
     assert normalized is not None
     assert normalized.template_id == "sensor_threshold_condition"
     assert "threshold_unit" not in normalized.params
+
+
+@pytest.mark.parametrize(
+    ("summary", "extra_paths"),
+    [
+        # A temperature, illuminance or power sensor beside the motion sensor
+        # used to route to a baseline or time-of-day rule on that sensor.
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.living_temperature].state",),
+        ),
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.hallway_motion_illuminance].state",),
+        ),
+        (
+            "The hallway motion sensor stayed off while nobody is home.",
+            ("entities[entity_id=sensor.washer_power].state",),
+        ),
+        # An alarm and a door used to route to alarm_disarmed_open_entry.
+        (
+            (
+                "binary_sensor.hallway_motion stayed off at night while the alarm "
+                "is disarmed; front door contact included for context."
+            ),
+            (
+                "entities[entity_id=alarm_control_panel.house].state",
+                "entities[entity_id=binary_sensor.front_door].state",
+                "derived.is_night",
+            ),
+        ),
+        # A lock used to route to a lock-duration rule.
+        (
+            (
+                "binary_sensor.hallway_motion has been idle since midnight while the "
+                "alarm is disarmed and the front door lock is engaged."
+            ),
+            (
+                "entities[entity_id=alarm_control_panel.house].state",
+                "entities[entity_id=lock.front_door].state",
+                "derived.is_night",
+            ),
+        ),
+    ],
+)
+def test_issue_1166_inactivity_does_not_fall_through(
+    summary: str, extra_paths: tuple[str, ...]
+) -> None:
+    """An inactivity proposal on a motion sensor is refused, not re-routed."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate("Hallway quiet", summary, extra_paths)
+    )
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
+
+
+@pytest.mark.parametrize(
+    ("summary", "extra_paths", "template_id"),
+    [
+        (
+            "Motion sensor unavailable: it has not reported motion for 2 hours.",
+            (),
+            "unavailable_sensors",
+        ),
+        (
+            "Motion sensor battery low; the sensor has been inactive for 2 days.",
+            ("entities[entity_id=sensor.hallway_motion_battery].state",),
+            "low_battery_sensors",
+        ),
+    ],
+)
+def test_issue_1166_availability_and_battery_keep_their_rules(
+    summary: str, extra_paths: tuple[str, ...], template_id: str
+) -> None:
+    """Inactivity wording about an unavailable or low-battery sensor routes as on main."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate("Hallway sensor", summary, extra_paths)
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == template_id
+
+
+def test_issue_1166_no_activity_baseline_maps_to_motion() -> None:
+    """'No activity' without a time span is a baseline, as on main."""
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(
+            "Hallway motion while away",
+            "Normally there is no activity from the motion sensor while away, "
+            "so any motion is suspicious.",
+        )
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == "motion_detected_while_away"
+
+
+@pytest.mark.parametrize(
+    ("title", "extra_path", "template_id"),
+    [
+        (
+            (
+                "Front door unlocked for 1 hour while away with no movement detected "
+                "inside."
+            ),
+            "entities[entity_id=lock.front_door].state",
+            "entity_state_duration",
+        ),
+        (
+            (
+                "Front door unlocked for 30 minutes while away; auto-lock automation "
+                "inactive."
+            ),
+            "entities[entity_id=lock.front_door].state",
+            "entity_state_duration",
+        ),
+        (
+            "Garage door open for 1 hour with no motion in the garage.",
+            "entities[entity_id=cover.garage_door].state",
+            "entity_state_duration",
+        ),
+    ],
+)
+def test_issue_1166_door_and_lock_proposals_beside_a_quiet_motion_sensor(
+    title: str, extra_path: str, template_id: str
+) -> None:
+    """
+    Main's #1163 wording alone keeps main's routing (#1167 round-4 review).
+
+    A lock or door proposal that mentions a quiet motion sensor is not an
+    inactivity proposal, so the early refusal does not take it.
+    """
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(title, "", (extra_path,))
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == template_id
