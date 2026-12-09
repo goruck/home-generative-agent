@@ -1328,6 +1328,19 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 **How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
 
+### Plug "switched on again": cases the rule gets wrong
+
+**What:** `PlugOnWhileAwayRule` treats a switch from off to on after a delivered alert as a new event (`_switched_on_again`, `sentinel/rules/plug_on_while_away.py`; the engine's `_note_plug_switch`). Known gaps, review pass 3 (2026-12-08):
+
+- A person's switch routed through an automation (a Zigbee remote or wall button bound by an automation, an `input_button`, a voice sentence trigger) carries the automation's context and is not counted: it waits out the pending prompt as before this feature.
+- A switch Sentinel cannot trace (generic thermostat's timer, Node-RED, AppDaemon, a plug whose state report arrives under a fresh context) counts as a person's; `MAX_REALERTS_PER_TRIP` (2) bounds it.
+- The rule's per-trip memory (`_alerted_changed`, `_switched_on`, `_realerts`) is lost on a restart or reload during the trip while the pending prompt is saved, so a switch after the restart waits out the prompt.
+- A re-alert held in a burst batch is noted as delivered (`async_notify` returns True); if level 0 is set before the flush the batch is dropped and the switch is spent (the prompt is cleared too, so only the entity cooldown holds the plug afterwards).
+
+**Why:** Accepted for 3.47.0 (Lindo: filter automation contexts + cap per trip). None loses a first alert; each delays or bounds a repeat.
+
+**How to apply:** If users report missed re-alerts through bound remotes, count an automation whose trigger was a `device`/`event` trigger from a remote as a person. Save the rule's per-trip memory with the suppression state keyed by the trip's start. Note the switch on batch flush, not on hand-off.
+
 ### A plug switched on again re-alerts under the same anomaly id: three latent effects
 
 **What:** A plug switched from off to on again after its alert is a new event under the same anomaly id (the same plugs, the same trip): it passes the alert's pending prompt (`_check_pending_prompt`, `sentinel/suppression.py`) and its entity cooldown is capped at 30 minutes (`REOCCURRED_ENTITY_COOLDOWN`). With automatic actions on, this has three effects:

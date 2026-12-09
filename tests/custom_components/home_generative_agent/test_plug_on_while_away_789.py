@@ -546,6 +546,76 @@ def test_the_engine_notes_a_switch_from_off_only() -> None:
     assert engine._plug_rule._switched_on == {_DRIER: later}
 
 
+def test_a_switch_by_a_timer_triggered_automation_is_not_noted() -> None:
+    """A time trigger gives the automation no parent: its context is known."""
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    started = MagicMock()
+    started.context.id = "automation-run-1"
+    engine._on_automated(started)
+    event = _state_event(_DRIER, "on")
+    event.data["new_state"].context.id = "automation-run-1"
+
+    engine._on_state_changed(event)
+
+    assert engine._plug_rule._switched_on == {}
+
+
+def test_turning_the_plug_off_or_an_automation_on_drops_the_switch() -> None:
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+
+    engine._on_state_changed(_state_event(_DRIER, "on"))
+    engine._on_state_changed(_state_event(_DRIER, "off", old="on"))
+    assert rule._switched_on == {}
+
+    engine._on_state_changed(_state_event(_DRIER, "on"))
+    engine._on_state_changed(_state_event(_DRIER, "on", old="off", parent_id="a"))
+    assert rule._switched_on == {}
+
+    # Back from unavailable keeps it.
+    engine._on_state_changed(_state_event(_DRIER, "on"))
+    engine._on_state_changed(_state_event(_DRIER, "on", old="unavailable"))
+    assert rule._switched_on == {_DRIER: _START}
+
+
+def test_old_automation_contexts_are_dropped() -> None:
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    engine._automated_contexts = {"old": dt_util.utcnow() - timedelta(hours=1)}
+    started = MagicMock()
+    started.context.id = "new"
+
+    engine._on_automated(started)
+
+    assert set(engine._automated_contexts) == {"new"}
+
+
+def test_a_switch_after_the_snapshot_waits_for_the_next_run() -> None:
+    """The snapshot still shows the plug as alerted: the next one shows it."""
+    rule = _rule(delay_min=0)
+    (first,) = rule.evaluate(_snapshot(0))
+    rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    rule.note_switched_on(_DRIER, _START + timedelta(minutes=5))
+
+    (same,) = rule.evaluate(_snapshot(4))
+
+    assert _SWITCHED not in same.evidence
+
+
+def test_a_plug_gets_at_most_two_alerts_a_trip_for_switches() -> None:
+    """A device's own timer switches it like a person: bounded per trip."""
+    rule = _rule(delay_min=0)
+    (finding,) = rule.evaluate(_snapshot(0))
+    rule.note_alerted(finding.triggering_entities, finding.evidence["away_since"])
+    seen = []
+    for minute in (5, 40, 80):
+        rule.note_switched_on(_DRIER, _START + timedelta(minutes=minute))
+        (finding,) = rule.evaluate(_snapshot(minute + 1, switched=minute))
+        seen.append(_SWITCHED in finding.evidence)
+        rule.note_alerted(finding.triggering_entities, finding.evidence["away_since"])
+
+    assert seen == [True, True, False]
+
+
 def test_a_switch_triage_judged_is_not_a_new_event_again() -> None:
     """The model saw the plugs switched: later runs are the same event."""
     engine = _engine(

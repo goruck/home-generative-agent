@@ -30,6 +30,11 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
+# The most alerts a plug gets on one trip for being switched on again: a
+# device's own timer (a thermostat cycling a heater) switches it the way a
+# person does, and must not alert all trip (#789).
+MAX_REALERTS_PER_TRIP = 2
+
 _PLUG_DOMAIN = "switch"
 _HOME = "home"
 _NOT_KNOWN = frozenset({STATE_UNAVAILABLE, STATE_UNKNOWN})
@@ -81,10 +86,12 @@ class PlugOnWhileAwayRule:
     on this trip is a new event: the finding names it with that change of
     state, so suppression lets it past the alert's pending prompt and the
     notifier and triage do not take it for a repeat. Only a switch from off,
-    seen on the state event, that no automation or script made: a plug that
-    drops off the network and comes back, one still on through a restart, or
-    one a thermostat cycles, is the same event. An alert that went out, or
-    triage's judgement of the plugs, ends it. Kept in memory too.
+    seen on the state event, that the engine cannot trace to an automation
+    or script: a plug that drops off the network and comes back, or one
+    still on through a restart, is the same event. A device's own timer
+    looks like a person, so a plug gets at most MAX_REALERTS_PER_TRIP such
+    alerts a trip. An alert that went out, or triage's judgement of the
+    plugs, ends the event. Kept in memory too.
     """
 
     rule_id = "plug_on_while_away"
@@ -131,6 +138,11 @@ class PlugOnWhileAwayRule:
         # switched on again since its alert is a new event (#789).
         self._alerted_changed: dict[str, str | None] = {}
         self._switched_on: dict[str, datetime] = {}
+        # How many alerts about each plug this trip were for a switch: at
+        # most MAX_REALERTS_PER_TRIP, as a switch from a device's own timer
+        # looks like a person's.
+        self._realerts: dict[str, int] = {}
+        self._seen_switched: set[str] = set()
         # The snapshot time of the last run, for the engine's wake-up.
         self.evaluated_at: datetime | None = None
         self._warned_no_people = False
@@ -194,7 +206,13 @@ class PlugOnWhileAwayRule:
             for entity_id in entity_ids:
                 plug = entity_id.lower()
                 if plug in self._seen_changed:
+                    if plug in self._seen_switched:
+                        self._realerts[plug] = self._realerts.get(plug, 0) + 1
                     self._alerted_changed[plug] = self._seen_changed[plug]
+
+    def forget_switch(self, entity_id: str) -> None:
+        """Drop a plug's last switch: turned off, or on by an automation."""
+        self._switched_on.pop(entity_id.lower(), None)
 
     def note_switched_on(self, entity_id: str, changed: datetime) -> None:
         """Record that a listed plug was switched from off to on at *changed*."""
@@ -212,7 +230,18 @@ class PlugOnWhileAwayRule:
         """
         plug = entity["entity_id"]
         switched = self._switched_on.get(plug)
-        if switched is None or plug not in self._alerted_changed:
+        if (
+            switched is None
+            or plug not in self._alerted_changed
+            or self._realerts.get(plug, 0) >= MAX_REALERTS_PER_TRIP
+        ):
+            return None
+        changed = entity["last_changed"]
+        current = dt_util.parse_datetime(changed) if changed else None
+        if current is None or current.tzinfo is None:
+            return None
+        if switched > dt_util.as_utc(current):
+            # Switched after this snapshot was taken: the next run sees it.
             return None
         alerted = self._alerted_changed[plug]
         parsed = dt_util.parse_datetime(alerted) if alerted else None
@@ -231,6 +260,8 @@ class PlugOnWhileAwayRule:
         self._dry_run_reported.clear()
         self._alerted_changed.clear()
         self._switched_on.clear()
+        self._realerts.clear()
+        self._seen_switched = set()
 
     @property
     def trip_start(self) -> datetime | None:
@@ -256,6 +287,8 @@ class PlugOnWhileAwayRule:
             for entity in snapshot["entities"]
             if entity["entity_id"] in self.plugs
         }
+        # The plugs this run's findings name as switched on again.
+        self._seen_switched = set()
         if not self._known_empty(snapshot, now) or self._away_since is None:
             return []
         away = now - self._away_since
@@ -404,6 +437,7 @@ class PlugOnWhileAwayRule:
             for entity in on
             if (at := self._switched_on_again(entity)) is not None
         }
+        self._seen_switched.update(switched)
         if switched:
             # Not in the anomaly id: the same plugs on the same trip are the
             # same anomaly, and this is a new event of it (#789).

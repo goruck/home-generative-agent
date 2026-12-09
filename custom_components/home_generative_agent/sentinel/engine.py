@@ -563,6 +563,10 @@ class SentinelEngine:
         )
         self._plug_wake: Callable[[], None] | None = None
         self._plug_wake_at: datetime | None = None
+        # Contexts automations and scripts started lately, by id, with when:
+        # a plug they switch on is not someone's new event (#789). An
+        # automation a timer triggers has no parent context to tell.
+        self._automated_contexts: dict[str, datetime] = {}
         self._rules: list[StaticRule] = []
         self._rules.extend(
             [
@@ -1895,6 +1899,13 @@ class SentinelEngine:
         # Subscribe to state-change events for relevant entity domains.
         unsub = self._hass.bus.async_listen(EVENT_STATE_CHANGED, self._on_state_changed)
         self._event_unsubscribers.append(unsub)
+        if self._plug_rule.plugs:
+            # By name: importing the automation and script components would
+            # make them dependencies of this integration.
+            for event_type in _AUTOMATED_EVENTS:
+                self._event_unsubscribers.append(
+                    self._hass.bus.async_listen(event_type, self._on_automated)
+                )
 
         self._task = self._hass.async_create_task(self._run_loop())
 
@@ -2114,16 +2125,8 @@ class SentinelEngine:
             # person can come home with no change of state (#1140).
             self._plug_rule.note_home(new_state.last_updated, entity_id)
 
-        if (
-            new_state.state == "on"
-            and entity_id in self._plug_rule.plugs
-            and getattr(event.data.get("old_state"), "state", None) == "off"
-            and new_state.context.parent_id is None
-        ):
-            # Switched on, not back from unavailable, and not by an automation
-            # or script (a thermostat cycling a heater): after an alert about
-            # the plug went out, a new event of it (#789).
-            self._plug_rule.note_switched_on(entity_id, new_state.last_changed)
+        if entity_id in self._plug_rule.plugs:
+            self._note_plug_switch(entity_id, event, new_state)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id
@@ -2203,6 +2206,39 @@ class SentinelEngine:
         if person.state == STATE_HOME:
             return True
         return person_at_home(person, zone_states(self._hass.states.async_all("zone")))
+
+    @callback
+    def _on_automated(self, event: Event) -> None:
+        """Keep the context an automation or script runs under (#789)."""
+        now = dt_util.utcnow()
+        self._automated_contexts = {
+            context_id: at
+            for context_id, at in self._automated_contexts.items()
+            if now - at < _AUTOMATED_CONTEXT_TTL
+        }
+        if len(self._automated_contexts) < _AUTOMATED_CONTEXT_MAX:
+            self._automated_contexts[event.context.id] = now
+
+    def _note_plug_switch(
+        self, entity_id: str, event: Event[EventStateChangedData], new_state: State
+    ) -> None:
+        """
+        Tell the plug rule of a switch from off to on, or that one no longer stands.
+
+        Only a switch from off that no automation or script made is a new
+        event: back from unavailable is the same event, and a plug an
+        automation cycles (a heater on a schedule) is not reported each time.
+        Turned off, or on by an automation, the last switch no longer stands.
+        """
+        old = getattr(event.data.get("old_state"), "state", None)
+        context = new_state.context
+        automated = (
+            context.parent_id is not None or context.id in self._automated_contexts
+        )
+        if new_state.state == "on" and old == "off" and not automated:
+            self._plug_rule.note_switched_on(entity_id, new_state.last_changed)
+        elif new_state.state == "off" or (new_state.state == "on" and automated):
+            self._plug_rule.forget_switch(entity_id)
 
     def _schedule_plug_wake(self) -> None:
         """
@@ -4625,3 +4661,12 @@ async def _append_finding_audit(  # noqa: PLR0913
         constituent_reasons=constituent_reasons,
         defer_save=defer_save,
     )
+
+
+# Events of an automation or script starting: the context they carry is the
+# one their service calls run under (#789).
+_AUTOMATED_EVENTS = ("automation_triggered", "script_started")
+# How long such a context is kept, and how many at most: a plug reports its
+# new state within seconds of the call.
+_AUTOMATED_CONTEXT_TTL = timedelta(minutes=10)
+_AUTOMATED_CONTEXT_MAX = 500
