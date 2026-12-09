@@ -407,7 +407,7 @@
     },
     "sentinel_auto_execute_allowed_services": {
       "options": {
-        "switch_turn_off": "Herkes dışarıdayken açık kalan listedeki prizi kapat (switch.turn_off)"
+        "switch_turn_off": "Herkes dışarıdayken açık kalan listedeki prizi kapat"
       }
     }
   },
