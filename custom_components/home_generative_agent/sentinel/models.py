@@ -273,6 +273,10 @@ class AnomalyFinding:
 
 # The evidence key naming the inventory ids a Trust device tap trusts.
 TRUST_DEVICE_IDS_KEY = "device_ids"
+# The evidence key under which a finding that names several devices keeps
+# each one's last change of state (for a plug: on since), as the snapshot
+# gave it (#789).
+CHANGED_AT_EVIDENCE_KEY = "on_since"
 
 # A custom (lambda) rule's condition is free-form, so its template label
 # ("Custom rule alert") says nothing about what fired: the rule's own name is

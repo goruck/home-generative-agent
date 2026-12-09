@@ -13,6 +13,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN as DEFAULT_DELAY_MIN,
 )
 from custom_components.home_generative_agent.sentinel.models import (
+    CHANGED_AT_EVIDENCE_KEY,
     AnomalyFinding,
     FindingAction,
     build_anomaly_id,
@@ -75,6 +76,11 @@ class PlugOnWhileAwayRule:
     really turned off could not be. It is reported again once its state has
     changed and it is on again (turned off and on, or lost and found), or on
     the next trip. Kept in memory too.
+
+    Each plug's last change goes in the evidence, so suppression can tell a
+    plug turned off and on again since its alert from one still on: the
+    first waits a short cooldown, not the whole per-entity one, and is not
+    held by the pending prompt of the same anomaly.
     """
 
     rule_id = "plug_on_while_away"
@@ -338,6 +344,11 @@ class PlugOnWhileAwayRule:
             "away_min": int(away.total_seconds() / 60),
             "threshold_min": int(self._delay.total_seconds() / 60),
             "away_since": away_since.isoformat(),
+            # Each plug's last change: one turned off and on again since its
+            # last alert waits a short cooldown, not the whole one (#789).
+            CHANGED_AT_EVIDENCE_KEY: {
+                entity["entity_id"]: entity["last_changed"] for entity in on
+            },
         }
         return AnomalyFinding(
             # One anomaly per set of plugs per trip: the minutes away change

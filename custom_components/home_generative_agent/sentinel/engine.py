@@ -999,8 +999,10 @@ class SentinelEngine:
                 "autonomy_level": None,
                 "autonomy_override_expires": None,
                 "automatic_actions_stopped": False,
+                "automatic_actions_allowed": False,
             }
         level = self.get_autonomy_level(self._entry_id)
+        stopped = self.actions_stopped()
         override = _AUTONOMY_OVERRIDES.get(self._entry_id)
         # Only an override in force: a stopped engine keeps a stale one it
         # does not apply, and must not show its expiry next to another level.
@@ -1015,7 +1017,15 @@ class SentinelEngine:
             "autonomy_override_expires": (
                 override[1].isoformat() if override and applies else None
             ),
-            "automatic_actions_stopped": self.actions_stopped(),
+            "automatic_actions_stopped": stopped,
+            # What the level in force and a stop allow, whatever the
+            # configured level: lowering a level raised only by the service
+            # sets no saved stop, yet ends actions as surely (#789). The
+            # allowed actions, the hourly limit and the dry run decide the
+            # rest.
+            "automatic_actions_allowed": (
+                level >= MIN_AUTO_EXECUTE_LEVEL and not stopped
+            ),
         }
 
     def owed_status(self) -> dict[str, Any]:

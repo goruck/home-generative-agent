@@ -64,6 +64,8 @@ from custom_components.home_generative_agent.sentinel.rules.plug_on_while_away i
 from custom_components.home_generative_agent.sentinel.suppression import (
     SuppressionState,
     register_finding,
+    register_prompt,
+    renew_prompt,
     should_suppress,
 )
 from custom_components.home_generative_agent.sentinel.triage import (
@@ -285,6 +287,107 @@ def test_a_second_areas_alert_is_not_held_by_the_type_cooldown() -> None:
     )
 
     assert not decision.suppress
+
+
+_ENTITY_COOLDOWN = timedelta(minutes=240)
+
+
+def _reported_then_switched(switched: int) -> tuple[SuppressionState, Any]:
+    """Report the drier at minute 0, then see it switched on at *switched*."""
+    state = SuppressionState()
+    rule = _rule(delay_min=0)
+    (first,) = rule.evaluate(_snapshot(0))
+    # As a dispatch does: the cooldown stamps and the pending prompt.
+    register_finding(state, first, _START)
+    register_prompt(state, first, _START)
+    (again,) = rule.evaluate(_snapshot(switched + 1, switched=switched))
+    # The same plugs on the same trip: the same anomaly, its prompt pending.
+    assert again.anomaly_id == first.anomaly_id
+    return state, again
+
+
+def test_a_plug_on_again_after_its_alert_waits_a_short_cooldown() -> None:
+    """Turned off and on during the trip: a new event, not the standing one."""
+    state, again = _reported_then_switched(5)
+    assert again.evidence["on_since"] == {
+        _DRIER: (_START + timedelta(minutes=5)).isoformat()
+    }
+
+    held = should_suppress(
+        state, again, _START + timedelta(minutes=29), timedelta(0), _ENTITY_COOLDOWN
+    )
+    told = should_suppress(
+        state, again, _START + timedelta(minutes=30), timedelta(0), _ENTITY_COOLDOWN
+    )
+
+    assert held.suppress
+    assert held.reason_code == "entity_cooldown"
+    assert not told.suppress
+
+
+def test_a_plug_on_since_before_its_alert_waits_the_whole_cooldown() -> None:
+    state = SuppressionState()
+    rule = _rule(delay_min=0)
+    (first,) = rule.evaluate(_snapshot(0))
+    register_finding(state, first, _START)
+    (same,) = rule.evaluate(_snapshot(60))
+    # No prompt pending: the entity cooldown alone holds it.
+
+    decision = should_suppress(
+        state, same, _START + timedelta(minutes=60), timedelta(0), _ENTITY_COOLDOWN
+    )
+
+    assert decision.suppress
+
+
+def test_a_shorter_entity_cooldown_still_applies_to_a_plug_on_again() -> None:
+    state, again = _reported_then_switched(5)
+
+    decision = should_suppress(
+        state, again, _START + timedelta(minutes=10), timedelta(0), timedelta(minutes=5)
+    )
+
+    assert not decision.suppress
+
+
+def test_a_false_alarm_lengthens_the_short_cooldown_too() -> None:
+    state, again = _reported_then_switched(5)
+    state.learned_cooldown_multipliers[f"plug_on_while_away:{_DRIER}"] = 2
+
+    decision = should_suppress(
+        state, again, _START + timedelta(minutes=45), timedelta(0), _ENTITY_COOLDOWN
+    )
+
+    assert decision.suppress
+
+
+def test_a_false_alarm_press_still_holds_a_plug_on_again() -> None:
+    """The dismissal holds for the prompt's whole duration, as for any alert."""
+    state, again = _reported_then_switched(5)
+    renew_prompt(state, again.anomaly_id, _START + timedelta(minutes=1))
+
+    decision = should_suppress(
+        state, again, _START + timedelta(minutes=60), timedelta(0), _ENTITY_COOLDOWN
+    )
+
+    assert decision.suppress
+    assert decision.reason_code == "pending_prompt"
+
+
+@pytest.mark.parametrize("changed_at", [None, "not a time", 5, {_DRIER: 5}])
+def test_an_unreadable_last_change_waits_the_whole_cooldown(changed_at: Any) -> None:
+    state, again = _reported_then_switched(5)
+    evidence = {**again.evidence, "on_since": changed_at}
+
+    decision = should_suppress(
+        state,
+        replace(again, evidence=evidence),
+        _START + timedelta(minutes=60),
+        timedelta(0),
+        _ENTITY_COOLDOWN,
+    )
+
+    assert decision.suppress
 
 
 def test_nothing_off_the_list_is_ever_reported() -> None:
