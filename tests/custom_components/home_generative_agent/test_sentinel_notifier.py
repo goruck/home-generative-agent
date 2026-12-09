@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 from dataclasses import replace
 from types import SimpleNamespace
@@ -1450,6 +1451,28 @@ async def test_async_notify_cooldown_suppresses_duplicate() -> None:
     # The engine audits a dropped repeat as not delivered.
     assert first is True
     assert second is False
+
+
+@pytest.mark.asyncio
+async def test_a_new_event_of_the_same_anomaly_is_not_a_repeat() -> None:
+    """A plug switched on again is pushed inside the repeat window (#789)."""
+    options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}
+    notifier, hass, _suppression, _action_handler = _make_notifier(options)
+    snapshot = _minimal_snapshot()
+    first = _finding_with_severity("medium", anomaly_id="plug_abc")
+    again = dataclasses.replace(
+        first,
+        evidence={**first.evidence, "switched_on_again": {"switch.drier": "t1"}},
+    )
+
+    sent = [
+        await notifier.async_notify(finding, snapshot, "Drier on.")  # type: ignore[arg-type]
+        for finding in (first, again, again)
+    ]
+
+    # The new event goes out once; a repeat of it is dropped like any other.
+    assert sent == [True, True, False]
+    assert len(hass.services.calls) == 2
 
 
 @pytest.mark.asyncio

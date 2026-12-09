@@ -68,6 +68,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     enrolled_people,
     is_stranger_sighting,
     motion_subject,
+    occurrence_key,
     subject_entity,
     trust_device_ids,
 )
@@ -378,7 +379,10 @@ class SentinelNotifier:
         # and so does a push saying what Sentinel did: an action is never
         # taken with nothing said (#789).
         if severity != "high":
-            last_fired = self._cooldown_times.get(finding.anomaly_id)
+            # A new event of the same anomaly (a plug switched on again) is
+            # not a repeat of the push already sent (#789).
+            repeat_key = occurrence_key(finding)
+            last_fired = self._cooldown_times.get(repeat_key)
             if (
                 not action_line
                 and last_fired is not None
@@ -392,7 +396,7 @@ class SentinelNotifier:
                 return False
             # Record cooldown before the batch check so that batched findings
             # also consume their cooldown slot (prevents re-fire after flush).
-            self._cooldown_times[finding.anomaly_id] = now_dt
+            self._cooldown_times[repeat_key] = now_dt
             # Prune entries older than 2x the cooldown window to bound memory.
             cutoff_cd = now_dt - timedelta(seconds=_FINDING_COOLDOWN_SECS * 2)
             self._cooldown_times = {

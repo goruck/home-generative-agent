@@ -18,7 +18,7 @@ from custom_components.home_generative_agent.const import (
 )
 from custom_components.home_generative_agent.core.stop_latch import StopLatch
 from custom_components.home_generative_agent.sentinel.models import (
-    CHANGED_AT_EVIDENCE_KEY,
+    SWITCHED_ON_AGAIN_EVIDENCE_KEY,
 )
 
 if TYPE_CHECKING:
@@ -63,12 +63,10 @@ SUPPRESSION_REASON_TRIAGE_SUPPRESSED = "triage_suppressed"
 # type cooldown does not apply, since the rule makes one alert per area and
 # a type cooldown would space the areas out (#789).
 _ANY_NEW_ENTITY_TYPES = frozenset({"plug_on_while_away"})
-# A device of such a finding whose state changed after its last alert (a plug
-# turned off and on again while everyone is away) is held for this long at
-# most, not the whole entity cooldown: it is a new event, not the standing
-# one already told (#789). As long as the notifier's own repeat window for
-# the same anomaly, which would drop an earlier push anyway. A False Alarm
-# lengthens it as it lengthens the entity cooldown.
+# A device of such a finding switched on again since an alert about it went
+# out (a plug turned off and on while everyone is away) is held by the entity
+# cooldown, capped at this: it is a new event, not the standing one already
+# told (#789). A False Alarm lengthens it as it lengthens the cooldown.
 REOCCURRED_ENTITY_COOLDOWN = timedelta(minutes=30)
 # Autonomy level 0 (passive): found and audited, never notified (#783).
 SUPPRESSION_REASON_AUTONOMY_PASSIVE = "autonomy_passive"
@@ -353,14 +351,14 @@ def _check_pending_prompt(
         finding.type in _ANY_NEW_ENTITY_TYPES
         and finding.anomaly_id not in state.dismissed_prompts
         and any(
-            _changed_since_alert(state, finding, entity_id)
+            _switched_on_again(finding, entity_id)
             for entity_id in finding.triggering_entities
         )
     ):
-        # A plug on again since its alert is a new event under the same
-        # anomaly id (the same plugs, the same trip): the prompt about the
-        # last one does not hold it, its entity cooldown does. A False Alarm
-        # press still holds it for the prompt's whole duration (#789).
+        # A plug switched on again since its alert is a new event under the
+        # same anomaly id (the same plugs, the same trip): the prompt about
+        # the last one does not hold it, its entity cooldown does. A False
+        # Alarm press still holds it for the prompt's whole duration (#789).
         return None
 
     parsed_last_seen = _parse_dt(pending_prompt_last_seen)
@@ -637,7 +635,7 @@ def _check_entity_cooldown(
                 now,
                 (
                     min(cooldown_entity, REOCCURRED_ENTITY_COOLDOWN)
-                    if _changed_since_alert(state, finding, entity_id)
+                    if _switched_on_again(finding, entity_id)
                     else cooldown_entity
                 ),
                 learned_only,
@@ -650,31 +648,10 @@ def _check_entity_cooldown(
     return _entity_cooldown_any(state, finding, now, cooldown_entity, learned_only)
 
 
-def _changed_since_alert(
-    state: SuppressionState, finding: AnomalyFinding, entity_id: str
-) -> bool:
-    """
-    Return True when the device's state changed after its last alert.
-
-    Read from the last change the finding carries for it: a plug turned off
-    and on again has a later one than the alert that reported it on. A
-    restart gives every device a new last change, so a plug still on through
-    a restart counts as changed too. Without either time, False.
-    """
-    changed_at = finding.evidence.get(CHANGED_AT_EVIDENCE_KEY)
-    if not isinstance(changed_at, dict):
-        return False
-    value = changed_at.get(entity_id)
-    changed = _parse_dt(value) if isinstance(value, str) else None
-    alerted = _parse_dt(state.last_by_entity.get(entity_id, {}).get(finding.type))
-    return (
-        changed is not None
-        and alerted is not None
-        # A time with no zone cannot be compared with one that has a zone.
-        and changed.tzinfo is not None
-        and alerted.tzinfo is not None
-        and changed > alerted
-    )
+def _switched_on_again(finding: AnomalyFinding, entity_id: str) -> bool:
+    """Return True for a device the finding names as switched on again (#789)."""
+    switched = finding.evidence.get(SWITCHED_ON_AGAIN_EVIDENCE_KEY)
+    return isinstance(switched, dict) and entity_id in switched
 
 
 def _entity_cooldown_any(

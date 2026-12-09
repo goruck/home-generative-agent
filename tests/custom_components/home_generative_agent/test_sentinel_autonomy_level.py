@@ -57,6 +57,7 @@ class DummySuppression(SuppressionManager):
     def __init__(self) -> None:  # type: ignore[override]
         self._latch = StopLatch("Sentinel")
         self._state = SuppressionState()
+        self._read_only = False
 
     @property
     def state(self) -> SuppressionState:  # type: ignore[override]
@@ -353,6 +354,14 @@ def test_actions_are_not_allowed_while_stopped_at_the_configured_level() -> None
     assert status["autonomy_level"] == 2
     assert status["automatic_actions_stopped"] is True
     assert status["automatic_actions_allowed"] is False
+
+
+def test_actions_are_not_allowed_while_the_saved_state_is_read_only() -> None:
+    """Sentinel runs as level 0 then, whatever the level says."""
+    engine = _make_engine({CONF_SENTINEL_AUTONOMY_LEVEL: 2})
+    cast("Any", engine._suppression)._read_only = True
+
+    assert engine.autonomy_status()["automatic_actions_allowed"] is False
 
 
 def test_an_engine_without_an_entry_has_no_status() -> None:

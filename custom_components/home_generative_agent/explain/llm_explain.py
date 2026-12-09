@@ -19,6 +19,7 @@ from custom_components.home_generative_agent.core.utils import (
 from custom_components.home_generative_agent.sentinel.models import (
     RULE_NAMED_TEMPLATES,
     SEMANTIC_KEY_SLUG_PREFIX,
+    SWITCHED_ON_AGAIN_EVIDENCE_KEY,
     enrolled_people,
     subject_entity,
 )
@@ -70,6 +71,8 @@ class LLMExplainer:
         # No MAC, IP, or hostname reaches the model, whichever rule built the
         # evidence (docs/network-security-plan.md, Privacy of the Audit).
         evidence = redact_network_identifiers(finding.evidence)
+        # Bookkeeping for suppression, not something to explain (#789).
+        evidence.pop(SWITCHED_ON_AGAIN_EVIDENCE_KEY, None)
         if self._response_language and finding.is_sensitive:
             # Deterministic privacy boundary for translated explanations:
             # notifier._redact_if_sensitive matches recognized_people names

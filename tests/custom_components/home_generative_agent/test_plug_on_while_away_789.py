@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import voluptuous as vol
@@ -38,6 +38,7 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.core.subentry_resolver import (
     resolve_runtime_options,
 )
+from custom_components.home_generative_agent.explain.llm_explain import LLMExplainer
 from custom_components.home_generative_agent.flows.sentinel_subentry_flow import (
     _away_plug_delay,
     _away_plugs,
@@ -53,6 +54,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     AnomalyFinding,
     CompoundFinding,
     FindingAction,
+    occurrence_key,
 )
 from custom_components.home_generative_agent.sentinel.notifier import (
     _persistent_message,
@@ -78,6 +80,7 @@ from custom_components.home_generative_agent.snapshot.schema import (
     validate_snapshot,
 )
 
+from .test_llm_explain import CapturingModel
 from .test_sentinel_autonomy_level import DummyAudit, DummyNotifier, DummySuppression
 from .test_sentinel_autonomy_settings import _settings
 from .test_subentries import DummyEntry, DummySubentry, _make_sentinel_flow_for_mode
@@ -290,80 +293,167 @@ def test_a_second_areas_alert_is_not_held_by_the_type_cooldown() -> None:
 
 
 _ENTITY_COOLDOWN = timedelta(minutes=240)
+_SWITCHED = "switched_on_again"
 
 
-def _reported_then_switched(switched: int) -> tuple[SuppressionState, Any]:
-    """Report the drier at minute 0, then see it switched on at *switched*."""
-    state = SuppressionState()
+def _alerted_then_switched(
+    switched: int = 5, *, from_off: bool = True, alerted: bool = True
+) -> tuple[PlugOnWhileAwayRule, AnomalyFinding, AnomalyFinding]:
+    """
+    Alert about the drier at minute 0, then see it on since *switched*.
+
+    *from_off*: the state event said it was switched on from off, not back
+    from unavailable. *alerted*: the first alert went out.
+    """
     rule = _rule(delay_min=0)
     (first,) = rule.evaluate(_snapshot(0))
-    # As a dispatch does: the cooldown stamps and the pending prompt.
-    register_finding(state, first, _START)
-    register_prompt(state, first, _START)
+    if alerted:
+        rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    if from_off:
+        rule.note_switched_on(_DRIER, _START + timedelta(minutes=switched))
     (again,) = rule.evaluate(_snapshot(switched + 1, switched=switched))
-    # The same plugs on the same trip: the same anomaly, its prompt pending.
+    return rule, first, again
+
+
+def test_a_plug_switched_on_again_after_its_alert_is_a_new_event() -> None:
+    _, first, again = _alerted_then_switched()
+
+    # The same anomaly: the same plugs, the same trip.
     assert again.anomaly_id == first.anomaly_id
-    return state, again
-
-
-def test_a_plug_on_again_after_its_alert_waits_a_short_cooldown() -> None:
-    """Turned off and on during the trip: a new event, not the standing one."""
-    state, again = _reported_then_switched(5)
-    assert again.evidence["on_since"] == {
+    assert again.evidence[_SWITCHED] == {
         _DRIER: (_START + timedelta(minutes=5)).isoformat()
     }
+    assert occurrence_key(again) != occurrence_key(first) == first.anomaly_id
 
-    held = should_suppress(
-        state, again, _START + timedelta(minutes=29), timedelta(0), _ENTITY_COOLDOWN
+
+def test_a_plug_back_from_unavailable_is_not_a_new_event() -> None:
+    """A network blip moves last_changed with no switch from off."""
+    _, _first, again = _alerted_then_switched(from_off=False)
+
+    assert _SWITCHED not in again.evidence
+
+
+def test_a_plug_whose_alert_did_not_go_out_is_not_a_new_event() -> None:
+    """Its first alert is still owed: the switch is the same event."""
+    _, _first, again = _alerted_then_switched(alerted=False)
+
+    assert _SWITCHED not in again.evidence
+
+
+def test_a_plug_still_on_as_alerted_is_not_a_new_event() -> None:
+    rule = _rule(delay_min=0)
+    (first,) = rule.evaluate(_snapshot(0))
+    rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    # The switch the first alert was built from.
+    rule.note_switched_on(_DRIER, _START - timedelta(hours=3))
+
+    (same,) = rule.evaluate(_snapshot(60))
+
+    assert _SWITCHED not in same.evidence
+
+
+def test_a_switch_that_is_not_the_plugs_last_change_is_not_a_new_event() -> None:
+    """Switched on at 5, then back from unavailable at 8: the blip is last."""
+    rule = _rule(delay_min=0)
+    (first,) = rule.evaluate(_snapshot(0))
+    rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    rule.note_switched_on(_DRIER, _START + timedelta(minutes=5))
+
+    (again,) = rule.evaluate(_snapshot(9, switched=8))
+
+    assert _SWITCHED not in again.evidence
+
+
+def test_the_alert_about_a_switch_ends_it_as_a_new_event() -> None:
+    rule, _first, again = _alerted_then_switched()
+    rule.note_alerted(again.triggering_entities, again.evidence["away_since"])
+
+    (later,) = rule.evaluate(_snapshot(60, switched=5))
+
+    assert _SWITCHED not in later.evidence
+
+
+def test_a_new_trip_forgets_the_alerts_and_switches() -> None:
+    rule, _first, _again = _alerted_then_switched()
+    rule.evaluate(_snapshot(30, people={"person.ann": "home"}, switched=5))
+
+    (next_trip,) = rule.evaluate(_snapshot(60, left=40, switched=5))
+
+    assert _SWITCHED not in next_trip.evidence
+
+
+def test_a_switch_of_a_plug_off_the_list_is_not_kept() -> None:
+    rule = _rule(delay_min=0)
+    rule.note_switched_on("switch.freezer", _START)
+
+    assert rule._switched_on == {}
+
+
+def _held(again: AnomalyFinding, minutes: int, cooldown: timedelta) -> Any:
+    """Suppress *again* at *minutes*, after the first alert's dispatch at 0."""
+    state = SuppressionState()
+    register_finding(state, again, _START)
+    register_prompt(state, again, _START)
+    return state, should_suppress(
+        state, again, _START + timedelta(minutes=minutes), timedelta(0), cooldown
     )
-    told = should_suppress(
-        state, again, _START + timedelta(minutes=30), timedelta(0), _ENTITY_COOLDOWN
-    )
+
+
+@pytest.mark.parametrize(
+    ("cooldown", "held_at", "told_at"),
+    [
+        # The recommended entity cooldown: 15 minutes.
+        (timedelta(minutes=15), 14, 15),
+        # A longer one is capped at 30 minutes for a new event.
+        (_ENTITY_COOLDOWN, 29, 30),
+    ],
+)
+def test_a_plug_switched_on_again_passes_the_prompt_after_its_cooldown(
+    cooldown: timedelta, held_at: int, told_at: int
+) -> None:
+    _, _first, again = _alerted_then_switched()
+
+    _state, held = _held(again, held_at, cooldown)
+    _state, told = _held(again, told_at, cooldown)
 
     assert held.suppress
     assert held.reason_code == "entity_cooldown"
     assert not told.suppress
 
 
-def test_a_plug_on_since_before_its_alert_waits_the_whole_cooldown() -> None:
-    state = SuppressionState()
-    rule = _rule(delay_min=0)
-    (first,) = rule.evaluate(_snapshot(0))
-    register_finding(state, first, _START)
-    (same,) = rule.evaluate(_snapshot(60))
-    # No prompt pending: the entity cooldown alone holds it.
+def test_a_plug_not_switched_again_is_still_held_by_its_prompt() -> None:
+    _, first, _again = _alerted_then_switched()
 
-    decision = should_suppress(
-        state, same, _START + timedelta(minutes=60), timedelta(0), _ENTITY_COOLDOWN
-    )
+    _state, decision = _held(first, 60, timedelta(minutes=15))
 
     assert decision.suppress
+    assert decision.reason_code == "pending_prompt"
 
 
-def test_a_shorter_entity_cooldown_still_applies_to_a_plug_on_again() -> None:
-    state, again = _reported_then_switched(5)
+def test_a_false_alarm_lengthens_the_cap_for_a_new_event() -> None:
+    _, _first, again = _alerted_then_switched()
 
-    decision = should_suppress(
-        state, again, _START + timedelta(minutes=10), timedelta(0), timedelta(minutes=5)
-    )
+    def at(minutes: int) -> bool:
+        state = SuppressionState()
+        register_finding(state, again, _START)
+        state.learned_cooldown_multipliers[f"plug_on_while_away:{_DRIER}"] = 2
+        return should_suppress(
+            state,
+            again,
+            _START + timedelta(minutes=minutes),
+            timedelta(0),
+            _ENTITY_COOLDOWN,
+        ).suppress
 
-    assert not decision.suppress
-
-
-def test_a_false_alarm_lengthens_the_short_cooldown_too() -> None:
-    state, again = _reported_then_switched(5)
-    state.learned_cooldown_multipliers[f"plug_on_while_away:{_DRIER}"] = 2
-
-    decision = should_suppress(
-        state, again, _START + timedelta(minutes=45), timedelta(0), _ENTITY_COOLDOWN
-    )
-
-    assert decision.suppress
+    assert at(59)
+    assert not at(60)
 
 
-def test_a_false_alarm_press_still_holds_a_plug_on_again() -> None:
+def test_a_false_alarm_press_still_holds_a_plug_switched_on_again() -> None:
     """The dismissal holds for the prompt's whole duration, as for any alert."""
-    state, again = _reported_then_switched(5)
+    _, _first, again = _alerted_then_switched()
+    state = SuppressionState()
+    register_finding(state, again, _START)
     renew_prompt(state, again.anomaly_id, _START + timedelta(minutes=1))
 
     decision = should_suppress(
@@ -374,20 +464,71 @@ def test_a_false_alarm_press_still_holds_a_plug_on_again() -> None:
     assert decision.reason_code == "pending_prompt"
 
 
-@pytest.mark.parametrize("changed_at", [None, "not a time", 5, {_DRIER: 5}])
-def test_an_unreadable_last_change_waits_the_whole_cooldown(changed_at: Any) -> None:
-    state, again = _reported_then_switched(5)
-    evidence = {**again.evidence, "on_since": changed_at}
+@pytest.mark.parametrize("switched", [None, "not a map", [_DRIER], {}])
+def test_an_unreadable_switch_is_held_like_any_alert(switched: Any) -> None:
+    _, _first, again = _alerted_then_switched()
+    finding = replace(again, evidence={**again.evidence, _SWITCHED: switched})
 
-    decision = should_suppress(
-        state,
-        replace(again, evidence=evidence),
-        _START + timedelta(minutes=60),
-        timedelta(0),
-        _ENTITY_COOLDOWN,
+    _state, decision = _held(finding, 60, timedelta(minutes=15))
+
+    assert decision.reason_code == "pending_prompt"
+    assert occurrence_key(finding) == finding.anomaly_id
+
+
+def test_triage_judges_a_plug_switched_on_again_afresh() -> None:
+    _, first, again = _alerted_then_switched()
+    snapshot = _snapshot(6, switched=5)
+
+    assert triage_memo_key(again, snapshot) != triage_memo_key(first, snapshot)
+
+
+@pytest.mark.asyncio
+async def test_the_explanation_is_not_given_the_switch() -> None:
+    """Bookkeeping for suppression, not a fact to explain."""
+    _, _first, again = _alerted_then_switched()
+    model = CapturingModel("Drier on.")
+
+    await LLMExplainer(model).async_explain(again)
+
+    assert model.messages is not None
+    prompt = cast("str", model.messages[1].content)
+    assert "Utility" in prompt
+    assert _SWITCHED not in prompt
+    assert _SWITCHED in again.evidence
+
+
+def test_the_engine_notes_a_switch_from_off_only() -> None:
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    later = _START + timedelta(minutes=5)
+
+    engine._on_state_changed(_state_event(_DRIER, "on", old="unavailable"))
+    engine._on_state_changed(_state_event(_DRIER, "on", old="on"))
+    assert engine._plug_rule._switched_on == {}
+
+    engine._on_state_changed(_state_event(_DRIER, "on", changed=later))
+    assert engine._plug_rule._switched_on == {_DRIER: later}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("sent", "noted"), [(True, True), (False, False)])
+async def test_the_engine_notes_only_a_plug_alert_that_went_out(
+    sent: bool,  # noqa: FBT001
+    noted: bool,  # noqa: FBT001
+) -> None:
+    engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
+    rule = engine._plug_rule
+    snapshot = _snapshot(10)
+    rule.evaluate(_snapshot(0))
+    (finding,) = rule.evaluate(snapshot)
+    notifier = cast("Any", engine._notifier)
+    notifier.async_notify = AsyncMock(return_value=sent)
+
+    await engine._dispatch_item(
+        finding, snapshot, _START, timedelta(0), timedelta(0), explain_enabled=False
     )
 
-    assert decision.suppress
+    notifier.async_notify.assert_awaited_once()
+    assert (_DRIER in rule._alerted_changed) is noted
 
 
 def test_nothing_off_the_list_is_ever_reported() -> None:

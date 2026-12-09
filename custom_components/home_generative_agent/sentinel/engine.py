@@ -1018,13 +1018,16 @@ class SentinelEngine:
                 override[1].isoformat() if override and applies else None
             ),
             "automatic_actions_stopped": stopped,
-            # What the level in force and a stop allow, whatever the
-            # configured level: lowering a level raised only by the service
+            # What the level in force, a stop and the saved state allow,
+            # whatever the configured level: lowering a level raised only by the service
             # sets no saved stop, yet ends actions as surely (#789). The
             # allowed actions, the hourly limit and the dry run decide the
             # rest.
             "automatic_actions_allowed": (
-                level >= MIN_AUTO_EXECUTE_LEVEL and not stopped
+                level >= MIN_AUTO_EXECUTE_LEVEL
+                and not stopped
+                # Saved state that cannot be written runs as level 0.
+                and not self._suppression.is_read_only
             ),
         }
 
@@ -2110,6 +2113,15 @@ class SentinelEngine:
             # When this was reported, not when the state last changed: a
             # person can come home with no change of state (#1140).
             self._plug_rule.note_home(new_state.last_updated, entity_id)
+
+        if (
+            new_state.state == "on"
+            and entity_id in self._plug_rule.plugs
+            and getattr(event.data.get("old_state"), "state", None) == "off"
+        ):
+            # Switched on, not back from unavailable: after an alert about the
+            # plug went out, a new event of it (#789).
+            self._plug_rule.note_switched_on(entity_id, new_state.last_changed)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
             anomaly_type: str | None = ZigbeePermitJoinOpenRule.rule_id
@@ -3690,6 +3702,12 @@ class SentinelEngine:
             ),
         )
         self._note_dry_run_sent(finding, would_execute=canary_would_execute, sent=sent)
+        if sent is not False and finding.type == PlugOnWhileAwayRule.rule_id:
+            # Only an alert that went out: a plug switched on again since is a
+            # new event, one the notifier dropped is still owed (#789).
+            self._plug_rule.note_alerted(
+                finding.triggering_entities, finding.evidence.get("away_since")
+            )
         if recorded and await self._audit_store.async_complete_action_record(
             exec_result.execution_id or "",
             explanation,

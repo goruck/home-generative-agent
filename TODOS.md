@@ -1328,6 +1328,18 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 **How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
 
+### A plug switched on again re-alerts under the same anomaly id: three latent effects
+
+**What:** A plug switched from off to on again after its alert is a new event under the same anomaly id (the same plugs, the same trip): it passes the alert's pending prompt (`_check_pending_prompt`, `sentinel/suppression.py`) and its entity cooldown is capped at 30 minutes (`REOCCURRED_ENTITY_COOLDOWN`). With automatic actions on, this has three effects:
+
+- An Undo on the first push reverses the second action. The Undo button carries only the anomaly id, and `AuditStore.action_record` returns the newest action record for it; `undo_allowed` and the `last_changed` check pass against the newer record, and `leave_on` then exempts the plug for the rest of the trip.
+- A plug the user switched back on by hand is turned off again after the short cooldown, each time. Only Undo calls `leave_on`. A second action inside the tumbling idempotency window (`_compute_execution_id(anomaly_id, ...)`) is refused as `idempotency_duplicate`, so that alert has no action and no line saying why.
+- The newer push replaces the older one's pending finding (`ActionHandler.register_finding`) and, on the phone, its notification (same tag); a False Alarm or snooze tapped on the older push applies to the newer one, and a False Alarm (`renew_prompt`) silences the new event too.
+
+**Why:** Codex and Claude edge-case audit on the plug re-alert change (#789, Andy's beta.2 test 3b), 2026-12-08. Latent: automatic actions are forced off, and the dry run turns nothing off.
+
+**How to apply:** Before live execution is offered, decide whether a plug switched on by hand during the trip is the user's answer (treat it like Undo: `leave_on`) or a new event to act on. Bind Undo to the execution id of the action its push announced, carried in the action id, and refuse an Undo whose execution is not the newest. Leave the phone-tag replacement as is: the newer push is the current state.
+
 **Effort:** S
 **Priority:** P3
 **Depends on:** None
