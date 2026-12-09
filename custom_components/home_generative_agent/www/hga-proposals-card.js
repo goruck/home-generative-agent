@@ -310,12 +310,13 @@ function hgaGetInactivityPatterns() {
         String.raw`(?:min(?:ute)?s?|h|hrs?|hours?|days?|weeks?){E}` +
         String.raw`|{B}since[{S}]+(?:yesterday|last[{S}]+[{W}]+|this[{S}]+[{W}]+|[{D}])`
     ),
+    spaces: hgaInactivityRe(String.raw`[{S}]+`),
     span: hgaInactivityRe(
       String.raw`{B}all[{S}]+(?:day|night|week|weekend|morning|afternoon|evening){E}` +
         String.raw`|{B}today{E}|{B}overnight{E}`
     ),
     noActivity: hgaInactivityRe(
-      String.raw`{B}no[{S}]+activity{E}(?:[{S}]+[{W}']+){0,4}?[{S}]+(?:on|from|at|by)[{S}]+` +
+      String.raw`{B}no[{S}]+activity{E}(?:[{S}]+[{W}'.]+){0,6}?[{S}]+(?:on|from|at|by)[{S}]+` +
         String.raw`(?:(?!(?:camera|cam|video){E})[{W}']+[{S}]+){0,2}?${token}`
     ),
     attachedAbsence: hgaInactivityRe(
@@ -595,26 +596,53 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
-  // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py: the
-  // text the normalizer reads, its fields in the same order.
+  // The text the normalizer reads, its fields in the same order (mirrors
+  // _candidate_text in sentinel/evidence_paths.py).
+  _candidateSignalText(candidate) {
+    return ["title", "summary", "pattern", "suggested_type"]
+      .map((field) => String(candidate?.[field] ?? ""))
+      .join(" ")
+      .toLowerCase();
+  }
+
+  // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py.
   _candidateInactivitySignal(candidate) {
-    return this._inactivitySignal(
-      ["title", "summary", "pattern", "suggested_type"]
-        .map((field) => String(candidate?.[field] ?? ""))
-        .join(" ")
-        .toLowerCase()
+    return this._inactivitySignal(this._candidateSignalText(candidate));
+  }
+
+  // Mirrors candidate_attached_inactivity_signal.
+  _candidateAttachedInactivitySignal(candidate) {
+    return this._attachedInactivitySignal(this._candidateSignalText(candidate));
+  }
+
+  // Mirrors _collapse_spaces: whitespace runs become one space.
+  _collapseSpaces(text) {
+    return text
+      .split(hgaGetInactivityPatterns().spaces)
+      .filter((part) => part !== "")
+      .join(" ");
+  }
+
+  // Mirrors attached_inactivity_signal in sentinel/evidence_paths.py.
+  _attachedInactivitySignal(text) {
+    const { duration, span, noActivity, attachedAbsence } =
+      hgaGetInactivityPatterns();
+    const collapsed = this._collapseSpaces(text);
+    return (
+      attachedAbsence.test(collapsed) ||
+      (noActivity.test(collapsed) &&
+        (duration.test(collapsed) || span.test(collapsed)))
     );
   }
 
   // Mirrors inactivity_signal in sentinel/evidence_paths.py, whose comment
   // explains the two parts.
   _inactivitySignal(text) {
-    const { negatedMotion, duration, span, noActivity, attachedAbsence } =
-      hgaGetInactivityPatterns();
+    const { negatedMotion, duration } = hgaGetInactivityPatterns();
+    const collapsed = this._collapseSpaces(text);
     return (
-      (negatedMotion.test(text) && duration.test(text)) ||
-      attachedAbsence.test(text) ||
-      (noActivity.test(text) && (duration.test(text) || span.test(text)))
+      (negatedMotion.test(collapsed) && duration.test(collapsed)) ||
+      this._attachedInactivitySignal(collapsed)
     );
   }
 
@@ -734,28 +762,41 @@ class HgaProposalsCard extends HTMLElement {
         }
       }
     }
-    // Mirrors the normalizer's inactivity refusal (issue #1166 review): an
-    // inactivity proposal on a motion sensor previews no rule, whatever else
-    // it cites, unless it is about availability, staleness or a low battery
-    // (inactivity_route_exempt and the low-battery check in
-    // proposal_templates.py).
+    // Mirrors the normalizer's early inactivity refusal (issue #1166 review):
+    // a proposal that ties a lack of motion to a motion sensor previews no
+    // rule, whatever else it cites, unless it is about availability,
+    // staleness or a low battery (inactivity_route_exempt and
+    // _low_battery_route_applies in proposal_templates.py).
     const inactive = this._candidateInactivitySignal(candidate);
     const { hasLowBatterySignal } = this._lowBatteryContext(candidate, text);
-    if (
-      inactive &&
-      motionSensorIds.length > 0 &&
-      !hasLowBatterySignal &&
-      ![
+    const lowBatteryRoute =
+      hasLowBatterySignal ||
+      (entityIds.some(
+        (entityId) => entityId.startsWith("sensor.") && entityId.includes("battery")
+      ) &&
+        ["battery", "low", "below"].some((term) => text.includes(term)));
+    const exemptRoute =
+      lowBatteryRoute ||
+      [
         "unavailable",
         "offline",
         "unreachable",
         "stale",
         "not updated",
-        "tracking",
         "last seen",
         "last updated",
-        "gps",
-      ].some((term) => text.includes(term))
+      ].some((term) => text.includes(term));
+    const citesDoorLockOrAlarm =
+      entryIds.length > 0 ||
+      entityIds.some(
+        (entityId) =>
+          entityId.startsWith("lock.") ||
+          entityId.startsWith("alarm_control_panel.")
+      );
+    if (
+      motionSensorIds.length > 0 &&
+      this._candidateAttachedInactivitySignal(candidate) &&
+      (citesDoorLockOrAlarm || !exemptRoute)
     ) {
       return null;
     }

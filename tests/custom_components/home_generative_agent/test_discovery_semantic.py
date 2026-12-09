@@ -3828,3 +3828,39 @@ def test_inactivity_keys_on_the_motion_sensor_issue_1166(extra_path: str) -> Non
     assert key is not None
     assert "subject=motion|predicate=inactivity" in key
     assert key.endswith("entities=binary_sensor.hallway_motion")
+
+
+def test_mains_alarm_wording_does_not_share_the_disarmed_key_issue_1166() -> None:
+    """Main's inactivity wording on the alarm route keys apart from alarm motion."""
+    evidence = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.house].state",
+        "derived.is_night",
+    ]
+    inactivity = _issue_1166_candidate(
+        "No motion for 24 hours at night while the alarm is disarmed."
+    )
+    motion = _issue_1166_candidate("Motion at night while the alarm is disarmed.")
+    for candidate in (inactivity, motion):
+        candidate["evidence_paths"] = evidence
+    assert normalize_candidate(inactivity) is None
+    assert normalize_candidate(motion) is not None
+    assert candidate_semantic_key(inactivity) != candidate_semantic_key(motion)
+
+
+def test_staleness_wording_beside_a_door_is_still_refused_issue_1166() -> None:
+    """The staleness exemption does not apply when a door route would run first."""
+    candidate = _issue_1166_candidate(
+        "Motion sensor stayed off all day while the alarm is disarmed at night; "
+        "last seen yesterday with the door closed."
+    )
+    candidate["evidence_paths"] = [
+        "entities[entity_id=binary_sensor.hallway_motion].state",
+        "entities[entity_id=alarm_control_panel.home].state",
+        "entities[entity_id=binary_sensor.front_door].state",
+        "derived.is_night",
+    ]
+    assert normalize_candidate(candidate) is None
+    key = candidate_semantic_key(candidate)
+    assert key is not None
+    assert "subject=motion|predicate=inactivity" in key

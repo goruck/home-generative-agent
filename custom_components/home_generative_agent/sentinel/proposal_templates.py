@@ -22,6 +22,7 @@ from .evidence_paths import (
     NOT_ANYONE_HOME_PATH,
     NOT_ANYONE_HOME_TEXT_PATTERN,
     PresenceSignal,
+    candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
     diurnal_class_entity_ids,
     has_derived_path,
@@ -599,17 +600,28 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         )
 
-    # An inactivity proposal on a motion sensor is refused here rather than
-    # skipped by each motion route: skipped, it fell through to a rule about
-    # something else it cites (alarm_disarmed_open_entry on a door, a lock
-    # duration, baseline_deviation on a temperature sensor), which the user
-    # never asked for (issue #1166 review). Availability, low-battery and
-    # staleness proposals keep their own routes below.
+    # A proposal that ties a lack of motion to a motion sensor ("the motion
+    # sensor stayed off all day") is refused here rather than skipped by each
+    # motion route: skipped, it fell through to a rule about something else
+    # it cites (alarm_disarmed_open_entry on a door, a lock duration,
+    # baseline_deviation on a temperature sensor), which the user never asked
+    # for (issue #1166 review). Wording only main's #1163 rule matches keeps
+    # main's routing, since that rule also matches lock and door proposals
+    # that mention a quiet motion sensor. Availability, low-battery and
+    # staleness proposals keep their own routes below, unless they cite a
+    # door, lock or alarm, whose routes run first.
     if (
-        inactive
-        and motion_ids
-        and not inactivity_route_exempt(text)
-        and not _has_low_battery_signal(text, slug_text)
+        motion_ids
+        and candidate_attached_inactivity_signal(candidate)
+        and (
+            entry_ids
+            or lock_ids
+            or alarm_id
+            or not (
+                inactivity_route_exempt(text)
+                or _low_battery_route_applies(text, slug_text, battery_sensor_ids)
+            )
+        )
     ):
         return NormalizationResult(
             normalized=None,
@@ -1088,10 +1100,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # only via the conjunctive signal so an incidental "low" substring in a
     # slug ("slow", "flow") cannot route a non-battery candidate here
     # (issue #522 security review).
-    if battery_sensor_ids and (
-        _contains_any(text, ("battery", "low", "below"))
-        or _has_low_battery_signal(text, slug_text)
-    ):
+    if _low_battery_route_applies(text, slug_text, battery_sensor_ids):
         return NormalizationResult(
             normalized=NormalizedRule(
                 rule_id=_candidate_rule_id(
@@ -1739,6 +1748,16 @@ def _find_text_battery_sensor_entity_ids(evidence_paths: list[str]) -> list[str]
 # review, reproduced).
 _LOW_BATTERY_QUALIFIERS = ("low", "below", "under", "weak")
 _SLUG_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _low_battery_route_applies(
+    text: str, slug_text: str, battery_sensor_ids: list[str]
+) -> bool:
+    """Return True when the generic low-battery route takes the candidate."""
+    return bool(battery_sensor_ids) and (
+        _contains_any(text, ("battery", "low", "below"))
+        or _has_low_battery_signal(text, slug_text)
+    )
 
 
 def _has_low_battery_signal(text: str, slug_text: str) -> bool:

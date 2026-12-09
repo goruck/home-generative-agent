@@ -41,6 +41,10 @@ NEWLY_REFUSED: list[str] = [
     "unless no motion has been detected, do nothing; whenever no motion was detected alert.",
     "no activity overnight from the hallway motion sensor while away",
     "no activity today by binary_sensor.hallway_motion",
+    # Longer and decimal durations before the sensor (#1167 review).
+    "no activity for more than 24 hours on the motion sensor while away",
+    "no activity in the last 24 hours on the motion sensor while away",
+    "no activity for 2.5 hours on the motion sensor while away",
 ]
 
 # Wordings from the #1167 reviews that main refuses: still refused.
@@ -192,7 +196,15 @@ def test_long_motion_token_is_linear() -> None:
     """A long run of motion words is scanned once, not once per occurrence."""
     # The old [\w.]*motion[\w.]* subject took 11 s for 24,000 characters
     # and grows with the square of the length; this input would take hours.
-    texts = ["motion" * 40000, "motion." * 40000, "no activity on " + "motion" * 40000]
+    texts = [
+        "motion" * 40000,
+        "motion." * 40000,
+        "no activity on " + "motion" * 40000,
+        # Main's duration pattern backtracks over a long run of spaces; the
+        # text is collapsed first.
+        "no activity on motion sensor all day; 1" + " " * 40000 + "x",
+        "no motion; 1" + " " * 40000 + "x",
+    ]
     start = time.perf_counter()
     for text in texts:
         inactivity_signal(text)

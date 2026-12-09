@@ -513,10 +513,17 @@ def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
 #    activity from the motion sensor while away, so any motion is
 #    suspicious").
 #
-# The normalizer refuses such a proposal outright when it cites a motion
-# sensor, rather than letting it fall through to a rule about something else
-# it cites (a door, a lock, a temperature sensor). Availability, low-battery
-# and staleness proposals keep their own rules: see inactivity_route_exempt.
+# The normalizer refuses a proposal that matches part 2 outright when it
+# cites a motion sensor, rather than letting it fall through to a rule about
+# something else it cites (a door, a lock, a temperature sensor);
+# availability, low-battery and staleness proposals keep their own rules
+# (inactivity_route_exempt). Wording that only part 1 matches keeps main's
+# routing: main's rule also matches lock and door proposals that mention a
+# quiet motion sensor ("front door unlocked for 1 hour with no movement
+# inside"), and those keep their rules.
+#
+# Whitespace runs are collapsed before matching, so no pattern backtracks
+# across a long run of spaces.
 #
 # The proposals card mirrors all of this in www/hga-proposals-card.js, and
 # one table of examples runs through both.
@@ -553,7 +560,7 @@ _MOTION_SUBJECT = (
 )
 # "no activity for 24 hours on the motion sensor"
 _NO_ACTIVITY_PATTERN: Final = re.compile(
-    r"\bno\s+activity\b(?:\s+[\w']+){0,4}?\s+(?:on|from|at|by)\s+"
+    r"\bno\s+activity\b(?:\s+[\w'.]+){0,6}?\s+(?:on|from|at|by)\s+"
     rf"(?:(?!(?:camera|cam|video)\b)[\w']+\s+){{0,2}}?{_MOTION_SUBJECT}"
 )
 _ATTACHED_ABSENCE_PATTERN: Final = re.compile(
@@ -579,22 +586,22 @@ _INACTIVITY_EXEMPT_TERMS: Final = (
     "unreachable",
     "stale",
     "not updated",
-    "tracking",
     "last seen",
     "last updated",
-    "gps",
 )
 _CANDIDATE_TEXT_FIELDS: Final = ("title", "summary", "pattern", "suggested_type")
 
 
-def inactivity_signal(text: str) -> bool:
-    """Return True when lowercased prose asks to alert on a lack of motion."""
+def _collapse_spaces(text: str) -> str:
+    # str.split() splits on exactly the characters Python's \s matches.
+    return " ".join(text.split())
+
+
+def attached_inactivity_signal(text: str) -> bool:
+    """Return True when lowercased prose ties a lack of motion to a motion sensor."""
+    text = _collapse_spaces(text)
     return bool(
-        (
-            _NEGATED_MOTION_PATTERN.search(text)
-            and _INACTIVITY_DURATION_PATTERN.search(text)
-        )
-        or _ATTACHED_ABSENCE_PATTERN.search(text)
+        _ATTACHED_ABSENCE_PATTERN.search(text)
         or (
             _NO_ACTIVITY_PATTERN.search(text)
             and (
@@ -605,22 +612,41 @@ def inactivity_signal(text: str) -> bool:
     )
 
 
+def inactivity_signal(text: str) -> bool:
+    """Return True when lowercased prose asks to alert on a lack of motion."""
+    collapsed = _collapse_spaces(text)
+    return bool(
+        (
+            _NEGATED_MOTION_PATTERN.search(collapsed)
+            and _INACTIVITY_DURATION_PATTERN.search(collapsed)
+        )
+        or attached_inactivity_signal(collapsed)
+    )
+
+
 def inactivity_route_exempt(text: str) -> bool:
     """
     Return True when lowercased prose keeps a non-motion route despite inactivity.
 
-    An unavailable, stale or untracked motion sensor "has not reported motion
-    for 2 hours" too; those proposals keep the availability and staleness
-    rules main gave them instead of the inactivity refusal.
+    An unavailable or stale motion sensor "stayed idle all day" too; those
+    proposals keep the availability and staleness rules main gave them
+    instead of the inactivity refusal.
     """
     return any(term in text for term in _INACTIVITY_EXEMPT_TERMS)
 
 
+def _candidate_text(candidate: Mapping[str, object]) -> str:
+    # The same text the normalizer reads.
+    return " ".join(
+        str(candidate.get(field, "")) for field in _CANDIDATE_TEXT_FIELDS
+    ).lower()
+
+
 def candidate_inactivity_signal(candidate: Mapping[str, object]) -> bool:
     """Return True when a discovery candidate asks to alert on a lack of motion."""
-    # The same text the normalizer reads.
-    return inactivity_signal(
-        " ".join(
-            str(candidate.get(field, "")) for field in _CANDIDATE_TEXT_FIELDS
-        ).lower()
-    )
+    return inactivity_signal(_candidate_text(candidate))
+
+
+def candidate_attached_inactivity_signal(candidate: Mapping[str, object]) -> bool:
+    """Return True when a candidate ties a lack of motion to a motion sensor."""
+    return attached_inactivity_signal(_candidate_text(candidate))

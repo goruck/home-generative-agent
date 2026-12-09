@@ -4555,23 +4555,11 @@ def test_the_unit_is_kept_only_for_a_power_sensor(
             "The hallway motion sensor stayed off while nobody is home.",
             ("entities[entity_id=sensor.washer_power].state",),
         ),
-        # An alarm and a door used to route to alarm_disarmed_open_entry,
-        # for main's own wording too.
+        # An alarm and a door used to route to alarm_disarmed_open_entry.
         (
             (
                 "binary_sensor.hallway_motion stayed off at night while the alarm "
                 "is disarmed; front door contact included for context."
-            ),
-            (
-                "entities[entity_id=alarm_control_panel.house].state",
-                "entities[entity_id=binary_sensor.front_door].state",
-                "derived.is_night",
-            ),
-        ),
-        (
-            (
-                "No motion on binary_sensor.hallway_motion for 24 hours at night "
-                "while the alarm is disarmed."
             ),
             (
                 "entities[entity_id=alarm_control_panel.house].state",
@@ -4641,3 +4629,45 @@ def test_issue_1166_no_activity_baseline_maps_to_motion() -> None:
     )
     assert result.normalized is not None
     assert result.normalized.template_id == "motion_detected_while_away"
+
+
+@pytest.mark.parametrize(
+    ("title", "extra_path", "template_id"),
+    [
+        (
+            (
+                "Front door unlocked for 1 hour while away with no movement detected "
+                "inside."
+            ),
+            "entities[entity_id=lock.front_door].state",
+            "entity_state_duration",
+        ),
+        (
+            (
+                "Front door unlocked for 30 minutes while away; auto-lock automation "
+                "inactive."
+            ),
+            "entities[entity_id=lock.front_door].state",
+            "entity_state_duration",
+        ),
+        (
+            "Garage door open for 1 hour with no motion in the garage.",
+            "entities[entity_id=cover.garage_door].state",
+            "entity_state_duration",
+        ),
+    ],
+)
+def test_issue_1166_door_and_lock_proposals_beside_a_quiet_motion_sensor(
+    title: str, extra_path: str, template_id: str
+) -> None:
+    """
+    Main's #1163 wording alone keeps main's routing (#1167 round-4 review).
+
+    A lock or door proposal that mentions a quiet motion sensor is not an
+    inactivity proposal, so the early refusal does not take it.
+    """
+    result = explain_normalize_candidate(
+        _issue_1162_candidate(title, "", (extra_path,))
+    )
+    assert result.normalized is not None
+    assert result.normalized.template_id == template_id
