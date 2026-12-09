@@ -2118,9 +2118,11 @@ class SentinelEngine:
             new_state.state == "on"
             and entity_id in self._plug_rule.plugs
             and getattr(event.data.get("old_state"), "state", None) == "off"
+            and new_state.context.parent_id is None
         ):
-            # Switched on, not back from unavailable: after an alert about the
-            # plug went out, a new event of it (#789).
+            # Switched on, not back from unavailable, and not by an automation
+            # or script (a thermostat cycling a heater): after an alert about
+            # the plug went out, a new event of it (#789).
             self._plug_rule.note_switched_on(entity_id, new_state.last_changed)
 
         if self._is_permit_join_turning_on(entity_id, new_state):
@@ -3424,6 +3426,12 @@ class SentinelEngine:
             and window > timedelta(0)
         ):
             self._triage_suppressed[triage_memo_key(finding, snapshot)] = now + window
+        if finding.type == PlugOnWhileAwayRule.rule_id:
+            # The model judged the plugs as they are: a switch it saw is not a
+            # new event at every later run (#789).
+            self._plug_rule.note_alerted(
+                finding.triggering_entities, finding.evidence.get("away_since")
+            )
 
     async def _triage_finding(  # noqa: PLR0913
         self,

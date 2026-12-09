@@ -352,8 +352,8 @@ def test_a_plug_still_on_as_alerted_is_not_a_new_event() -> None:
     assert _SWITCHED not in same.evidence
 
 
-def test_a_switch_that_is_not_the_plugs_last_change_is_not_a_new_event() -> None:
-    """Switched on at 5, then back from unavailable at 8: the blip is last."""
+def test_a_blip_after_the_switch_keeps_it_a_new_event() -> None:
+    """Switched on at 5, then back from unavailable at 8: still switched at 5."""
     rule = _rule(delay_min=0)
     (first,) = rule.evaluate(_snapshot(0))
     rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
@@ -361,7 +361,9 @@ def test_a_switch_that_is_not_the_plugs_last_change_is_not_a_new_event() -> None
 
     (again,) = rule.evaluate(_snapshot(9, switched=8))
 
-    assert _SWITCHED not in again.evidence
+    assert again.evidence[_SWITCHED] == {
+        _DRIER: (_START + timedelta(minutes=5)).isoformat()
+    }
 
 
 def test_the_alert_about_a_switch_ends_it_as_a_new_event() -> None:
@@ -416,8 +418,9 @@ def test_a_plug_switched_on_again_passes_the_prompt_after_its_cooldown(
     _state, held = _held(again, held_at, cooldown)
     _state, told = _held(again, told_at, cooldown)
 
+    # The prompt holds it until its own cooldown has ended.
     assert held.suppress
-    assert held.reason_code == "entity_cooldown"
+    assert held.reason_code == "pending_prompt"
     assert not told.suppress
 
 
@@ -475,6 +478,38 @@ def test_an_unreadable_switch_is_held_like_any_alert(switched: Any) -> None:
     assert occurrence_key(finding) == finding.anomaly_id
 
 
+def test_another_plugs_ended_cooldown_does_not_carry_one_still_held() -> None:
+    """Both alerted at 0; the drier's cooldown is lengthened to 30 by a False Alarm."""
+    plugs = (_DRIER, "switch.iron")
+    rule = _rule(delay_min=0, plugs=plugs)
+    (first,) = rule.evaluate(_snapshot(0, plugs=dict.fromkeys(plugs, "on")))
+    rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    rule.note_switched_on(_DRIER, _START + timedelta(minutes=10))
+    snapshot = _snapshot(16, plugs=dict.fromkeys(plugs, "on"))
+    for entity in snapshot["entities"]:
+        if entity["entity_id"] == _DRIER:
+            entity["last_changed"] = (_START + timedelta(minutes=10)).isoformat()
+    (again,) = rule.evaluate(snapshot)
+    assert set(again.evidence[_SWITCHED]) == {_DRIER}
+    state = SuppressionState()
+    register_finding(state, first, _START)
+    register_prompt(state, first, _START)
+    state.learned_cooldown_multipliers[f"plug_on_while_away:{_DRIER}"] = 2
+
+    def at(minutes: int) -> str | None:
+        decision = should_suppress(
+            state,
+            again,
+            _START + timedelta(minutes=minutes),
+            timedelta(0),
+            timedelta(minutes=15),
+        )
+        return decision.reason_code if decision.suppress else None
+
+    assert at(16) == "pending_prompt"
+    assert at(30) is None
+
+
 def test_triage_judges_a_plug_switched_on_again_afresh() -> None:
     _, first, again = _alerted_then_switched()
     snapshot = _snapshot(6, switched=5)
@@ -498,15 +533,39 @@ async def test_the_explanation_is_not_given_the_switch() -> None:
 
 
 def test_the_engine_notes_a_switch_from_off_only() -> None:
+    """Not back from unavailable, not an update, not an automation's switch."""
     engine = _engine(_hass(**_AWAY), {CONF_SENTINEL_AWAY_PLUGS: [_DRIER]})
     later = _START + timedelta(minutes=5)
 
     engine._on_state_changed(_state_event(_DRIER, "on", old="unavailable"))
     engine._on_state_changed(_state_event(_DRIER, "on", old="on"))
+    engine._on_state_changed(_state_event(_DRIER, "on", parent_id="automation-1"))
     assert engine._plug_rule._switched_on == {}
 
     engine._on_state_changed(_state_event(_DRIER, "on", changed=later))
     assert engine._plug_rule._switched_on == {_DRIER: later}
+
+
+def test_a_switch_triage_judged_is_not_a_new_event_again() -> None:
+    """The model saw the plugs switched: later runs are the same event."""
+    engine = _engine(
+        _hass(**_AWAY),
+        {CONF_SENTINEL_AWAY_PLUGS: [_DRIER], CONF_SENTINEL_AWAY_PLUG_DELAY_MIN: 0},
+    )
+    rule = engine._plug_rule
+    (first,) = rule.evaluate(_snapshot(0))
+    rule.note_alerted(first.triggering_entities, first.evidence["away_since"])
+    rule.note_switched_on(_DRIER, _START + timedelta(minutes=5))
+    snapshot = _snapshot(6, switched=5)
+    (again,) = rule.evaluate(snapshot)
+    assert _SWITCHED in again.evidence
+
+    engine._remember_triage_suppression(
+        again, snapshot, _START + timedelta(minutes=6), timedelta(minutes=30)
+    )
+
+    (later,) = rule.evaluate(_snapshot(40, switched=5))
+    assert _SWITCHED not in later.evidence
 
 
 @pytest.mark.asyncio
@@ -1005,10 +1064,16 @@ _AWAY = {"person.ann": "not_home"}
 
 
 def _state_event(
-    entity_id: str, state: str, *, old: str = "off", changed: datetime = _START
+    entity_id: str,
+    state: str,
+    *,
+    old: str = "off",
+    changed: datetime = _START,
+    parent_id: str | None = None,
 ) -> Any:
     new_state = MagicMock()
     new_state.state = state
+    new_state.context.parent_id = parent_id
     new_state.domain = entity_id.split(".", 1)[0]
     new_state.last_changed = changed
     new_state.last_updated = changed

@@ -1334,6 +1334,7 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 - An Undo on the first push reverses the second action. The Undo button carries only the anomaly id, and `AuditStore.action_record` returns the newest action record for it; `undo_allowed` and the `last_changed` check pass against the newer record, and `leave_on` then exempts the plug for the rest of the trip.
 - A plug the user switched back on by hand is turned off again after the short cooldown, each time. Only Undo calls `leave_on`. A second action inside the tumbling idempotency window (`_compute_execution_id(anomaly_id, ...)`) is refused as `idempotency_duplicate`, so that alert has no action and no line saying why.
+- Visible in the dry run today: with the per-entity cooldown set below the idempotency window (15 minutes by default), the re-alert of a plug switched on again falls in the same window as the first one, and its dry-run line says the action would not have run (`idempotency_duplicate`).
 - The newer push replaces the older one's pending finding (`ActionHandler.register_finding`) and, on the phone, its notification (same tag); a False Alarm or snooze tapped on the older push applies to the newer one, and a False Alarm (`renew_prompt`) silences the new event too.
 
 **Why:** Codex and Claude edge-case audit on the plug re-alert change (#789, Andy's beta.2 test 3b), 2026-12-08. Latent: automatic actions are forced off, and the dry run turns nothing off.

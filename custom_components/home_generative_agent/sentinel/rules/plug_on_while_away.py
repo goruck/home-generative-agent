@@ -81,9 +81,10 @@ class PlugOnWhileAwayRule:
     on this trip is a new event: the finding names it with that change of
     state, so suppression lets it past the alert's pending prompt and the
     notifier and triage do not take it for a repeat. Only a switch from off,
-    seen on the state event: a plug that drops off the network and comes
-    back, or one still on through a restart, is the same event. Kept in
-    memory too.
+    seen on the state event, that no automation or script made: a plug that
+    drops off the network and comes back, one still on through a restart, or
+    one a thermostat cycles, is the same event. An alert that went out, or
+    triage's judgement of the plugs, ends it. Kept in memory too.
     """
 
     rule_id = "plug_on_while_away"
@@ -201,23 +202,28 @@ class PlugOnWhileAwayRule:
         if plug in self.plugs:
             self._switched_on[plug] = dt_util.as_utc(changed)
 
-    def _switched_on_again(self, entity: SnapshotEntity) -> bool:
+    def _switched_on_again(self, entity: SnapshotEntity) -> datetime | None:
         """
-        Return True for a plug switched from off to on since its last alert.
+        Return when a plug was switched from off to on since its last alert.
 
-        Its last change of state must be that switch, and not the change
-        the alert was built from.
+        Later than the change of state the alert was built from, whatever
+        came after: a plug that drops off the network and comes back after
+        the switch is still switched on again. None when it was not.
         """
         plug = entity["entity_id"]
-        if plug not in self._alerted_changed or plug not in self._switched_on:
-            return False
-        changed = entity["last_changed"]
-        parsed = dt_util.parse_datetime(changed) if changed else None
-        return (
-            parsed is not None
-            and changed != self._alerted_changed[plug]
-            and dt_util.as_utc(parsed) == self._switched_on[plug]
-        )
+        switched = self._switched_on.get(plug)
+        if switched is None or plug not in self._alerted_changed:
+            return None
+        alerted = self._alerted_changed[plug]
+        parsed = dt_util.parse_datetime(alerted) if alerted else None
+        if parsed is not None and parsed.tzinfo is not None:
+            if switched <= dt_util.as_utc(parsed):
+                return None
+        elif alerted == entity["last_changed"]:
+            # An alerted change that cannot be read: only a plug whose last
+            # change is not the one alerted.
+            return None
+        return switched
 
     def _end_trip(self) -> None:
         self._away_since = None
@@ -394,9 +400,9 @@ class PlugOnWhileAwayRule:
             "away_since": away_since.isoformat(),
         }
         switched = {
-            entity["entity_id"]: entity["last_changed"]
+            entity["entity_id"]: at.isoformat()
             for entity in on
-            if self._switched_on_again(entity)
+            if (at := self._switched_on_again(entity)) is not None
         }
         if switched:
             # Not in the anomaly id: the same plugs on the same trip are the

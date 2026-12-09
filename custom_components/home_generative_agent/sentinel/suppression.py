@@ -338,6 +338,7 @@ def _check_pending_prompt(
     now: datetime,
     *,
     pending_prompt_ttl: timedelta,
+    cooldown_entity: timedelta,
 ) -> SuppressionDecision | None:
     """
     Return a suppression decision for a pending prompt, if still active.
@@ -352,13 +353,24 @@ def _check_pending_prompt(
         and finding.anomaly_id not in state.dismissed_prompts
         and any(
             _switched_on_again(finding, entity_id)
+            # Past its own cooldown: another plug of the alert whose cooldown
+            # ended must not carry one still held past the prompt.
+            and _entity_cooldown_any(
+                state,
+                replace(finding, triggering_entities=[entity_id]),
+                now,
+                min(cooldown_entity, REOCCURRED_ENTITY_COOLDOWN),
+                False,  # noqa: FBT003
+            )
+            is None
             for entity_id in finding.triggering_entities
         )
     ):
         # A plug switched on again since its alert is a new event under the
         # same anomaly id (the same plugs, the same trip): the prompt about
-        # the last one does not hold it, its entity cooldown does. A False
-        # Alarm press still holds it for the prompt's whole duration (#789).
+        # the last one does not hold it once its entity cooldown has ended. A
+        # False Alarm press still holds it for the prompt's whole duration
+        # (#789).
         return None
 
     parsed_last_seen = _parse_dt(pending_prompt_last_seen)
@@ -553,6 +565,7 @@ def should_suppress(  # noqa: PLR0911, PLR0913
         finding,
         now,
         pending_prompt_ttl=pending_prompt_ttl,
+        cooldown_entity=cooldown_entity,
     )
     if pending_prompt_decision is not None:
         return pending_prompt_decision

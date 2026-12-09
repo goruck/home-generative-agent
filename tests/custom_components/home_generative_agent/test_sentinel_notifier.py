@@ -7,6 +7,7 @@ import asyncio
 import dataclasses
 import logging
 from dataclasses import replace
+from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import patch
@@ -1467,12 +1468,33 @@ async def test_a_new_event_of_the_same_anomaly_is_not_a_repeat() -> None:
 
     sent = [
         await notifier.async_notify(finding, snapshot, "Drier on.")  # type: ignore[arg-type]
-        for finding in (first, again, again)
+        for finding in (first, again, again, first)
     ]
 
-    # The new event goes out once; a repeat of it is dropped like any other.
-    assert sent == [True, True, False]
+    # The new event goes out once; a repeat of it, or of the anomaly, is
+    # dropped like any other.
+    assert sent == [True, True, False, False]
     assert len(hass.services.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_after_a_new_event_waits_from_its_push() -> None:
+    """The anomaly's repeat window restarts at the new event's push (#789)."""
+    options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}
+    notifier, _hass, _suppression, _action_handler = _make_notifier(options)
+    first = _finding_with_severity("medium", anomaly_id="plug_abc")
+    again = dataclasses.replace(
+        first,
+        evidence={**first.evidence, "switched_on_again": {"switch.drier": "t1"}},
+    )
+    await notifier.async_notify(first, _minimal_snapshot(), "Drier on.")  # type: ignore[arg-type]
+    # The first push was long ago; the new event's push is now.
+    notifier._cooldown_times = {
+        key: at - timedelta(minutes=40) for key, at in notifier._cooldown_times.items()
+    }
+    await notifier.async_notify(again, _minimal_snapshot(), "Drier on.")  # type: ignore[arg-type]
+
+    assert await notifier.async_notify(first, _minimal_snapshot(), "Drier on.") is False  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
