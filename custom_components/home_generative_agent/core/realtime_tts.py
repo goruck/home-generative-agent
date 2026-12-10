@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import re
@@ -26,8 +27,17 @@ import sys
 from array import array
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+# The SDK imports these on a client's first Realtime call, inside the event
+# loop, which Home Assistant reports as a blocking call. Importing them here
+# loads them with the platform, outside the loop. AsyncRealtime is a lazy
+# export resolved through importlib, which HA flags even once loaded.
+import openai.lib._websocket  # noqa: F401  # pyright: ignore[reportUnusedImport]
 from homeassistant.util.ssl import client_context
-from openai import OpenAIError
+from openai import OpenAIError, _base_client
+from openai._version import __version__ as openai_version
+from openai.resources.realtime import (  # pyright: ignore[reportUnusedImport]
+    AsyncRealtime,  # noqa: F401
+)
 from websockets.exceptions import InvalidStatus, WebSocketException
 
 from ..const import OPENAI_CUSTOM_VOICE_PREFIX  # noqa: TID252
@@ -36,6 +46,14 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 LOGGER = logging.getLogger(__name__)
+
+# A Realtime connection's headers name the OS and Python build, which the SDK
+# reads from files (/etc/os-release, the interpreter) on first use and caches.
+# The HTTP endpoints look these up off the loop; the Realtime one does not, so
+# the cache is filled here, while the platform loads. If the SDK changes this,
+# the worst case is HA's blocking-call warning again, never a failed setup.
+with contextlib.suppress(Exception):
+    _base_client.platform_headers(openai_version, platform=None)
 # The websocket's own logger. At debug level websockets logs every handshake
 # header, the API key among them, so it is pinned above debug.
 _WEBSOCKET_LOGGER = logging.getLogger(f"{__name__}.websocket")
