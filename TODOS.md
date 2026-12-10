@@ -1352,6 +1352,22 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 **Priority:** P3
 **Depends on:** None
 
+### Execute tap follow-ups left from the #789 settled-questions review
+
+**What:**
+- A tap stopped part-way because the alert ended (someone came home between two calls) is recorded as `execute_failed` and counts as a failed user action in `action_success_rate`; the push's sentence for the refused plug is always `execute_not_run`, not chosen by `reason_code`.
+- `_no_longer_due_code` (`sentinel/engine.py`) classifies `_no_longer_due`'s English reason strings by prefix/suffix, defaulting to `presence_unknown`; a reworded reason silently changes the push. "No person to tell that everyone is away" (a setup problem) is told as unknown presence.
+- `AuditStore.async_update_response` now drops any later non-acted tap on a record that acted: a False Alarm after an ordinary Execute or Ask Agent no longer reaches `user_response` or the false-positive KPIs (only an INFO log). A later acted outcome (e.g. Trust) still replaces the calls of an earlier one (latent: Trust and plug Execute are never on one push).
+- The level-0 compound path stays silent because `correlator._kept_apart` keeps every finding with actions out of groups; nothing checks that at the use site.
+
+**Why:** Claude edge-case pass 3 on the #789 settled-questions PR, 2026-12-10 (F1, F3–F6). All Low; review cap reached.
+
+**How to apply:** Give an ended-mid-tap stop its own status outside the failure KPI and pick the refused-call sentence by `reason_code`; have `_no_longer_due` return `(code, reason)`; keep a late non-acted response in its own field (like `undo_outcome`) so the KPIs still see it; in the compound level-0 path, log an error and announce if `any_call_made(action_outcome)`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### Plug "switched on again": cases the rule gets wrong
 
 **What:** `PlugOnWhileAwayRule` treats a switch from off to on after a delivered alert as a new event (`_switched_on_again`, `sentinel/rules/plug_on_while_away.py`; the engine's `_note_plug_switch`). Known gaps, review pass 3 (2026-12-08):

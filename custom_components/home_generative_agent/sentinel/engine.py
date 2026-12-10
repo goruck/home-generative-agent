@@ -1684,8 +1684,15 @@ class SentinelEngine:
             # Why the calls after it were not made.
             outcome["reason"] = ended[0]
             outcome["reason_code"] = _no_longer_due_code(ended[0])
-            if outcome["status"] == "stopped":
+            if not any_call_made(outcome):
                 outcome["status"] = "no_longer_due"
+        elif not any_call_made(outcome):
+            # Sentinel stopping: with no phone to tell, the log says why.
+            LOGGER.warning(
+                "Sentinel did not run the Execute tap on finding %s: %s.",
+                finding.anomaly_id,
+                outcome.get("status"),
+            )
         outcome["finished_at"] = dt_util.utcnow().isoformat()
         await self._confirm(outcome)
         return outcome

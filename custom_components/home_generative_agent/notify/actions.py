@@ -776,6 +776,8 @@ def _tap_record(outcome: dict[str, Any]) -> dict[str, Any]:
         "status": "executed" if worked else "execute_failed",
         "calls": calls,
         "finished_at": outcome.get("finished_at"),
+        # Why the calls after the first ones were not made, if one was not.
+        **{key: outcome[key] for key in ("reason", "reason_code") if key in outcome},
     }
 
 
