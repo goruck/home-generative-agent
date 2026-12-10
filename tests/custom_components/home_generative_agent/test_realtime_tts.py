@@ -225,18 +225,57 @@ def test_the_websocket_never_logs_its_handshake_headers(
     assert not ws_logger.isEnabledFor(logging.DEBUG)
 
 
-@pytest.mark.parametrize(("status", "auth"), [(401, True), (403, True), (500, False)])
+def _refused(status: int, body: bytes = b"") -> InvalidStatus:
+    return InvalidStatus(SimpleNamespace(status_code=status, body=body))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("status", "auth"), [(401, True), (403, False), (500, False)])
 async def test_a_refused_connection_says_whether_the_key_was_rejected(
     status: int,
     auth: bool,  # noqa: FBT001
 ) -> None:
-    refused = InvalidStatus(SimpleNamespace(status_code=status))  # type: ignore[arg-type]
-    client = _FakeClient([refused])
+    """Only 401 is the key; a 403 is a project or region OpenAI does not allow."""
+    client = _FakeClient([_refused(status)])
     with pytest.raises(RealtimeSpeechError, match=str(status)) as caught:
         await async_realtime_speech(client, SPEECH)
     assert caught.value.auth is auth
     # Nothing from the handshake (its headers) is chained into the error.
     assert caught.value.__cause__ is None
+
+
+async def test_a_refusal_carries_openais_reason() -> None:
+    body = b'{"error": {"message": "Project is not allowed to use this model."}}'
+    client = _FakeClient([_refused(403, body)])
+    with pytest.raises(RealtimeSpeechError) as caught:
+        await async_realtime_speech(client, SPEECH)
+    assert str(caught.value) == (
+        "Realtime API refused the connection (HTTP 403): "
+        "Project is not allowed to use this model."
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        # OpenAI's 401 names the key it rejected, masked but for a few characters.
+        (401, b'{"error": {"message": "Incorrect API key provided: sk-proj-ab**cd."}}'),
+        (403, b'{"error": {"message": "Key sk-proj-abcdef is not allowed."}}'),
+        (403, b"<html>Forbidden</html>"),
+        (403, b'{"error": "flat"}'),
+        (403, b"\xff\xfe"),
+    ],
+)
+async def test_a_refusal_never_repeats_a_key_or_a_malformed_body(
+    status: int, body: bytes
+) -> None:
+    client = _FakeClient([_refused(status, body)])
+    with pytest.raises(RealtimeSpeechError) as caught:
+        await async_realtime_speech(client, SPEECH)
+    assert "sk-" not in str(caught.value)
+    assert "<html>" not in str(caught.value)
+    assert str(caught.value).startswith(
+        f"Realtime API refused the connection (HTTP {status})"
+    )
 
 
 @pytest.mark.parametrize(
@@ -252,6 +291,13 @@ async def test_a_refused_connection_says_whether_the_key_was_rejected(
 async def test_a_dropped_connection_is_an_error(error: Exception) -> None:
     client = _FakeClient([error])
     with pytest.raises(RealtimeSpeechError, match=type(error).__name__):
+        await async_realtime_speech(client, SPEECH)
+
+
+async def test_a_connect_timeout_is_a_connection_failure() -> None:
+    """The websockets open_timeout raises TimeoutError well inside 60 s."""
+    client = _FakeClient([TimeoutError()])
+    with pytest.raises(RealtimeSpeechError, match="connection failed: TimeoutError"):
         await async_realtime_speech(client, SPEECH)
 
 

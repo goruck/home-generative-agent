@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
+import re
 import struct
 import sys
 from array import array
@@ -55,7 +57,8 @@ _CLOSE_TIMEOUT_S = 0.1
 # request (and a streaming satellite's silence) open forever.
 _ATTEMPT_TIMEOUT_S = 60.0
 _HTTP_UNAUTHORIZED = 401
-_HTTP_FORBIDDEN = 403
+_REASON_MAX_CHARS = 200
+_API_KEY = re.compile(r"sk-\S+")
 
 _READER_INSTRUCTIONS = (
     "You are a text-to-speech voice. Each user message is text to read aloud. "
@@ -218,21 +221,44 @@ async def _one_response(client: Any, speech: RealtimeSpeech) -> bytes:
     raise RealtimeSpeechError(msg)
 
 
+def _refusal_reason(body: bytes | bytearray) -> str | None:
+    """
+    Return OpenAI's error message from a refused handshake's body, if any.
+
+    A 403 can mean a project or region the model is not offered to, which only
+    this message says. Anything that looks like an API key is cut out of it.
+    """
+    try:
+        error = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        return None
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return _API_KEY.sub("[key]", message.strip())[:_REASON_MAX_CHARS]
+
+
 async def async_realtime_speech(client: Any, speech: RealtimeSpeech) -> bytes:
     """Return ``speech.text`` spoken by a Realtime model, as one 24 kHz WAV."""
     for attempt in range(1, _ATTEMPTS + 1):
+        limit = asyncio.timeout(_ATTEMPT_TIMEOUT_S)
         try:
-            async with asyncio.timeout(_ATTEMPT_TIMEOUT_S):
+            async with limit:
                 samples = await _one_response(client, speech)
-        except TimeoutError:
+        except TimeoutError as err:
+            if not limit.expired():
+                # websockets' own open_timeout, well inside the limit.
+                msg = "Realtime API connection failed: TimeoutError"
+                raise RealtimeSpeechError(msg) from err
             msg = f"Realtime API did not finish within {_ATTEMPT_TIMEOUT_S:.0f} s"
             raise RealtimeSpeechError(msg) from None
         except InvalidStatus as err:
             status = err.response.status_code
             msg = f"Realtime API refused the connection (HTTP {status})"
-            raise RealtimeSpeechError(
-                msg, auth=status in (_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN)
-            ) from None
+            auth = status == _HTTP_UNAUTHORIZED
+            if not auth and (reason := _refusal_reason(err.response.body)):
+                msg = f"{msg}: {reason}"
+            raise RealtimeSpeechError(msg, auth=auth) from None
         except (
             OpenAIError,
             WebSocketException,
