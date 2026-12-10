@@ -557,7 +557,7 @@ def _make_ae_engine(
     # engine's flow, and test_sentinel_stored_actions covers that check.
     monkeypatch.setattr(
         "custom_components.home_generative_agent.agent.indirect_pin.stored_action_calls",
-        lambda *_args: [],
+        lambda *_args, **_kwargs: [],
     )
 
     # Freeze time so snapshot entities are always fresh and guardrails are deterministic.

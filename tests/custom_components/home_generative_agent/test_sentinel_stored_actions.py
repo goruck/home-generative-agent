@@ -16,9 +16,15 @@ import pytest
 from homeassistant.setup import async_setup_component
 
 from custom_components.home_generative_agent.agent import indirect_pin
-from custom_components.home_generative_agent.const import ACTION_POLICY_AUTO_EXECUTE
+from custom_components.home_generative_agent.const import (
+    ACTION_POLICY_AUTO_EXECUTE,
+    CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES,
+)
+from custom_components.home_generative_agent.sentinel.execution import (
+    SentinelExecutionService,
+)
 
-from .test_sentinel_autonomy_settings import _evaluate
+from .test_sentinel_autonomy_settings import _ACTING, _evaluate, _make_finding
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -152,7 +158,7 @@ async def test_a_failed_check_blocks_the_action(
 ) -> None:
     """If what it starts cannot be checked, it does not run."""
 
-    def _broken(*_args: Any) -> list[Any]:
+    def _broken(*_args: Any, **_kwargs: Any) -> list[Any]:
         msg = "registry unreadable"
         raise RuntimeError(msg)
 
@@ -163,3 +169,165 @@ async def test_a_failed_check_blocks_the_action(
     )
 
     assert result.block_reason == "critical_action"
+
+
+# ---------------------------------------------------------------------------
+# What a started automation does that cannot be read ahead (#831 item 1)
+# ---------------------------------------------------------------------------
+
+
+async def _automation(hass: HomeAssistant, **automation: Any) -> None:
+    assert await async_setup_component(
+        hass, "automation", {"automation": [{"id": "reactor", **automation}]}
+    )
+    await hass.async_block_till_done()
+
+
+def _kettle_trigger() -> list[dict[str, Any]]:
+    return [{"trigger": "state", "entity_id": "switch.kettle"}]
+
+
+@pytest.fixture
+async def kettle(hass: HomeAssistant) -> HomeAssistant:
+    """Set up a plug, and a lock no Critical Action rule names."""
+    hass.states.async_set("switch.kettle", "on")
+    hass.states.async_set("lock.shed", "locked")
+    return hass
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        # A templated critical call: read ahead it is only a template.
+        {"action": "{{ 'lock.unlock' }}", "target": {"entity_id": "lock.shed"}},
+        {"action": "lock.{{ 'unlock' }}", "target": {"entity_id": "lock.shed"}},
+        # An event it fires may start anything listening for it.
+        {"event": "open_the_shed"},
+    ],
+)
+async def test_an_unreadable_step_in_a_started_automation_holds_the_action(
+    kettle: HomeAssistant, step: dict[str, Any]
+) -> None:
+    """Sentinel reads what the plug starts strictly: no one is there to ask."""
+    await _automation(kettle, triggers=_kettle_trigger(), actions=[step])
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.block_reason == "critical_action"
+
+
+async def test_the_pin_gate_still_reads_a_started_automation_leniently(
+    kettle: HomeAssistant,
+) -> None:
+    """The strict reading is Sentinel's own; a person asking is not held."""
+    await _automation(
+        kettle,
+        triggers=_kettle_trigger(),
+        actions=[
+            {"action": "{{ 'lock.unlock' }}", "target": {"entity_id": "lock.shed"}}
+        ],
+    )
+    steps = [{"action": "switch.turn_off", "target": {"entity_id": "switch.kettle"}}]
+    rules = [{"domain": "lock", "service": "unlock"}]
+
+    assert indirect_pin.stored_action_calls(kettle, steps, rules) == []
+    assert indirect_pin.stored_action_calls(kettle, steps, rules, strict=True)
+
+
+async def test_an_execute_tap_reads_a_started_automation_as_the_pin_gate_does(
+    kettle: HomeAssistant,
+) -> None:
+    """A tap is the user's own decision: a templated step does not refuse it."""
+    await _automation(
+        kettle,
+        triggers=_kettle_trigger(),
+        actions=[
+            {"action": "{{ 'lock.unlock' }}", "target": {"entity_id": "lock.shed"}}
+        ],
+    )
+    svc = SentinelExecutionService(
+        {**_ACTING, CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch"]},
+        hass=kettle,
+    )
+    finding = _make_finding(
+        confidence=0.9,
+        suggested_actions=["switch.turn_off"],
+        triggering_entities=["switch.kettle"],
+    )
+
+    assert svc.tap_block_reason(finding) is None
+
+
+async def test_a_readable_started_automation_does_not_hold_the_action(
+    kettle: HomeAssistant,
+) -> None:
+    """Strict reading holds what cannot be read, not every automation."""
+    kettle.states.async_set("light.porch", "off")
+    await _automation(
+        kettle,
+        triggers=_kettle_trigger(),
+        actions=[{"action": "light.turn_on", "target": {"entity_id": "light.porch"}}],
+    )
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+
+
+# ---------------------------------------------------------------------------
+# Automations the service call itself starts (#831 item 2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "event_data",
+    [
+        {"domain": "switch"},
+        {"domain": "switch", "service": "turn_off"},
+        {"service": "turn_off"},
+        {},
+    ],
+)
+async def test_a_call_service_automation_the_action_fires_holds_it(
+    kettle: HomeAssistant, event_data: dict[str, Any]
+) -> None:
+    """The call's `call_service` event is reached from its target's domain."""
+    await _automation(
+        kettle,
+        triggers=[
+            {"trigger": "event", "event_type": "call_service", "event_data": event_data}
+        ],
+        actions=[{"action": "lock.unlock", "target": {"entity_id": "lock.shed"}}],
+    )
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.block_reason == "critical_action"
+
+
+async def test_a_call_service_automation_for_another_domain_does_not_hold_it(
+    kettle: HomeAssistant,
+) -> None:
+    await _automation(
+        kettle,
+        triggers=[
+            {
+                "trigger": "event",
+                "event_type": "call_service",
+                "event_data": {"domain": "light"},
+            }
+        ],
+        actions=[{"action": "lock.unlock", "target": {"entity_id": "lock.shed"}}],
+    )
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE

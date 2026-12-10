@@ -553,7 +553,8 @@ class SentinelExecutionService:
         ``relay_map_unreadable``. An empty allowlist permits nothing. A
         critical action never runs without a person, whatever the allowlist
         says (see ``_critical_reason``). Without *allowlist* the list is not
-        read (an Execute tap, see ``tap_block_reason``).
+        read (an Execute tap, see ``tap_block_reason``), and what the actions
+        start is read the way the PIN gate reads it for a person asking.
         """
         actions = executable_actions(finding)
         if not all(is_callable_action(action) for action in actions):
@@ -564,7 +565,7 @@ class SentinelExecutionService:
             return "target_unavailable"
         if allowlist and (reason := self._allowlist_reason(actions)) is not None:
             return reason
-        return self._critical_reason(actions)
+        return self._critical_reason(actions, strict=allowlist)
 
     def _allowlist_reason(self, actions: list[FindingAction]) -> str | None:
         """Return ``service_not_allowlisted`` if any of *actions* is not allowed."""
@@ -599,7 +600,9 @@ class SentinelExecutionService:
                     return entity_id
         return None
 
-    def _critical_reason(self, actions: list[FindingAction]) -> str | None:
+    def _critical_reason(
+        self, actions: list[FindingAction], *, strict: bool = True
+    ) -> str | None:
         """
         Return why *actions* need a person, or None.
 
@@ -632,7 +635,9 @@ class SentinelExecutionService:
                 return "critical_action"
             if (reason := self._relay_reason(actions)) is not None:
                 return reason
-            return "critical_action" if self._rules_bar(actions) else None
+            return (
+                "critical_action" if self._rules_bar(actions, strict=strict) else None
+            )
         except Exception:
             LOGGER.exception(
                 "Auto-execute blocked: could not check whether %s needs a person.",
@@ -683,8 +688,12 @@ class SentinelExecutionService:
             return "critical_action"
         return None
 
-    def _rules_bar(self, actions: list[FindingAction]) -> bool:
-        """Return True if a PIN rule covers *actions* or what they start."""
+    def _rules_bar(self, actions: list[FindingAction], *, strict: bool = True) -> bool:
+        """
+        Return True if a PIN rule covers *actions* or what they start.
+
+        ``strict`` for an automatic action: see ``StoredActionCheck``.
+        """
         from custom_components.home_generative_agent.agent.automation_pin import (  # noqa: PLC0415
             find_critical_automation_calls,
         )
@@ -715,10 +724,17 @@ class SentinelExecutionService:
         ]
         # What the call starts runs too: a template switch's actions, a
         # button's or an automation it triggers, which can open the garage.
-        # The PIN gate follows them, and so does Sentinel (#831).
+        # The PIN gate follows them, and so does Sentinel (#831). An
+        # automatic action reads them strictly: a step in a started
+        # automation that cannot be read ahead (a templated service, an event
+        # it fires) holds it, since no one is there to answer for it. An
+        # Execute tap has a person asking, and is read as the PIN gate reads.
+        # A call with no target, which could start a `call_service`
+        # automation the check cannot reach from its targets, never gets
+        # here: ``is_callable_action`` refuses it.
         found = find_critical_automation_calls(
             {"actions": steps}, rules
-        ) or stored_action_calls(self._hass, steps, rules)
+        ) or stored_action_calls(self._hass, steps, rules, strict=strict)
         if found:
             LOGGER.debug(
                 "Auto-execute blocked: critical action %s.",

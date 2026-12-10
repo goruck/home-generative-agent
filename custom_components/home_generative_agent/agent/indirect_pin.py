@@ -768,12 +768,26 @@ class StoredActionCheck:
     An entity reached again is answered from its first result; one reached
     while it is still being read (a cycle) adds nothing, since the reading
     higher up decides.
+
+    ``strict`` reads every step list strictly, the automations a change
+    starts included: a step that cannot be read ahead (a templated service,
+    an event it fires) holds the change. Sentinel's automatic actions run
+    with nobody there to answer for what the user's automations do, so its
+    gate reads them this way (#831); the PIN gate, with a person asking,
+    reads them leniently.
     """
 
-    def __init__(self, hass: HomeAssistant, rules: Sequence[Mapping[str, str]]) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        rules: Sequence[Mapping[str, str]],
+        *,
+        strict: bool = False,
+    ) -> None:
         """Start a check of stored actions against ``rules``."""
         self.hass = hass
         self.rules = rules
+        self.strict = strict
         self.reader = StoredActionReader(hass)
         self._entities: dict[tuple[str, str | None, bool], bool | None] = {}
         self._steps: dict[tuple[int, bool], bool] = {}
@@ -982,6 +996,7 @@ class StoredActionCheck:
         runs `script.tv_on` asks for the PIN only if that script does
         something that would be held.
         """
+        lenient = lenient and not self.strict
         key = (id(sequence), lenient)
         if key not in self._steps:
             self._steps[key] = False  # a cycle back to these steps adds nothing
@@ -1080,16 +1095,19 @@ def stored_action_calls(
     hass: HomeAssistant | None,
     sequence: Any,
     rules: Sequence[Mapping[str, str]],
+    *,
+    strict: bool = False,
 ) -> list[CriticalAutomationCall]:
     """
     Return the calls in the steps whose target runs critical stored actions.
 
     For an automation the agent writes: a step turning on a template switch
-    that opens the garage door (#780).
+    that opens the garage door (#780). ``strict``: see ``StoredActionCheck``.
     """
     if not _has_entities(hass):
         return []
-    return list(StoredActionCheck(cast("HomeAssistant", hass), rules).calls(sequence))
+    check = StoredActionCheck(cast("HomeAssistant", hass), rules, strict=strict)
+    return list(check.calls(sequence))
 
 
 def _stored_call(call: str, entity_id: str) -> CriticalAutomationCall:
