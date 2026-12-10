@@ -499,16 +499,18 @@ class AuditStore:
             return
         kept = match.get("response_outcome" if _automatic(match) else "action_outcome")
         if (
-            (outcome or {}).get("status") == "missing_finding"
-            and isinstance(kept, dict)
+            isinstance(kept, dict)
             and kept.get("status") in _ACTED_STATUSES
+            and (outcome or {}).get("status") not in _ACTED_STATUSES
         ):
-            # A second tap on a push another one already answered: what the
-            # first did stays on record (#789).
+            # A later tap on a push already answered by one that acted (a
+            # second phone, a False Alarm after Execute): what was done stays
+            # on record, with its calls and its place in the KPIs (#789).
             LOGGER.info(
-                "Kept the answer already on record for %s; a later tap found "
-                "nothing left to do.",
+                "Kept the action already on record for %s; a later %s tap "
+                "changed nothing.",
                 anomaly_id,
+                (response or {}).get("action", "unknown"),
             )
             return
         match["user_response"] = response

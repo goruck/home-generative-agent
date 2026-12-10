@@ -193,6 +193,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Not run: {actions} on {targets}. Do it in Home Assistant if it is "
             "still needed."
         ),
+        "execute_presence_unknown": (
+            "Not run: Sentinel cannot tell whether everyone is still away. Turn "
+            "off {targets} in Home Assistant if they should be off."
+        ),
         # After the targets of a dry-run or action line: why now (#789).
         "line_away": "{targets} (everyone away {minutes} min)",
         "also_more": "+{count} more",
@@ -492,6 +496,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Nespuštěno: {actions} pro {targets}. Pokud je to stále potřeba, "
             "udělejte to v Home Assistantu."
         ),
+        "execute_presence_unknown": (
+            "Nespuštěno: Sentinel neví, zda jsou všichni stále pryč. Pokud má "
+            "být {targets} vypnuté, vypněte to v Home Assistantu."
+        ),
         "line_away": "{targets} (všichni pryč {minutes} min)",
         "also_more": "+{count} další",
         "condition_open_while_away": "otevřeno v nepřítomnosti",
@@ -752,6 +760,10 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "execute_not_run": (
             "未执行：对 {targets} 执行 {actions}。"
             "如仍需要，请在 Home Assistant 中操作。"
+        ),
+        "execute_presence_unknown": (
+            "未执行：Sentinel 无法确定是否所有人仍不在家。"
+            "如需关闭 {targets}，请在 Home Assistant 中操作。"
         ),
         "line_away": "{targets}（所有人已离家 {minutes} 分钟）",
         "also_more": "另有 {count} 个",

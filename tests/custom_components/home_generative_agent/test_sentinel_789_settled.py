@@ -424,7 +424,12 @@ async def _answered(
 @pytest.mark.asyncio
 async def test_a_tap_answered_as_no_longer_needed_is_not_an_action() -> None:
     home, store = await _answered(
-        {"status": "no_longer_due", "reason": "person.ann is home", "actions": []}
+        {
+            "status": "no_longer_due",
+            "reason": "person.ann is home",
+            "reason_code": "someone_home",
+            "actions": [],
+        }
     )
 
     assert home.pushes[-1]["message"].startswith("Not run: someone is home")
@@ -489,3 +494,92 @@ def test_the_time_away_is_said_once_per_line() -> None:
 
     assert line is not None
     assert line.count("everyone away 12 min") == 1
+
+
+# ---------------------------------------------------------------------------
+# Review pass 2 (2026-12-10)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_false_alarm_after_execute_keeps_what_execute_did() -> None:
+    home = _Home(**{_DRIER: "on"})
+
+    async def _ran(_finding: AnomalyFinding) -> dict[str, Any]:
+        return _outcome("ok")
+
+    handler, store, _taps = await _tap_handler(home, _ran)
+    await handler.handle_action(_EXECUTE, {})
+    await handler.handle_action("hga_sentinel_dismiss_plug-1", {})
+
+    record = store._records[-1]
+    assert record["action_outcome"]["status"] == "executed"
+    assert _acted(record)
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_location_is_not_told_as_everyone_home() -> None:
+    home, store = await _answered(
+        {
+            "status": "no_longer_due",
+            "reason": "the location of person.ann is not known",
+            "reason_code": "presence_unknown",
+            "actions": [],
+        }
+    )
+
+    message = home.pushes[-1]["message"]
+    assert "cannot tell whether everyone is still away" in message
+    assert "someone is home" not in message
+    assert store._records[-1]["action_outcome"]["reason_code"] == "presence_unknown"
+
+
+@pytest.mark.asyncio
+async def test_someone_home_between_two_calls_stops_the_rest_and_says_why(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, hass = _make_ae_engine(monkeypatch)
+    monkeypatch.setattr(engine_mod, "_ACTION_CONFIRM_WAIT_S", 0)
+
+    def _due(_finding: AnomalyFinding) -> str | None:
+        # Someone comes home once the first call is made.
+        return "person.ann is home" if hass.services.async_call.call_count else None
+
+    monkeypatch.setattr(engine, "_no_longer_due", _due)
+    lock = _lock_finding()
+    finding = AnomalyFinding(**{**lock.__dict__, "actions": lock.actions * 2})
+
+    outcome = await engine.async_run_on_tap(finding, None)
+
+    assert hass.services.async_call.call_count == 1
+    assert outcome["reason"] == "person.ann is home"
+    assert outcome["reason_code"] == "someone_home"
+    statuses = [result["status"] for result in outcome["actions"]]
+    assert statuses[1] == "stopped"
+
+
+@pytest.mark.asyncio
+async def test_a_call_refused_mid_tap_is_said_not_run_not_failed() -> None:
+    mixed = _outcome("ok", "stopped")
+    mixed["actions"][1]["error"] = "not called: someone is home"
+    home, store = await _answered(mixed)
+
+    message = home.pushes[-1]["message"]
+    assert "may not have worked" not in message
+    assert message.startswith("Not run: switch.turn_off on ")
+    assert "Done:" in message
+    assert store._records[-1]["action_outcome"]["status"] == "execute_failed"
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [
+        ("person.ann is home", "someone_home"),
+        ("the trip it was found on has ended", "trip_ended"),
+        ("switch.plug_0 was turned back on with Undo", "left_on"),
+        ("the location of person.ann is not known", "presence_unknown"),
+        ("no person to tell that everyone is away", "presence_unknown"),
+    ],
+)
+def test_no_longer_due_reasons_are_told_apart(reason: str, code: str) -> None:
+    assert engine_mod._no_longer_due_code(reason) == code

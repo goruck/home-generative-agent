@@ -1630,7 +1630,10 @@ class SentinelEngine:
         """
 
         def _not_run(status: str, reason: str) -> dict[str, Any]:
-            LOGGER.info(
+            # A refusal by the floor is worth a look; an alert that ended is
+            # the expected answer to a late tap.
+            LOGGER.log(
+                logging.WARNING if status == "blocked" else logging.INFO,
                 "Sentinel did not run the Execute tap on finding %s: %s.",
                 finding.anomaly_id,
                 reason,
@@ -1638,6 +1641,11 @@ class SentinelEngine:
             return {
                 "status": status,
                 "reason": reason,
+                **(
+                    {"reason_code": _no_longer_due_code(reason)}
+                    if status == "no_longer_due"
+                    else {}
+                ),
                 "actions": [
                     {
                         "service": action.service,
@@ -1653,11 +1661,17 @@ class SentinelEngine:
             return _not_run("blocked", reason)
         if (reason := self._no_longer_due(finding)) is not None:
             return _not_run("no_longer_due", reason)
+        ended: list[str] = []
 
         def refuses(effect: str) -> bool:
             # A stopping engine (nothing may act on options being replaced,
             # #988), or the alert ended between the check and the call.
-            return self._stopping(effect) or self._no_longer_due(finding) is not None
+            if self._stopping(effect):
+                return True
+            if (reason := self._no_longer_due(finding)) is not None:
+                ended.append(reason)
+                return True
+            return False
 
         outcome = await _auto_execute_finding(
             self._hass,
@@ -1666,6 +1680,12 @@ class SentinelEngine:
             refuses=refuses,
             context=Context(user_id=user_id),
         )
+        if ended:
+            # Why the calls after it were not made.
+            outcome["reason"] = ended[0]
+            outcome["reason_code"] = _no_longer_due_code(ended[0])
+            if outcome["status"] == "stopped":
+                outcome["status"] = "no_longer_due"
         outcome["finished_at"] = dt_util.utcnow().isoformat()
         await self._confirm(outcome)
         return outcome
@@ -4126,24 +4146,23 @@ class SentinelEngine:
             self._hass,
         )
         if self._is_passive():
-            if not self._announce_at_level_zero(best, action_outcome):
-                # Set to 0 while triage or the explanation ran: not sent (#783).
-                return await self._abandon_for_silence(
-                    held,
-                    best.anomaly_id,
-                    compound,
-                    snapshot,
-                    now,
-                    cooldown_type,
-                    trigger_source,
-                    constituent_reasons=reasons,
-                    audit=not await self._abandon_after_action(
-                        exec_result.execution_id, recorded=recorded
-                    ),
-                )
-            # Only what Sentinel did is told: its partners are alerts, which
-            # level 0 holds back.
-            also_line, named = None, []
+            # Set to 0 while triage or the explanation ran: not sent (#783).
+            # Unlike a single finding's, never announced: a finding with an
+            # action is kept out of every group (correlator._kept_apart), so
+            # no call of a group's was made.
+            return await self._abandon_for_silence(
+                held,
+                best.anomaly_id,
+                compound,
+                snapshot,
+                now,
+                cooldown_type,
+                trigger_source,
+                constituent_reasons=reasons,
+                audit=not await self._abandon_after_action(
+                    exec_result.execution_id, recorded=recorded
+                ),
+            )
         sent = await self._notifier.async_notify(
             best,
             snapshot,
@@ -4230,6 +4249,23 @@ def _text_items(value: object) -> list[str]:
     if not isinstance(value, (list, tuple)):
         return []
     return [item for item in cast("list[object]", value) if isinstance(item, str)]
+
+
+def _no_longer_due_code(reason: str) -> str:
+    """
+    Return which kind of ``_no_longer_due`` reason *reason* is (#789).
+
+    ``someone_home``, ``trip_ended``, ``presence_unknown`` or ``left_on``:
+    the answer to a tap says which, since only the first two mean the plugs
+    can stay as they are.
+    """
+    if reason.endswith(" is home"):
+        return "someone_home"
+    if reason.startswith("the trip"):
+        return "trip_ended"
+    if reason.endswith("with Undo"):
+        return "left_on"
+    return "presence_unknown"
 
 
 def _away_minutes(finding: AnomalyFinding) -> int | None:

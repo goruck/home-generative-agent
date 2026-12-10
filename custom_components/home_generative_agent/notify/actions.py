@@ -597,13 +597,6 @@ class ActionHandler:
             outcome: dict[str, Any] = {"status": "blocked", "reason": "no_sentinel"}
         else:
             outcome = await self.run_on_tap(finding, user_id)
-        if not any_call_made(outcome):
-            # Also with no phone to tell: the log says why nothing ran.
-            LOGGER.warning(
-                "Execute on %s not run: %s.",
-                finding.anomaly_id,
-                outcome.get("reason") or outcome.get("status"),
-            )
         try:
             await self._async_send_agent_reply(self._tap_answer(finding, outcome))
         except Exception:
@@ -626,26 +619,24 @@ class ActionHandler:
             [e for action in finding.actions for e in action.entity_ids]
         )
         actions = ", ".join(dict.fromkeys(a.service for a in finding.actions))
-        reason = outcome.get("reason")
-        if outcome.get("status") == "no_longer_due":
-            return notif_msg(self._hass, "execute_no_longer_due", targets=targets)
         if not any_call_made(outcome):
-            if reason == "target_unavailable":
-                return notif_msg(self._hass, "execute_unavailable", targets=targets)
-            if reason in _NEEDS_A_PERSON:
-                return notif_msg(
-                    self._hass, "execute_needs_you", actions=actions, targets=targets
-                )
-            return notif_msg(
-                self._hass, "execute_not_run", actions=actions, targets=targets
-            )
+            return self._not_run_answer(outcome, actions, targets)
         sentences: list[str] = []
-        for key in ("execute_failed", "execute_unconfirmed", "execute_done"):
+        for key in (
+            "execute_failed",
+            "execute_not_run",
+            "execute_unconfirmed",
+            "execute_done",
+        ):
             by_service: dict[str, list[str]] = {}
             for result in outcome.get("actions", []):
                 unconfirmed = set(result.get("not_confirmed") or ())
                 for entity_id in result.get("entity_ids", []):
-                    if result.get("status") != "ok":
+                    if not call_was_made(result):
+                        # Refused before it was made: someone came home
+                        # between two calls, or Sentinel is stopping.
+                        kind = "execute_not_run"
+                    elif result.get("status") != "ok":
                         kind = "execute_failed"
                     elif entity_id in unconfirmed:
                         kind = "execute_unconfirmed"
@@ -658,6 +649,29 @@ class ActionHandler:
                 for service, ids in by_service.items()
             )
         return " ".join(sentences) or notif_msg(
+            self._hass, "execute_not_run", actions=actions, targets=targets
+        )
+
+    def _not_run_answer(
+        self, outcome: dict[str, Any], actions: str, targets: str
+    ) -> str:
+        """Return the push for an Execute tap that made no call, by why."""
+        reason = outcome.get("reason")
+        if outcome.get("status") == "no_longer_due":
+            code = outcome.get("reason_code")
+            if code in {"someone_home", "trip_ended"}:
+                return notif_msg(self._hass, "execute_no_longer_due", targets=targets)
+            if code == "presence_unknown":
+                return notif_msg(
+                    self._hass, "execute_presence_unknown", targets=targets
+                )
+        elif reason == "target_unavailable":
+            return notif_msg(self._hass, "execute_unavailable", targets=targets)
+        elif reason in _NEEDS_A_PERSON:
+            return notif_msg(
+                self._hass, "execute_needs_you", actions=actions, targets=targets
+            )
+        return notif_msg(
             self._hass, "execute_not_run", actions=actions, targets=targets
         )
 
@@ -748,10 +762,15 @@ def _tap_record(outcome: dict[str, Any]) -> dict[str, Any]:
         return {
             "status": "no_longer_due" if status == "no_longer_due" else "blocked",
             "reason": outcome.get("reason") or "not_called",
+            **(
+                {"reason_code": outcome["reason_code"]}
+                if "reason_code" in outcome
+                else {}
+            ),
             "calls": calls,
         }
     worked = status == "success" and not any(
-        result.get("not_confirmed") for result in calls if call_was_made(result)
+        result.get("not_confirmed") for result in calls
     )
     return {
         "status": "executed" if worked else "execute_failed",

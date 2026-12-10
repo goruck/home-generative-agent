@@ -1340,6 +1340,18 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 **Priority:** P3
 **Depends on:** None
 
+### An automatic action whose calls were all refused is kept as an acted action
+
+**What:** When every call of an automatic action is refused before it is made (`_not_callable_now`, a stopping engine), `_auto_execute_finding` returns status `error` with only `"not called: ..."` results. `error` is in `_ACTED_STATUSES` (`audit/store.py`), so the record is kept from eviction and read as acted, and the health sensor counts it in `_AUTO_EXEC_TERMINAL` as a failed automatic action. Since the #789 settled-questions PR the level-0 silent path finishes such a record with `autonomy_passive`, so it reaches this mapping more often; the compound path also skips `named_anomaly_ids` / `constituent_reasons` there.
+
+**Why:** Claude edge-case pass 2 on the #789 settled-questions PR, 2026-12-10. Latent: automatic actions are forced off.
+
+**How to apply:** Give a nothing-called outcome its own status (e.g. `not_run`) outside `_ACTED_STATUSES` and `_AUTO_EXEC_TERMINAL`, using `notifier.any_call_made`, and pass the constituent fields through `async_complete_action_record`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### Plug "switched on again": cases the rule gets wrong
 
 **What:** `PlugOnWhileAwayRule` treats a switch from off to on after a delivered alert as a new event (`_switched_on_again`, `sentinel/rules/plug_on_while_away.py`; the engine's `_note_plug_switch`). Known gaps, review pass 3 (2026-12-08):
