@@ -34,6 +34,10 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
 LOGGER = logging.getLogger(__name__)
+# The websocket's own logger. At debug level websockets logs every handshake
+# header, the API key among them, so it is pinned above debug.
+_WEBSOCKET_LOGGER = logging.getLogger(f"{__name__}.websocket")
+_WEBSOCKET_LOGGER.setLevel(logging.INFO)
 
 REALTIME_SAMPLE_RATE = 24000
 _SAMPLE_BYTES = 2  # 16-bit PCM
@@ -45,6 +49,11 @@ _ATTEMPTS = 2
 # The server takes about 2 s to answer a close; every byte of audio is in by
 # then, so the wait is cut short instead of delaying each sentence.
 _CLOSE_TIMEOUT_S = 0.1
+# One attempt may take this long, from connecting to the last audio byte: the
+# limit the speech endpoint had (tts.TTS_REQUEST_TIMEOUT_S). A sentence takes
+# about 1 s; without a limit, a response that never finishes would hold the
+# request (and a streaming satellite's silence) open forever.
+_ATTEMPT_TIMEOUT_S = 60.0
 _HTTP_UNAUTHORIZED = 401
 _HTTP_FORBIDDEN = 403
 
@@ -179,6 +188,7 @@ async def _one_response(client: Any, speech: RealtimeSpeech) -> bytes:
         websocket_connection_options={
             "ssl": client_context(),
             "close_timeout": _CLOSE_TIMEOUT_S,
+            "logger": _WEBSOCKET_LOGGER,
         },
     ) as connection:
         await connection.session.update(session=session)
@@ -186,7 +196,11 @@ async def _one_response(client: Any, speech: RealtimeSpeech) -> bytes:
         async for event in connection:
             kind = getattr(event, "type", None)
             if kind == "response.output_audio.delta":
-                chunks.append(base64.b64decode(event.delta))
+                delta = getattr(event, "delta", None)
+                if not isinstance(delta, str):
+                    msg = "Realtime API sent an audio event without audio"
+                    raise RealtimeSpeechError(msg)
+                chunks.append(base64.b64decode(delta, validate=True))
             elif kind == "error":
                 error = getattr(event, "error", None)
                 detail = getattr(error, "message", None) or "unknown error"
@@ -194,18 +208,25 @@ async def _one_response(client: Any, speech: RealtimeSpeech) -> bytes:
                 raise RealtimeSpeechError(msg)
             elif kind == "response.done":
                 status = getattr(getattr(event, "response", None), "status", None)
-                if status not in (None, "completed"):
+                if status != "completed":
                     msg = f"Realtime response ended {status}"
                     raise RealtimeSpeechError(msg)
-                break
-    return b"".join(chunks)
+                return b"".join(chunks)
+    # The SDK ends the loop quietly when the server closes the socket; audio
+    # without its response.done may stop mid-word, so it is not spoken.
+    msg = "Realtime API closed the connection before the response finished"
+    raise RealtimeSpeechError(msg)
 
 
 async def async_realtime_speech(client: Any, speech: RealtimeSpeech) -> bytes:
     """Return ``speech.text`` spoken by a Realtime model, as one 24 kHz WAV."""
     for attempt in range(1, _ATTEMPTS + 1):
         try:
-            samples = await _one_response(client, speech)
+            async with asyncio.timeout(_ATTEMPT_TIMEOUT_S):
+                samples = await _one_response(client, speech)
+        except TimeoutError:
+            msg = f"Realtime API did not finish within {_ATTEMPT_TIMEOUT_S:.0f} s"
+            raise RealtimeSpeechError(msg) from None
         except InvalidStatus as err:
             status = err.response.status_code
             msg = f"Realtime API refused the connection (HTTP {status})"
@@ -217,6 +238,9 @@ async def async_realtime_speech(client: Any, speech: RealtimeSpeech) -> bytes:
             WebSocketException,
             OSError,
             asyncio.IncompleteReadError,
+            # Malformed JSON or base64 from the server, or a ws:// URL given
+            # an SSL context.
+            ValueError,
         ) as err:
             msg = f"Realtime API connection failed: {type(err).__name__}"
             raise RealtimeSpeechError(msg) from err

@@ -38,6 +38,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_OPENAI_TTS_VOICE,
     SUBENTRY_TYPE_MODEL_PROVIDER,
     SUBENTRY_TYPE_TTS_PROVIDER,
+    TTS_SPEED_MIN,
 )
 from custom_components.home_generative_agent.core import openai_endpoint
 from custom_components.home_generative_agent.core.realtime_tts import (
@@ -1143,10 +1144,12 @@ def realtime_calls(monkeypatch: pytest.MonkeyPatch) -> list[RealtimeSpeech]:
     return calls
 
 
-def _not_found() -> NotFoundError:
+def _not_found(code: str | None = "model_not_found") -> NotFoundError:
+    """OpenAI's 404: "model_not_found" for a model it lacks, no code otherwise."""
     request = httpx.Request("POST", "https://api.openai.com/v1/audio/speech")
     response = httpx.Response(404, request=request)
-    return NotFoundError("model not found", response=response, body=None)  # pyright: ignore[reportArgumentType]  # httpx vs openai 3's httpx2
+    body = {"code": code, "type": "invalid_request_error", "param": None}
+    return NotFoundError("not found", response=response, body=body)  # pyright: ignore[reportArgumentType]  # httpx vs openai 3's httpx2
 
 
 @pytest.mark.usefixtures("patched_client")
@@ -1228,7 +1231,7 @@ async def test_a_retired_model_switches_to_realtime_on_its_shutdown_date(
     assert [s.model for s in realtime_calls] == [OPENAI_REALTIME_TTS_MODEL] * 2
     assert realtime_calls[0].voice == "marin"
     assert caplog.text.count("no longer serves 'gpt-4o-mini-tts'") == 1
-    assert caplog.text.count("no longer serves 'voice nova'") == 1
+    assert caplog.text.count("has no voice 'nova'; speaking with 'marin'") == 1
 
 
 @pytest.mark.usefixtures("patched_client")
@@ -1255,6 +1258,127 @@ async def test_a_404_for_a_retired_model_switches_to_realtime_early(
     _, seen = await _speak(entity)
     assert seen == []
     assert len(realtime_calls) == 2
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_another_404_weeks_before_the_date_stays_an_error(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    """A 404 without "model_not_found" (no access, wrong URL) switches nothing."""
+    entity, _ = _make_entity()
+    with pytest.raises(HomeAssistantError, match="TTS request failed"):
+        await _speak(entity, responses=[_not_found(code=None)])
+    assert realtime_calls == []
+    _, seen = await _speak(entity)
+    assert seen[0]["model"] == SPEECH_MODEL
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_any_404_the_day_before_the_date_switches(
+    monkeypatch: pytest.MonkeyPatch, realtime_calls: list[RealtimeSpeech]
+) -> None:
+    """A model OpenAI still has elsewhere answers 404 with no code."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: SHUTDOWN - dt.timedelta(days=1))
+    entity, _ = _make_entity()
+    (extension, _), seen = await _speak(entity, responses=[_not_found(code=None)])
+    assert extension == "wav"
+    assert len(seen) == 1
+    assert len(realtime_calls) == 1
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_404_in_flight_after_the_switch_retries_on_realtime(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    """A request built before another one switched the entity still speaks."""
+    entity, _ = _make_entity()
+    build = entity._build_request
+    built: list[str] = []
+
+    def _built_before_the_switch(*args: Any) -> Any:
+        if built:
+            return build(*args)
+        extension, request = build(*args)  # the retired model, as before
+        built.append(request["model"])
+        entity._speech_endpoint_gone = True  # another request switched it
+        return extension, request
+
+    entity._build_request = _built_before_the_switch  # type: ignore[method-assign]
+    (extension, _), seen = await _speak(entity, responses=[_not_found()])
+    assert built == [SPEECH_MODEL]
+    assert extension == "wav"
+    assert len(seen) == 1
+    assert len(realtime_calls) == 1
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_second_404_after_the_switch_is_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The retry goes to Realtime, so a 404 there does not loop."""
+
+    async def _gone(_client: Any, _speech: RealtimeSpeech) -> bytes:
+        msg = "Realtime API refused the connection (HTTP 404)"
+        raise RealtimeSpeechError(msg)
+
+    monkeypatch.setattr(hga_tts, "async_realtime_speech", _gone)
+    entity, _ = _make_entity()
+    with pytest.raises(HomeAssistantError, match=r"TTS request failed.*HTTP 404"):
+        await _speak(entity, responses=[_not_found(), _not_found()])
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("saved_model", "style"),
+    [(SPEECH_MODEL, "Warm and calm."), ("tts-1", None), ("tts-1-hd", None)],
+)
+async def test_a_switched_provider_keeps_its_style_note_only_if_it_used_it(
+    monkeypatch: pytest.MonkeyPatch,
+    realtime_calls: list[RealtimeSpeech],
+    saved_model: str,
+    style: str | None,
+) -> None:
+    """tts-1 never sent its saved note; it does not start on the Realtime model."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: SHUTDOWN)
+    entity, _ = _make_entity(
+        model={
+            CONF_TTS_MODEL_NAME: saved_model,
+            CONF_TTS_INSTRUCTIONS: "Warm and calm.",
+        }
+    )
+    await _speak(entity)
+    assert realtime_calls[0].style == style
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_realtime_voice_is_matched_without_case_or_spaces(
+    realtime_calls: list[RealtimeSpeech], caplog: pytest.LogCaptureFixture
+) -> None:
+    entity, _ = _make_entity(
+        model={
+            CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL,
+            CONF_TTS_VOICE: " Cedar ",
+            CONF_TTS_SPEED: 0.1,
+        }
+    )
+    await _speak(entity)
+    assert realtime_calls[0].voice == "cedar"
+    assert realtime_calls[0].speed == TTS_SPEED_MIN
+    assert "has no voice" not in caplog.text
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_failed_realtime_request_is_a_request_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _failed(_client: Any, _speech: RealtimeSpeech) -> bytes:
+        msg = "Realtime API did not finish within 60 s"
+        raise RealtimeSpeechError(msg)
+
+    monkeypatch.setattr(hga_tts, "async_realtime_speech", _failed)
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL})
+    with pytest.raises(HomeAssistantError, match=r"TTS request failed.*within 60 s"):
+        await _speak(entity)
 
 
 @pytest.mark.usefixtures("patched_client")
@@ -1305,6 +1429,19 @@ def test_realtime_voices_leave_out_the_speech_only_ones() -> None:
     assert voices is not None
     assert voices[0].voice_id == "marin"
     assert {v.voice_id for v in voices} == set(OPENAI_REALTIME_TTS_VOICES)
+
+
+def test_a_custom_realtime_voice_leads_the_list() -> None:
+    entity, _ = _make_entity(
+        model={
+            CONF_TTS_MODEL_NAME: OPENAI_REALTIME_TTS_MODEL,
+            CONF_TTS_VOICE: "voice_1234",
+        }
+    )
+    voices = entity.async_get_supported_voices("en-US")
+    assert voices is not None
+    assert voices[0].voice_id == "voice_1234"
+    assert {v.voice_id for v in voices[1:]} == set(OPENAI_REALTIME_TTS_VOICES)
 
 
 @pytest.mark.usefixtures("patched_client")

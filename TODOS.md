@@ -2133,6 +2133,26 @@ label pair ("Server URL" vs "Base URL").
 
 ---
 
+### Check Realtime TTS audio against its text
+
+**What:** `core/realtime_tts.py` speaks through a conversational model told to read word for word;
+the only check on what comes back is `is_silent`. The response also streams
+`response.output_audio_transcript.*` events, which are dropped. Flagged by the edge-case audit on
+PR #1182.
+
+**Why:** A reply that answers or rewords the text instead of reading it (seen live with three
+few-shot examples, not with six over 134 requests) is played, and Home Assistant's TTS cache keys
+on the message, not the audio, so a recurring announcement read wrong is replayed from the cache.
+Text from outside sources (camera descriptions, calendar titles) reaches the model unchecked.
+
+**How to apply:** Collect the transcript deltas, compare them with the input after normalising
+case, punctuation and numbers, and retry once (then fail) when they differ by more than a few
+words. Measure first: the transcript is the model's own, so check how often it disagrees with an
+independent transcription before trusting it as the gate.
+
+**Effort:** S-M
+**Priority:** P3
+
 ## Model Providers
 
 ### Reasoning-off warning (#1065): edge cases left after review

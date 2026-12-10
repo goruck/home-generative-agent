@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import logging
 import struct
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from websockets.exceptions import InvalidStatus
+from openai import OpenAIError
+from websockets.exceptions import ConnectionClosedError, InvalidStatus
 
 from custom_components.home_generative_agent.core import realtime_tts
 from custom_components.home_generative_agent.core.realtime_tts import (
@@ -23,6 +26,8 @@ from custom_components.home_generative_agent.core.realtime_tts import (
     reader_instructions,
 )
 
+# In a session script: the server goes quiet, sending nothing more.
+HANG = object()
 LOUD = struct.pack("<4h", 0, 3000, -3000, 0)
 QUIET = struct.pack("<4h", 0, 10, -10, 0)
 
@@ -56,6 +61,8 @@ class _FakeConnection:
 
     async def __aiter__(self) -> Any:
         for event in self._events:
+            if event is HANG:
+                await asyncio.Event().wait()
             yield event
 
 
@@ -159,16 +166,63 @@ async def test_two_silent_responses_are_an_error() -> None:
 
 async def test_an_error_event_is_an_error() -> None:
     error = SimpleNamespace(type="error", error=SimpleNamespace(message="bad voice"))
-    client = _FakeClient([[error]])
+    client = _FakeClient([[error], [_delta(LOUD), _done()]])
     with pytest.raises(RealtimeSpeechError, match="bad voice") as caught:
         await async_realtime_speech(client, SPEECH)
     assert not caught.value.auth
+    assert len(client.log["connects"]) == 1  # not retried
 
 
-async def test_a_failed_response_is_an_error() -> None:
-    client = _FakeClient([[_delta(LOUD), _done("failed")]])
-    with pytest.raises(RealtimeSpeechError, match="failed"):
+@pytest.mark.parametrize("status", ["failed", "incomplete", "cancelled", None])
+async def test_a_response_that_did_not_complete_is_an_error(
+    status: str | None,
+) -> None:
+    client = _FakeClient([[_delta(LOUD), _done(status)]])  # type: ignore[arg-type]
+    with pytest.raises(RealtimeSpeechError, match=f"ended {status}"):
         await async_realtime_speech(client, SPEECH)
+
+
+async def test_a_socket_closed_before_the_response_finished_is_an_error() -> None:
+    """The SDK ends the loop quietly on a normal close: the audio may be cut off."""
+    client = _FakeClient([[_delta(LOUD)], [_delta(LOUD), _done()]])
+    with pytest.raises(RealtimeSpeechError, match="before the response finished"):
+        await async_realtime_speech(client, SPEECH)
+    assert len(client.log["connects"]) == 1
+
+
+async def test_a_response_that_never_finishes_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(realtime_tts, "_ATTEMPT_TIMEOUT_S", 0.01)
+    client = _FakeClient([[_delta(LOUD), HANG]])
+    with pytest.raises(RealtimeSpeechError, match="did not finish") as caught:
+        await async_realtime_speech(client, SPEECH)
+    assert caught.value.__cause__ is None
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        SimpleNamespace(type="response.output_audio.delta"),
+        SimpleNamespace(type="response.output_audio.delta", delta="not base64!"),
+    ],
+)
+async def test_malformed_audio_is_an_error(event: Any) -> None:
+    client = _FakeClient([[event, _done()]])
+    with pytest.raises(RealtimeSpeechError):
+        await async_realtime_speech(client, SPEECH)
+
+
+def test_the_websocket_never_logs_its_handshake_headers(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """At debug, websockets logs every header, the API key among them."""
+    caplog.set_level(logging.DEBUG)
+    client = _FakeClient([[_delta(LOUD), _done()]])
+    asyncio.run(async_realtime_speech(client, SPEECH))
+    (connect,) = client.log["connects"]
+    ws_logger = connect["websocket_connection_options"]["logger"]
+    assert not ws_logger.isEnabledFor(logging.DEBUG)
 
 
 @pytest.mark.parametrize(("status", "auth"), [(401, True), (403, True), (500, False)])
@@ -185,9 +239,19 @@ async def test_a_refused_connection_says_whether_the_key_was_rejected(
     assert caught.value.__cause__ is None
 
 
-async def test_a_dropped_connection_is_an_error() -> None:
-    client = _FakeClient([OSError("reset")])
-    with pytest.raises(RealtimeSpeechError, match="OSError"):
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("reset"),
+        OpenAIError("closed"),
+        ConnectionClosedError(None, None),
+        asyncio.IncompleteReadError(b"", 5),
+        ValueError("ssl argument is incompatible with a ws:// URI"),
+    ],
+)
+async def test_a_dropped_connection_is_an_error(error: Exception) -> None:
+    client = _FakeClient([error])
+    with pytest.raises(RealtimeSpeechError, match=type(error).__name__):
         await async_realtime_speech(client, SPEECH)
 
 
@@ -199,5 +263,8 @@ def test_is_silent(samples: bytes, silent: bool) -> None:  # noqa: FBT001
     assert is_silent(samples) is silent
 
 
-def test_module_attempts_are_bounded() -> None:
-    assert realtime_tts._ATTEMPTS == 2
+async def test_silence_is_retried_only_once() -> None:
+    client = _FakeClient([[_delta(QUIET), _done()]] * 3)
+    with pytest.raises(RealtimeSpeechError, match="no speech"):
+        await async_realtime_speech(client, SPEECH)
+    assert len(client.log["connects"]) == 2

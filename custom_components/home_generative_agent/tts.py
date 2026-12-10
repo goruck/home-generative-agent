@@ -6,6 +6,7 @@ import asyncio
 import logging
 import struct
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from homeassistant.components.tts import (
@@ -214,6 +215,10 @@ def _wants_instructions(provider_type: str, model_name: str) -> bool:
     )
 
 
+# OpenAI's shutdown day starts up to a day before it does in some time zones.
+_SHUTDOWN_GRACE = timedelta(days=1)
+
+
 def _today() -> dt.date:
     """Return today's local date (a seam the tests pin)."""
     return dt_util.now().date()
@@ -239,6 +244,23 @@ def _realtime_voice(voice: str) -> str:
         if name in OPENAI_REALTIME_TTS_VOICES
         else OPENAI_REALTIME_TTS_FALLBACK_VOICE
     )
+
+
+def _speech_model_gone(err: NotFoundError, model_name: str) -> bool:
+    """
+    Return True when a 404 means OpenAI no longer serves a retired model.
+
+    OpenAI says "model_not_found" for a model it does not have, but a model it
+    has on another endpoint gets a 404 with no code, so close to the shutdown
+    date any 404 counts. Weeks before it, another 404 (a project not allowed
+    the model, a wrong URL) stays an error rather than switching models.
+    """
+    retirement = retirement_for(model_name, RETIRED_OPENAI_TTS_MODELS)
+    if retirement is None:
+        return False
+    if getattr(err, "code", None) == "model_not_found":
+        return True
+    return _today() >= retirement.shutdown - _SHUTDOWN_GRACE
 
 
 def _ends_sentence(text: str) -> bool:
@@ -629,8 +651,20 @@ class HGATtsEntity(TextToSpeechEntity):
             return OPENAI_REALTIME_TTS_MODEL
         return model
 
+    def _sends_instructions(self) -> bool:
+        """
+        Return True when the saved model takes the saved style note.
+
+        Judged by the saved model, not the one in use: a tts-1 provider moved
+        to the Realtime model never sent its note, so it does not start now.
+        """
+        configured = self._configured_model()
+        return _wants_instructions(self._provider_type, configured) or _is_realtime(
+            self._calls_openai, configured
+        )
+
     def _log_substitution(self, saved: str, used: str) -> None:
-        """Log once per entity that a saved setting is replaced at runtime."""
+        """Log once per entity that a saved model is replaced at runtime."""
         if (saved, used) in self._logged_substitutions:
             return
         self._logged_substitutions.add((saved, used))
@@ -638,6 +672,20 @@ class HGATtsEntity(TextToSpeechEntity):
             "%s: OpenAI no longer serves %r; speaking with %r instead. "
             "Reconfigure the TTS provider to choose it yourself",
             self.entity_id,
+            saved,
+            used,
+        )
+
+    def _log_voice_substitution(self, model: str, saved: str, used: str) -> None:
+        """Log once per entity that a saved voice is replaced at runtime."""
+        if (saved, used) in self._logged_substitutions:
+            return
+        self._logged_substitutions.add((saved, used))
+        LOGGER.warning(
+            "%s: %r has no voice %r; speaking with %r instead. "
+            "Reconfigure the TTS provider to choose a voice yourself",
+            self.entity_id,
+            model,
             saved,
             used,
         )
@@ -726,10 +774,7 @@ class HGATtsEntity(TextToSpeechEntity):
         if (
             isinstance(instructions, str)
             and instructions
-            and (
-                _wants_instructions(provider_type, model_name)
-                or _is_realtime(self._calls_openai, model_name)
-            )
+            and self._sends_instructions()
         ):
             request["instructions"] = instructions
         return extension, request
@@ -923,13 +968,10 @@ class HGATtsEntity(TextToSpeechEntity):
             msg = f"TTS authentication failed for {self.entity_id}"
             raise HomeAssistantError(msg) from err
         except NotFoundError as err:
-            if (
-                self._calls_openai
-                and not self._speech_endpoint_gone
-                and retirement_for(request["model"], RETIRED_OPENAI_TTS_MODELS)
-            ):
+            if self._calls_openai and _speech_model_gone(err, request["model"]):
                 # OpenAI's shutdown day can start before the local date
-                # turns; this entity uses the Realtime model from now on.
+                # turns; this entity uses the Realtime model from now on. A
+                # request already in flight when another set this retries too.
                 self._speech_endpoint_gone = True
                 return await self._synthesize(message, options)
             self._raise_request_failed(err)
@@ -959,7 +1001,7 @@ class HGATtsEntity(TextToSpeechEntity):
         asked = str(request["voice"])
         voice = _realtime_voice(asked)
         if voice.lower() != asked.strip().lower():
-            self._log_substitution(f"voice {asked}", f"voice {voice}")
+            self._log_voice_substitution(model, asked, voice)
         speed = float(request.get("speed", TTS_SPEED_DEFAULT))
         speed = min(max(speed, TTS_SPEED_MIN), OPENAI_REALTIME_TTS_SPEED_MAX)
         try:
