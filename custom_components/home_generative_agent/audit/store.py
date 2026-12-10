@@ -497,6 +497,20 @@ class AuditStore:
         match = notified_match or unknown_match or suppressed_match
         if match is None:
             return
+        kept = match.get("response_outcome" if _automatic(match) else "action_outcome")
+        if (
+            (outcome or {}).get("status") == "missing_finding"
+            and isinstance(kept, dict)
+            and kept.get("status") in _ACTED_STATUSES
+        ):
+            # A second tap on a push another one already answered: what the
+            # first did stays on record (#789).
+            LOGGER.info(
+                "Kept the answer already on record for %s; a later tap found "
+                "nothing left to do.",
+                anomaly_id,
+            )
+            return
         match["user_response"] = response
         if _automatic(match):
             # What Sentinel did by itself stays on record; the tap's own

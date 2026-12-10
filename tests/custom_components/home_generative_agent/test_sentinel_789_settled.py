@@ -256,6 +256,7 @@ async def test_a_tap_the_floor_refuses_tells_the_user_to_ask() -> None:
     assert store._records[-1]["action_outcome"] == {
         "status": "blocked",
         "reason": "critical_action",
+        "calls": [],
     }
 
 
@@ -330,3 +331,161 @@ async def test_the_engine_passes_the_plug_rules_minutes(
 
     assert kwargs["canary_line"].endswith("(everyone away 18 min).")
     assert kwargs["action_line"].endswith("(everyone away 18 min).")
+
+
+# ---------------------------------------------------------------------------
+# Review fixes (2026-12-10)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_level_zero_stays_silent_when_every_call_was_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A call refused before it was made did nothing: nothing to announce."""
+    engine, hass = _make_ae_engine(monkeypatch)
+    audit = cast("DummyAudit", engine._audit_store)
+    notifier = cast("Any", engine._notifier)
+    refused: list[str] = []
+
+    def _busy(_hass: Any, action: FindingAction) -> str:
+        refused.append(action.service)
+        return "busy"
+
+    monkeypatch.setattr(engine_mod, "_not_callable_now", _busy)
+    monkeypatch.setattr(engine, "_is_passive", lambda: bool(refused))
+    monkeypatch.setattr(
+        audit, "async_complete_action_record", _completes(audit), raising=False
+    )
+
+    await engine._run_once()
+
+    hass.services.async_call.assert_not_called()
+    assert notifier.calls == []
+    assert [call["suppression_reason_code"] for call in audit.calls] == [
+        "autonomy_passive"
+    ]
+
+
+def _completes(audit: DummyAudit) -> Any:
+    """Finish the early record in place, as the real store does."""
+
+    async def _complete(
+        _execution_id: str, _explanation: Any, reason: str, **_kwargs: Any
+    ) -> bool:
+        audit.calls[-1]["suppression_reason_code"] = reason
+        return True
+
+    return _complete
+
+
+@pytest.mark.asyncio
+async def test_a_tap_on_an_alert_that_no_longer_holds_calls_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, hass = _make_ae_engine(monkeypatch)
+    monkeypatch.setattr(engine, "_no_longer_due", lambda _f: "person.ann is home")
+
+    outcome = await engine.async_run_on_tap(_lock_finding(), "user-1")
+
+    assert outcome["status"] == "no_longer_due"
+    assert outcome["reason"] == "person.ann is home"
+    hass.services.async_call.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_tap_with_no_action_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, hass = _make_ae_engine(monkeypatch)
+    finding = _lock_finding()
+    empty = AnomalyFinding(**{**finding.__dict__, "actions": ()})
+
+    outcome = await engine.async_run_on_tap(empty, None)
+
+    assert outcome["status"] == "blocked"
+    assert outcome["reason"] == "no_executable_action"
+    hass.services.async_call.assert_not_called()
+
+
+async def _answered(
+    outcome: dict[str, Any],
+) -> tuple[_Home, Any]:
+    home = _Home(**{_DRIER: "on"})
+
+    async def _run(_finding: AnomalyFinding) -> dict[str, Any]:
+        return outcome
+
+    handler, store, _taps = await _tap_handler(home, _run)
+    await handler.handle_action(_EXECUTE, {})
+    return home, store
+
+
+@pytest.mark.asyncio
+async def test_a_tap_answered_as_no_longer_needed_is_not_an_action() -> None:
+    home, store = await _answered(
+        {"status": "no_longer_due", "reason": "person.ann is home", "actions": []}
+    )
+
+    assert home.pushes[-1]["message"].startswith("Not run: someone is home")
+    record = store._records[-1]
+    assert record["action_outcome"]["status"] == "no_longer_due"
+    assert not _acted(record)
+
+
+@pytest.mark.asyncio
+async def test_a_tap_whose_calls_were_never_made_is_blocked_not_failed() -> None:
+    stopped = {**_outcome("stopped"), "status": "stopped"}
+    home, store = await _answered(stopped)
+
+    message = home.pushes[-1]["message"]
+    assert message.startswith("Not run: switch.turn_off on ")
+    assert "may not have worked" not in message
+    record = store._records[-1]
+    assert record["action_outcome"]["status"] == "blocked"
+    assert record["action_outcome"]["reason"] == "not_called"
+    assert not _acted(record)
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_plug_is_said_to_be_unreachable() -> None:
+    home, _store = await _answered(
+        {"status": "blocked", "reason": "target_unavailable", "actions": []}
+    )
+
+    assert home.pushes[-1]["message"].startswith("Not run: ")
+    assert "cannot be reached now" in home.pushes[-1]["message"]
+
+
+@pytest.mark.asyncio
+async def test_what_did_not_work_is_said_first() -> None:
+    mixed = _outcome("ok", "error")
+    home, store = await _answered(mixed)
+
+    message = home.pushes[-1]["message"]
+    assert message.index("may not have worked") < message.index("Done:")
+    record = store._records[-1]
+    assert record["action_outcome"]["status"] == "execute_failed"
+    assert _acted(record)
+
+
+@pytest.mark.asyncio
+async def test_a_second_tap_keeps_what_the_first_did() -> None:
+    home = _Home(**{_DRIER: "on"})
+
+    async def _ran(_finding: AnomalyFinding) -> dict[str, Any]:
+        return _outcome("ok")
+
+    handler, store, _taps = await _tap_handler(home, _ran)
+    await handler.handle_action(_EXECUTE, {})
+    # The other phone: the finding was claimed by the first tap.
+    await handler.handle_action(_EXECUTE, {})
+
+    assert store._records[-1]["action_outcome"]["status"] == "executed"
+
+
+def test_the_time_away_is_said_once_per_line() -> None:
+    line = action_line(_outcome("ok", "timeout"), None, away_min=12)
+
+    assert line is not None
+    assert line.count("everyone away 12 min") == 1

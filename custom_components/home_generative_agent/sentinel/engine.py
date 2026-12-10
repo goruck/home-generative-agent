@@ -149,6 +149,7 @@ from .network_inventory import (
 from .notifier import (
     AlsoPartners,
     action_line,
+    any_call_made,
     canary_line,
     is_security_copy,
     related_findings_line,
@@ -1514,11 +1515,13 @@ class SentinelEngine:
         trigger_source: str,
         *,
         constituent_reasons: dict[str, str] | None = None,
+        audit: bool = True,
     ) -> bool:
         """
         Stop a dispatch that level 0 overtook, undoing what it already wrote.
 
         Never one whose action ran (``_announce_at_level_zero``).
+        ``audit=False`` when an action's record already says so.
 
         The cooldowns and prompt were registered before triage and the
         explanation ran; left in place they would mute other devices of the
@@ -1539,6 +1542,7 @@ class SentinelEngine:
             window,
             trigger_source,
             constituent_reasons=constituent_reasons,
+            audit=audit,
         )
 
     def _canary_kwargs(
@@ -1615,17 +1619,24 @@ class SentinelEngine:
         limit. The floor does (``tap_block_reason``): what needs a person is
         left to the conversation, where the PIN gate can let it through.
 
-        Returns an action outcome; ``status`` is ``blocked``, with a
-        ``reason``, when the floor refused it.
+        The alert may be hours old: its condition is read again from live
+        state first (``_no_longer_due``), as the conversation agent did
+        before it acted. Someone home, or a trip that has ended, means the
+        alert is answered and nothing is called.
+
+        Returns an action outcome; ``status`` is ``blocked`` when the floor
+        refused it, ``no_longer_due`` when the alert no longer holds, each
+        with a ``reason``.
         """
-        if (reason := self._execution_service.tap_block_reason(finding)) is not None:
+
+        def _not_run(status: str, reason: str) -> dict[str, Any]:
             LOGGER.info(
                 "Sentinel did not run the Execute tap on finding %s: %s.",
                 finding.anomaly_id,
                 reason,
             )
             return {
-                "status": "blocked",
+                "status": status,
                 "reason": reason,
                 "actions": [
                     {
@@ -1637,13 +1648,22 @@ class SentinelEngine:
                     for action in executable_actions(finding)
                 ],
             }
+
+        if (reason := self._execution_service.tap_block_reason(finding)) is not None:
+            return _not_run("blocked", reason)
+        if (reason := self._no_longer_due(finding)) is not None:
+            return _not_run("no_longer_due", reason)
+
+        def refuses(effect: str) -> bool:
+            # A stopping engine (nothing may act on options being replaced,
+            # #988), or the alert ended between the check and the call.
+            return self._stopping(effect) or self._no_longer_due(finding) is not None
+
         outcome = await _auto_execute_finding(
             self._hass,
             finding,
             None,
-            # Only a stopping engine refuses: nothing may act on options
-            # being replaced (#988).
-            refuses=self._stopping,
+            refuses=refuses,
             context=Context(user_id=user_id),
         )
         outcome["finished_at"] = dt_util.utcnow().isoformat()
@@ -1893,22 +1913,41 @@ class SentinelEngine:
         )
         return True
 
+    async def _abandon_after_action(
+        self, execution_id: str | None, *, recorded: bool
+    ) -> bool:
+        """
+        Finish an action's record when level 0 overtook its alert (#789).
+
+        Only one whose calls were all refused before they were made: one
+        that made a call is announced instead. Returns True when the record
+        now says so, and no second one is due.
+        """
+        return recorded and await self._audit_store.async_complete_action_record(
+            execution_id or "", None, SUPPRESSION_REASON_AUTONOMY_PASSIVE
+        )
+
     @staticmethod
-    def _announce_at_level_zero(finding: AnomalyFinding, *, recorded: bool) -> bool:
+    def _announce_at_level_zero(
+        finding: AnomalyFinding, action_outcome: dict[str, Any] | None
+    ) -> bool:
         """
         Return True when an alert overtaken by level 0 still goes out (#789).
 
-        When Sentinel already tried its action: the push is the record of
-        what it did, with the Undo to put it back, not a new alert. Level 0
-        stops the actions after it, never the word about one that ran.
+        When Sentinel made a call of its action (one that failed or got no
+        answer may have acted too): the push is the record of what it did,
+        with the Undo to put it back, not a new alert. Level 0 stops the
+        actions after it, never the word about one that ran. A call refused
+        before it was made did nothing, so that alert stays silent.
         """
-        if recorded:
-            LOGGER.info(
-                "Sentinel autonomy level 0 was set after the action of finding "
-                "%s ran; sending its alert to say so.",
-                finding.anomaly_id,
-            )
-        return recorded
+        if not any_call_made(action_outcome):
+            return False
+        LOGGER.info(
+            "Sentinel autonomy level 0 was set after the action of finding %s "
+            "ran; sending its alert to say so.",
+            finding.anomaly_id,
+        )
+        return True
 
     # ---------------------------------------------------------------------- #
     # Lifecycle
@@ -3783,7 +3822,7 @@ class SentinelEngine:
         # Before the last look at the level: it can wait a few seconds.
         await self._confirm(action_outcome)
         if self._is_passive() and not self._announce_at_level_zero(
-            finding, recorded=recorded
+            finding, action_outcome
         ):
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
@@ -3794,6 +3833,9 @@ class SentinelEngine:
                 now,
                 cooldown_type,
                 trigger_source,
+                audit=not await self._abandon_after_action(
+                    exec_result.execution_id, recorded=recorded
+                ),
             )
         sent = self._last_dispatch_sent = await self._notifier.async_notify(
             finding,
@@ -4083,20 +4125,25 @@ class SentinelEngine:
             self._options,
             self._hass,
         )
-        if self._is_passive() and not self._announce_at_level_zero(
-            best, recorded=recorded
-        ):
-            # Set to 0 while triage or the explanation ran: not sent (#783).
-            return await self._abandon_for_silence(
-                held,
-                best.anomaly_id,
-                compound,
-                snapshot,
-                now,
-                cooldown_type,
-                trigger_source,
-                constituent_reasons=reasons,
-            )
+        if self._is_passive():
+            if not self._announce_at_level_zero(best, action_outcome):
+                # Set to 0 while triage or the explanation ran: not sent (#783).
+                return await self._abandon_for_silence(
+                    held,
+                    best.anomaly_id,
+                    compound,
+                    snapshot,
+                    now,
+                    cooldown_type,
+                    trigger_source,
+                    constituent_reasons=reasons,
+                    audit=not await self._abandon_after_action(
+                        exec_result.execution_id, recorded=recorded
+                    ),
+                )
+            # Only what Sentinel did is told: its partners are alerts, which
+            # level 0 holds back.
+            also_line, named = None, []
         sent = await self._notifier.async_notify(
             best,
             snapshot,

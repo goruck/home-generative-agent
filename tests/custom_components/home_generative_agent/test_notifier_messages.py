@@ -232,6 +232,8 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "execute_failed": {"actions", "targets"},
     "execute_needs_you": {"actions", "targets"},
     "execute_unavailable": {"targets"},
+    "execute_no_longer_due": {"targets"},
+    "execute_not_run": {"actions", "targets"},
     "line_away": {"targets", "minutes"},
     "undo_failed": {"targets"},
     "also_more": {"count"},

@@ -2657,9 +2657,12 @@ def canary_line(
             hass,
             "canary_would_run",
             actions=service,
-            targets=_targets(entity_ids, states, hass, away_min=away_min),
+            # The time away once, after the first devices named.
+            targets=_targets(
+                entity_ids, states, hass, away_min=away_min if index == 0 else None
+            ),
         )
-        for service, entity_ids in by_service.items()
+        for index, (service, entity_ids) in enumerate(by_service.items())
     )
 
 
@@ -2669,6 +2672,26 @@ def canary_line(
 # payload is small, and the audit record lists every target.
 _ACTION_LINE_MAX_NAMES = 6
 _NEVER_CALLED_PREFIXES = ("not called", "not a targeted service call")
+
+
+def call_was_made(result: Mapping[str, Any]) -> bool:
+    """
+    Return True when the call of one action *result* was made (#789).
+
+    Answered, failed or unanswered: each may have acted. A call refused
+    before it was made (``stopped``, or an error the engine words as never
+    called) did nothing.
+    """
+    return result.get("status") in {"ok", "error", "timeout"} and not str(
+        result.get("error") or ""
+    ).startswith(_NEVER_CALLED_PREFIXES)
+
+
+def any_call_made(outcome: Mapping[str, Any] | None) -> bool:
+    """Return True when any call of *outcome* was made (``call_was_made``)."""
+    return outcome is not None and any(
+        call_was_made(result) for result in outcome.get("actions") or []
+    )
 
 
 def action_line(
@@ -2690,6 +2713,8 @@ def action_line(
     """
     states = getattr(hass, "states", None)
     lines: list[str] = []
+    # Said once, after the devices of the first sentence.
+    away_left = away_min
     for key, statuses in (
         ("action_ran", {"ok"}),
         ("action_unconfirmed", {"ok"}),
@@ -2697,9 +2722,7 @@ def action_line(
     ):
         by_service: dict[str, list[str]] = {}
         for result in outcome.get("actions", []):
-            if result.get("status") in statuses and not str(
-                result.get("error") or ""
-            ).startswith(_NEVER_CALLED_PREFIXES):
+            if result.get("status") in statuses and call_was_made(result):
                 # A call that was answered, with a target that does not show
                 # the change, is said apart from the ones that do.
                 unconfirmed = set(result.get("not_confirmed") or ())
@@ -2711,15 +2734,16 @@ def action_line(
                 ]
                 if ids:
                     by_service.setdefault(result["service"], []).extend(ids)
-        lines.extend(
-            notif_msg(
-                hass,
-                key,
-                actions=service,
-                targets=_targets(ids, states, hass, away_min=away_min),
+        for service, ids in by_service.items():
+            lines.append(
+                notif_msg(
+                    hass,
+                    key,
+                    actions=service,
+                    targets=_targets(ids, states, hass, away_min=away_left),
+                )
             )
-            for service, ids in by_service.items()
-        )
+            away_left = None
     return " ".join(lines) or None
 
 
