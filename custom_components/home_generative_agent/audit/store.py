@@ -87,6 +87,10 @@ _ACTED_STATUSES = frozenset(
         "error",
         "agent_called",
         "event_fired",
+        # An Execute tap that made a finding's own calls (#789); one that
+        # failed may still have acted.
+        "executed",
+        "execute_failed",
         "trusted",
         "undone",
         "undo_failed",

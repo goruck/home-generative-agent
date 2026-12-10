@@ -53,8 +53,13 @@ _AUTO_EXEC_TERMINAL: frozenset[str] = frozenset(
 # action_outcome statuses written by ActionHandler for user-triggered executions.
 # "agent_called" = conversation agent invoked; "event_fired" = blueprint hook fired.
 # Both are treated as successful for action_success_rate purposes.
-_USER_EXEC_SUCCESS: frozenset[str] = frozenset({"agent_called", "event_fired"})
-_USER_EXEC_FAILURE: frozenset[str] = frozenset({"blocked", "missing_finding"})
+# "executed" = an Execute tap made the finding's own calls, and they show (#789).
+_USER_EXEC_SUCCESS: frozenset[str] = frozenset(
+    {"agent_called", "event_fired", "executed"}
+)
+_USER_EXEC_FAILURE: frozenset[str] = frozenset(
+    {"blocked", "missing_finding", "execute_failed"}
+)
 
 # Known trigger source keys exposed in the 24-hour breakdown attribute.
 _TRIGGER_SOURCE_KEYS: tuple[str, ...] = ("poll", "event", "on_demand")

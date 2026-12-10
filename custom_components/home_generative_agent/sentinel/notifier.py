@@ -2631,14 +2631,20 @@ def _name_owners(
     return owners
 
 
-def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str:
+def canary_line(
+    actions: list[FindingAction],
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str:
     """
     Return the line naming what auto-execution would have run (#783).
 
     Canary mode records the decision without acting; this puts it in the
     notification, where a user reviewing Sentinel before turning execution
     on reads it. The devices are the actions' own targets, named as Home
-    Assistant names them.
+    Assistant names them, then how long everyone has been away when
+    *away_min* is given (#789).
     """
     states = getattr(hass, "states", None)
     # One sentence per service, each with its own devices: two services on
@@ -2651,7 +2657,7 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
             hass,
             "canary_would_run",
             actions=service,
-            targets=_targets(entity_ids, states, hass),
+            targets=_targets(entity_ids, states, hass, away_min=away_min),
         )
         for service, entity_ids in by_service.items()
     )
@@ -2665,9 +2671,17 @@ _ACTION_LINE_MAX_NAMES = 6
 _NEVER_CALLED_PREFIXES = ("not called", "not a targeted service call")
 
 
-def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str | None:
+def action_line(
+    outcome: Mapping[str, Any],
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str | None:
     """
     Return the line saying what Sentinel did by itself, or None (#789).
+
+    With *away_min*, the devices are followed by how long everyone has been
+    away: why now.
 
     One sentence per service for the calls that ran, one for those whose
     target does not show the change afterwards, and one for those that failed
@@ -2698,21 +2712,39 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
                 if ids:
                     by_service.setdefault(result["service"], []).extend(ids)
         lines.extend(
-            notif_msg(hass, key, actions=service, targets=_targets(ids, states, hass))
+            notif_msg(
+                hass,
+                key,
+                actions=service,
+                targets=_targets(ids, states, hass, away_min=away_min),
+            )
             for service, ids in by_service.items()
         )
     return " ".join(lines) or None
 
 
-def _targets(entity_ids: list[str], states: Any, hass: HomeAssistant | None) -> str:
-    """Return the action line's device names: the first few and a count."""
+def _targets(
+    entity_ids: list[str],
+    states: Any,
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str:
+    """
+    Return the action line's device names: the first few and a count.
+
+    Then, with *away_min*, how long everyone has been away.
+    """
     names = _canary_names(dict.fromkeys(entity_ids), states)
     if not names:
-        return notif_msg(hass, "fallback_unknown_entity")
-    text = ", ".join(names[:_ACTION_LINE_MAX_NAMES])
-    more = len(names) - _ACTION_LINE_MAX_NAMES
-    if more > 0:
-        text = f"{text}, {notif_msg(hass, 'also_more', count=more)}"
+        text = notif_msg(hass, "fallback_unknown_entity")
+    else:
+        text = ", ".join(names[:_ACTION_LINE_MAX_NAMES])
+        more = len(names) - _ACTION_LINE_MAX_NAMES
+        if more > 0:
+            text = f"{text}, {notif_msg(hass, 'also_more', count=more)}"
+    if away_min is not None:
+        text = notif_msg(hass, "line_away", targets=text, minutes=away_min)
     return text
 
 

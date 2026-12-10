@@ -16,7 +16,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import callback
+from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -1514,12 +1514,11 @@ class SentinelEngine:
         trigger_source: str,
         *,
         constituent_reasons: dict[str, str] | None = None,
-        audit: bool = True,
     ) -> bool:
         """
         Stop a dispatch that level 0 overtook, undoing what it already wrote.
 
-        ``audit=False`` when an action's record already says so.
+        Never one whose action ran (``_announce_at_level_zero``).
 
         The cooldowns and prompt were registered before triage and the
         explanation ran; left in place they would mute other devices of the
@@ -1540,7 +1539,6 @@ class SentinelEngine:
             window,
             trigger_source,
             constituent_reasons=constituent_reasons,
-            audit=audit,
         )
 
     def _canary_kwargs(
@@ -1549,7 +1547,13 @@ class SentinelEngine:
         """Return the dry-run line for a finding canary mode would have run."""
         if not canary_would_execute:
             return {}
-        return {"canary_line": canary_line(executable_actions(finding), self._hass)}
+        return {
+            "canary_line": canary_line(
+                executable_actions(finding),
+                self._hass,
+                away_min=_away_minutes(finding),
+            )
+        }
 
     def _notice_kwargs(
         self,
@@ -1563,7 +1567,11 @@ class SentinelEngine:
             self._canary_kwargs(finding, canary_would_execute=canary_would_execute)
         )
         if action_outcome is not None:
-            if (line := action_line(action_outcome, self._hass)) is not None:
+            if (
+                line := action_line(
+                    action_outcome, self._hass, away_min=_away_minutes(finding)
+                )
+            ) is not None:
                 kwargs["action_line"] = line
             if action_outcome["status"] == "success" and not any(
                 result.get("not_confirmed") for result in action_outcome["actions"]
@@ -1593,6 +1601,54 @@ class SentinelEngine:
         """
         started = self._plug_rule.trip_start
         return started is None or started.isoformat() == away_since
+
+    async def async_run_on_tap(
+        self, finding: AnomalyFinding, user_id: str | None = None
+    ) -> dict[str, Any]:
+        """
+        Make *finding*'s stored calls for an Execute tap (#789).
+
+        The finding's own actions, not a model's reading of the alert: the
+        targets an automatic action would have had. The tap is the user's
+        decision, so the level, the allowlist, the hourly limit and the
+        emergency stop do not apply, and nothing is counted against the
+        limit. The floor does (``tap_block_reason``): what needs a person is
+        left to the conversation, where the PIN gate can let it through.
+
+        Returns an action outcome; ``status`` is ``blocked``, with a
+        ``reason``, when the floor refused it.
+        """
+        if (reason := self._execution_service.tap_block_reason(finding)) is not None:
+            LOGGER.info(
+                "Sentinel did not run the Execute tap on finding %s: %s.",
+                finding.anomaly_id,
+                reason,
+            )
+            return {
+                "status": "blocked",
+                "reason": reason,
+                "actions": [
+                    {
+                        "service": action.service,
+                        "entity_ids": list(action.entity_ids),
+                        "status": "stopped",
+                        "error": f"not called: {reason}",
+                    }
+                    for action in executable_actions(finding)
+                ],
+            }
+        outcome = await _auto_execute_finding(
+            self._hass,
+            finding,
+            None,
+            # Only a stopping engine refuses: nothing may act on options
+            # being replaced (#988).
+            refuses=self._stopping,
+            context=Context(user_id=user_id),
+        )
+        outcome["finished_at"] = dt_util.utcnow().isoformat()
+        await self._confirm(outcome)
+        return outcome
 
     async def _confirm(self, action_outcome: dict[str, Any] | None) -> None:
         """
@@ -1837,17 +1893,22 @@ class SentinelEngine:
         )
         return True
 
-    async def _abandon_after_action(
-        self, execution_id: str | None, *, recorded: bool
-    ) -> bool:
+    @staticmethod
+    def _announce_at_level_zero(finding: AnomalyFinding, *, recorded: bool) -> bool:
         """
-        Finish an action's record when level 0 overtook its alert (#789).
+        Return True when an alert overtaken by level 0 still goes out (#789).
 
-        Returns True when the record now says so, and no second one is due.
+        When Sentinel already tried its action: the push is the record of
+        what it did, with the Undo to put it back, not a new alert. Level 0
+        stops the actions after it, never the word about one that ran.
         """
-        return recorded and await self._audit_store.async_complete_action_record(
-            execution_id or "", None, SUPPRESSION_REASON_AUTONOMY_PASSIVE
-        )
+        if recorded:
+            LOGGER.info(
+                "Sentinel autonomy level 0 was set after the action of finding "
+                "%s ran; sending its alert to say so.",
+                finding.anomaly_id,
+            )
+        return recorded
 
     # ---------------------------------------------------------------------- #
     # Lifecycle
@@ -3721,7 +3782,9 @@ class SentinelEngine:
 
         # Before the last look at the level: it can wait a few seconds.
         await self._confirm(action_outcome)
-        if self._is_passive():
+        if self._is_passive() and not self._announce_at_level_zero(
+            finding, recorded=recorded
+        ):
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
                 [(finding, stamps)],
@@ -3731,9 +3794,6 @@ class SentinelEngine:
                 now,
                 cooldown_type,
                 trigger_source,
-                audit=not await self._abandon_after_action(
-                    exec_result.execution_id, recorded=recorded
-                ),
             )
         sent = self._last_dispatch_sent = await self._notifier.async_notify(
             finding,
@@ -4023,7 +4083,9 @@ class SentinelEngine:
             self._options,
             self._hass,
         )
-        if self._is_passive():
+        if self._is_passive() and not self._announce_at_level_zero(
+            best, recorded=recorded
+        ):
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
                 held,
@@ -4034,9 +4096,6 @@ class SentinelEngine:
                 cooldown_type,
                 trigger_source,
                 constituent_reasons=reasons,
-                audit=not await self._abandon_after_action(
-                    exec_result.execution_id, recorded=recorded
-                ),
             )
         sent = await self._notifier.async_notify(
             best,
@@ -4126,6 +4185,19 @@ def _text_items(value: object) -> list[str]:
     return [item for item in cast("list[object]", value) if isinstance(item, str)]
 
 
+def _away_minutes(finding: AnomalyFinding) -> int | None:
+    """
+    Return how long everyone had been away for *finding*, in minutes, or None.
+
+    Only a rule about an empty home says it (``away_min``): the action
+    line then says why now (#789).
+    """
+    away = finding.evidence.get("away_min")
+    if isinstance(away, bool) or not isinstance(away, int) or away < 0:
+        return None
+    return away
+
+
 def outcome_may_have_acted(outcome: Mapping[str, Any]) -> bool:
     """
     Return True when an action of *outcome* ran, or may have.
@@ -4206,7 +4278,10 @@ def _not_callable_now(hass: Any, action: FindingAction) -> str | None:
 
 
 async def _call_action(
-    hass: Any, action: FindingAction, refuses: Callable[[str], bool] | None
+    hass: Any,
+    action: FindingAction,
+    refuses: Callable[[str], bool] | None,
+    context: Context | None = None,
 ) -> tuple[str, str | None]:
     """
     Call *action*; return its status (ok, error, timeout, stopped) and error.
@@ -4231,7 +4306,11 @@ async def _call_action(
         if refuses is not None and refuses("auto-execute action"):
             return _NOT_RUN
         return await hass.services.async_call(
-            domain, service, {"entity_id": targets}, blocking=True
+            domain,
+            service,
+            {"entity_id": targets},
+            blocking=True,
+            **({"context": context} if context is not None else {}),
         )
 
     task = asyncio.ensure_future(_run())
@@ -4281,6 +4360,7 @@ async def _auto_execute_finding(
     execution_id: str | None,
     *,
     refuses: Callable[[str], bool] | None = None,
+    context: Context | None = None,
 ) -> dict[str, Any]:
     """
     Run *finding*'s actions by calling HA services.
@@ -4295,6 +4375,9 @@ async def _auto_execute_finding(
     *refuses*, when given, is asked before each call; an action it refuses is
     recorded as ``"stopped"`` and not run: the engine is stopping (#988), or
     Sentinel may no longer act because its level was lowered (#789).
+
+    *context*, when given, is the calls' context: an Execute tap passes the
+    user who tapped, so the logbook names them.
 
     Returns an ``action_outcome`` dict with:
     - ``status``: ``"success"`` | ``"partial"`` (some ran, the rest failed,
@@ -4353,7 +4436,7 @@ async def _auto_execute_finding(
                 reason,
             )
             continue
-        status, error = await _call_action(hass, action, refuses)
+        status, error = await _call_action(hass, action, refuses, context)
         results.append(_result(action, status, error))
         # After every call, whatever it returned: a stop that landed during
         # it, even one the service turned into a result, ends the rest (#988).

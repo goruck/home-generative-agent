@@ -522,7 +522,24 @@ class SentinelExecutionService:
     # Action gate
     # ---------------------------------------------------------------------- #
 
-    def _actions_block_reason(self, finding: AnomalyFinding) -> str | None:
+    def tap_block_reason(self, finding: AnomalyFinding) -> str | None:
+        """
+        Return why an Execute tap may not make *finding*'s calls, or None (#789).
+
+        The tap is the user's own decision, so neither the level, the
+        allowlist, the hourly limit nor the emergency stop applies: those say
+        what Sentinel may do by itself. The floor does: a malformed action, a
+        target Home Assistant cannot act on, and anything that needs a person
+        (``_critical_reason``), which only the conversation's PIN gate can
+        let through.
+        """
+        if not executable_actions(finding):
+            return "no_executable_action"
+        return self._actions_block_reason(finding, allowlist=False)
+
+    def _actions_block_reason(
+        self, finding: AnomalyFinding, *, allowlist: bool = True
+    ) -> str | None:
         """
         Return why *finding*'s actions cannot run on their own, or None.
 
@@ -535,7 +552,8 @@ class SentinelExecutionService:
         ``service_not_allowlisted``, ``critical_action`` and
         ``relay_map_unreadable``. An empty allowlist permits nothing. A
         critical action never runs without a person, whatever the allowlist
-        says (see ``_critical_reason``).
+        says (see ``_critical_reason``). Without *allowlist* the list is not
+        read (an Execute tap, see ``tap_block_reason``).
         """
         actions = executable_actions(finding)
         if not all(is_callable_action(action) for action in actions):
@@ -544,6 +562,12 @@ class SentinelExecutionService:
         if (missing := self._unavailable_targets(actions)) is not None:
             LOGGER.debug("Auto-execute blocked: %s cannot be acted on.", missing)
             return "target_unavailable"
+        if allowlist and (reason := self._allowlist_reason(actions)) is not None:
+            return reason
+        return self._critical_reason(actions)
+
+    def _allowlist_reason(self, actions: list[FindingAction]) -> str | None:
+        """Return ``service_not_allowlisted`` if any of *actions* is not allowed."""
         allowed = self._allowed_services()
         for action in actions:
             service = action.service
@@ -554,7 +578,7 @@ class SentinelExecutionService:
                     allowed,
                 )
                 return "service_not_allowlisted"
-        return self._critical_reason(actions)
+        return None
 
     def _unavailable_targets(self, actions: list[FindingAction]) -> str | None:
         """
