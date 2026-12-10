@@ -1328,6 +1328,46 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 **How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
 
+### A reload during an Execute tap can drop the tap's audit record
+
+**What:** An Execute tap on a plug alert (`ActionHandler._outcome_for_tap`, `SentinelEngine.async_run_on_tap`) makes its calls, waits up to 3 s for the plug to show the change (`_confirm`), sends the answer push, and only then writes the outcome with `AuditStore.async_update_response`. A reload or stop in those seconds closes the store, which refuses the late write (`_refuses("user response")`): the plug is off and the record says nothing about the tap. The tap task is not awaited by the engine's stop. Undo (`ActionHandler._undo`) and the old agent path have the same order.
+
+**Why:** Codex edge-case pass on the #789 settled-questions PR, 2026-12-10. Rare (a reload inside a few seconds of a tap) and it loses the audit line, not a device state.
+
+**How to apply:** Write the attempt before the calls (status `execute_started`, not in `_ACTED_STATUSES` until finished) and complete it after, the way `_record_action` / `async_complete_action_record` do for automatic actions; or track tap tasks on the handler and let the store's close wait for them. Same for Undo.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### An automatic action whose calls were all refused is kept as an acted action
+
+**What:** When every call of an automatic action is refused before it is made (`_not_callable_now`, a stopping engine), `_auto_execute_finding` returns status `error` with only `"not called: ..."` results. `error` is in `_ACTED_STATUSES` (`audit/store.py`), so the record is kept from eviction and read as acted, and the health sensor counts it in `_AUTO_EXEC_TERMINAL` as a failed automatic action. Since the #789 settled-questions PR the level-0 silent path finishes such a record with `autonomy_passive`, so it reaches this mapping more often; the compound path also skips `named_anomaly_ids` / `constituent_reasons` there.
+
+**Why:** Claude edge-case pass 2 on the #789 settled-questions PR, 2026-12-10. Latent: automatic actions are forced off.
+
+**How to apply:** Give a nothing-called outcome its own status (e.g. `not_run`) outside `_ACTED_STATUSES` and `_AUTO_EXEC_TERMINAL`, using `notifier.any_call_made`, and pass the constituent fields through `async_complete_action_record`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+### Execute tap follow-ups left from the #789 settled-questions review
+
+**What:**
+- A tap stopped part-way because the alert ended (someone came home between two calls) is recorded as `execute_failed` and counts as a failed user action in `action_success_rate`; the push's sentence for the refused plug is always `execute_not_run`, not chosen by `reason_code`.
+- `_no_longer_due_code` (`sentinel/engine.py`) classifies `_no_longer_due`'s English reason strings by prefix/suffix, defaulting to `presence_unknown`; a reworded reason silently changes the push. "No person to tell that everyone is away" (a setup problem) is told as unknown presence.
+- `AuditStore.async_update_response` now drops any later non-acted tap on a record that acted: a False Alarm after an ordinary Execute or Ask Agent no longer reaches `user_response` or the false-positive KPIs (only an INFO log). A later acted outcome (e.g. Trust) still replaces the calls of an earlier one (latent: Trust and plug Execute are never on one push).
+- The level-0 compound path stays silent because `correlator._kept_apart` keeps every finding with actions out of groups; nothing checks that at the use site.
+
+**Why:** Claude edge-case pass 3 on the #789 settled-questions PR, 2026-12-10 (F1, F3–F6). All Low; review cap reached.
+
+**How to apply:** Give an ended-mid-tap stop its own status outside the failure KPI and pick the refused-call sentence by `reason_code`; have `_no_longer_due` return `(code, reason)`; keep a late non-acted response in its own field (like `undo_outcome`) so the KPIs still see it; in the compound level-0 path, log an error and announce if `any_call_made(action_outcome)`.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### Plug "switched on again": cases the rule gets wrong
 
 **What:** `PlugOnWhileAwayRule` treats a switch from off to on after a delivered alert as a new event (`_switched_on_again`, `sentinel/rules/plug_on_while_away.py`; the engine's `_note_plug_switch`). Known gaps, review pass 3 (2026-12-08):

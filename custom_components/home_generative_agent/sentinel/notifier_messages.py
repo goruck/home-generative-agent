@@ -173,6 +173,32 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Nothing to undo: what Sentinel turned off is on again, or was "
             "switched since."
         ),
+        # Execute on an alert with its own actions (#789): the stored calls,
+        # made for the user who tapped.
+        "execute_done": "Done: {actions} on {targets}.",
+        "execute_unconfirmed": (
+            "Ran {actions} on {targets}, but it does not report the change."
+        ),
+        "execute_failed": "{actions} on {targets} may not have worked.",
+        "execute_needs_you": (
+            "Not run from the alert: {actions} on {targets} needs you. Ask the "
+            "agent, or do it in Home Assistant."
+        ),
+        "execute_unavailable": "Not run: {targets} cannot be reached now.",
+        "execute_no_longer_due": (
+            "Not run: someone is home, or the trip has ended, so {targets} "
+            "can stay as they are."
+        ),
+        "execute_not_run": (
+            "Not run: {actions} on {targets}. Do it in Home Assistant if it is "
+            "still needed."
+        ),
+        "execute_presence_unknown": (
+            "Not run: Sentinel cannot tell whether everyone is still away. Turn "
+            "off {targets} in Home Assistant if they should be off."
+        ),
+        # After the targets of a dry-run or action line: why now (#789).
+        "line_away": "{targets} (everyone away {minutes} min)",
         "also_more": "+{count} more",
         "condition_open_while_away": "open while away",
         "condition_open_while_home": "open while home",
@@ -452,6 +478,29 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Není co vrátit: co Sentinel vypnul, je znovu zapnuté, nebo to "
             "mezitím někdo přepnul."
         ),
+        "execute_done": "Hotovo: {actions} pro {targets}.",
+        "execute_unconfirmed": (
+            "Spuštěno {actions} pro {targets}, ale změna se neprojevila."
+        ),
+        "execute_failed": "{actions} pro {targets} se nemuselo podařit.",
+        "execute_needs_you": (
+            "Z upozornění nespuštěno: {actions} pro {targets} vyžaduje vás. "
+            "Zeptejte se agenta, nebo to udělejte v Home Assistantu."
+        ),
+        "execute_unavailable": "Nespuštěno: {targets} teď není dostupné.",
+        "execute_no_longer_due": (
+            "Nespuštěno: někdo je doma nebo cesta skončila, {targets} může "
+            "zůstat, jak je."
+        ),
+        "execute_not_run": (
+            "Nespuštěno: {actions} pro {targets}. Pokud je to stále potřeba, "
+            "udělejte to v Home Assistantu."
+        ),
+        "execute_presence_unknown": (
+            "Nespuštěno: Sentinel neví, zda jsou všichni stále pryč. Pokud má "
+            "být {targets} vypnuté, vypněte to v Home Assistantu."
+        ),
+        "line_away": "{targets} (všichni pryč {minutes} min)",
         "also_more": "+{count} další",
         "condition_open_while_away": "otevřeno v nepřítomnosti",
         "condition_open_while_home": "otevřeno v přítomnosti",
@@ -697,6 +746,26 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "undo_failed": "无法重新打开：{targets}。",
         "undo_refused": "此提醒已无法撤销。",
         "undo_nothing": "无可撤销：Sentinel 关闭的设备已重新打开，或之后被人切换过。",
+        "execute_done": "已完成：对 {targets} 执行 {actions}。",
+        "execute_unconfirmed": "已对 {targets} 执行 {actions}，但状态未见变化。",
+        "execute_failed": "对 {targets} 执行 {actions} 可能未成功。",
+        "execute_needs_you": (
+            "未从提醒执行：对 {targets} 执行 {actions} 需要您本人操作。"
+            "请询问助手，或在 Home Assistant 中操作。"
+        ),
+        "execute_unavailable": "未执行：{targets} 当前无法连接。",
+        "execute_no_longer_due": (
+            "未执行：已有人在家或行程已结束，{targets} 可保持原状。"
+        ),
+        "execute_not_run": (
+            "未执行：对 {targets} 执行 {actions}。"
+            "如仍需要，请在 Home Assistant 中操作。"
+        ),
+        "execute_presence_unknown": (
+            "未执行：Sentinel 无法确定是否所有人仍不在家。"
+            "如需关闭 {targets}，请在 Home Assistant 中操作。"
+        ),
+        "line_away": "{targets}（所有人已离家 {minutes} 分钟）",
         "also_more": "另有 {count} 个",
         "condition_open_while_away": "离家时开着",
         "condition_open_while_home": "在家时开着",

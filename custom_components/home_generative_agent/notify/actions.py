@@ -25,6 +25,10 @@ from custom_components.home_generative_agent.sentinel.models import (
     subject_entity,
     trust_device_ids,
 )
+from custom_components.home_generative_agent.sentinel.notifier import (
+    any_call_made,
+    call_was_made,
+)
 from custom_components.home_generative_agent.sentinel.notifier_messages import (
     notif_msg,
 )
@@ -38,7 +42,7 @@ from custom_components.home_generative_agent.sentinel.suppression import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Awaitable, Callable
 
     from homeassistant.core import HomeAssistant
 
@@ -98,6 +102,10 @@ class ActionHandler:
         self.on_undo: Callable[[list[str]], None] | None = None
         # Set by setup: False for an action of an earlier trip, by its start.
         self.undo_allowed: Callable[[str | None], bool] | None = None
+        # Set by setup: makes a finding's stored calls for an Execute tap.
+        self.run_on_tap: (
+            Callable[[AnomalyFinding, str | None], Awaitable[dict[str, Any]]] | None
+        ) = None
         # Automatic actions already put back, by execution id: one Undo each.
         self._undone: set[str] = set()
 
@@ -144,7 +152,7 @@ class ActionHandler:
         outcome: dict[str, Any] | None = None
         try:
             if action == "execute":
-                outcome = await self._outcome_for_execute(finding, payload)
+                outcome = await self._outcome_for_execute(finding, payload, user_id)
             elif action == "handoff":
                 # Delegate to the conversation agent for PIN-gated or sensitive
                 # actions.
@@ -508,9 +516,18 @@ class ActionHandler:
         return registry.async_get_entity_id("conversation", DOMAIN, self._entry_id)
 
     async def _outcome_for_execute(
-        self, finding: AnomalyFinding | None, payload: dict[str, Any]
+        self,
+        finding: AnomalyFinding | None,
+        payload: dict[str, Any],
+        user_id: str | None = None,
     ) -> dict[str, Any]:
-        """Call the conversation agent to execute; fall back to event for blueprints."""
+        """
+        Run what the alert offers to do.
+
+        A finding a rule built its own actions for makes those calls (#789);
+        any other one goes to the conversation agent, or to a blueprint
+        through an event when there is no agent.
+        """
         if finding is None:
             LOGGER.warning("Execute: finding not found (cleaned up or expired).")
             return {"status": "missing_finding"}
@@ -519,6 +536,8 @@ class ActionHandler:
                 "status": "blocked",
                 "reason": "Sensitive action requires agent confirmation.",
             }
+        if finding.actions:
+            return await self._outcome_for_tap(finding, user_id)
         entity_id = self._resolve_agent_entity_id()
         if not entity_id:
             # No entity found — fire the event so a blueprint can handle it.
@@ -553,6 +572,108 @@ class ActionHandler:
             "entity_id": entity_id,
             "reply_sent": reply_sent,
         }
+
+    async def _outcome_for_tap(
+        self, finding: AnomalyFinding, user_id: str | None
+    ) -> dict[str, Any]:
+        """
+        Make *finding*'s stored calls for an Execute tap, and say how it went.
+
+        Never through a model: the calls are the ones the rule built, on its
+        own targets (#789). The engine applies the floor; what it refuses is
+        left to the user.
+
+        The outcome kept on record has statuses of its own (``executed``,
+        ``execute_failed``, ``blocked``, ``no_longer_due``) and its calls
+        under ``calls``: an automatic action's outcome is told apart by its
+        ``status`` and ``actions``, and a tap must never read as one (health
+        sensor, Undo).
+        """
+        if self.run_on_tap is None:
+            # Sentinel is not running: nothing here may decide on the floor.
+            LOGGER.warning(
+                "Execute on %s not run: Sentinel is not running.", finding.anomaly_id
+            )
+            outcome: dict[str, Any] = {"status": "blocked", "reason": "no_sentinel"}
+        else:
+            outcome = await self.run_on_tap(finding, user_id)
+        try:
+            await self._async_send_agent_reply(self._tap_answer(finding, outcome))
+        except Exception:
+            # What the tap did is on record; only the push saying so is not.
+            LOGGER.warning(
+                "Could not send the answer to an Execute for %s.",
+                finding.anomaly_id,
+                exc_info=True,
+            )
+        return _tap_record(outcome)
+
+    def _tap_answer(self, finding: AnomalyFinding, outcome: dict[str, Any]) -> str:
+        """
+        Return the push that answers an Execute tap, one sentence per kind.
+
+        What did not work comes first: the reply is cut to a few hundred
+        characters, and a plug still on matters more than the ones now off.
+        """
+        targets = self._names(
+            [e for action in finding.actions for e in action.entity_ids]
+        )
+        actions = ", ".join(dict.fromkeys(a.service for a in finding.actions))
+        if not any_call_made(outcome):
+            return self._not_run_answer(outcome, actions, targets)
+        sentences: list[str] = []
+        for key in (
+            "execute_failed",
+            "execute_not_run",
+            "execute_unconfirmed",
+            "execute_done",
+        ):
+            by_service: dict[str, list[str]] = {}
+            for result in outcome.get("actions", []):
+                unconfirmed = set(result.get("not_confirmed") or ())
+                for entity_id in result.get("entity_ids", []):
+                    if not call_was_made(result):
+                        # Refused before it was made: someone came home
+                        # between two calls, or Sentinel is stopping.
+                        kind = "execute_not_run"
+                    elif result.get("status") != "ok":
+                        kind = "execute_failed"
+                    elif entity_id in unconfirmed:
+                        kind = "execute_unconfirmed"
+                    else:
+                        kind = "execute_done"
+                    if kind == key:
+                        by_service.setdefault(result["service"], []).append(entity_id)
+            sentences.extend(
+                notif_msg(self._hass, key, actions=service, targets=self._names(ids))
+                for service, ids in by_service.items()
+            )
+        return " ".join(sentences) or notif_msg(
+            self._hass, "execute_not_run", actions=actions, targets=targets
+        )
+
+    def _not_run_answer(
+        self, outcome: dict[str, Any], actions: str, targets: str
+    ) -> str:
+        """Return the push for an Execute tap that made no call, by why."""
+        reason = outcome.get("reason")
+        if outcome.get("status") == "no_longer_due":
+            code = outcome.get("reason_code")
+            if code in {"someone_home", "trip_ended"}:
+                return notif_msg(self._hass, "execute_no_longer_due", targets=targets)
+            if code == "presence_unknown":
+                return notif_msg(
+                    self._hass, "execute_presence_unknown", targets=targets
+                )
+        elif reason == "target_unavailable":
+            return notif_msg(self._hass, "execute_unavailable", targets=targets)
+        elif reason in _NEEDS_A_PERSON:
+            return notif_msg(
+                self._hass, "execute_needs_you", actions=actions, targets=targets
+            )
+        return notif_msg(
+            self._hass, "execute_not_run", actions=actions, targets=targets
+        )
 
     async def _outcome_for_handoff(
         self, finding: AnomalyFinding | None, payload: dict[str, Any]
@@ -621,6 +742,43 @@ class ActionHandler:
             notification_data,
             blocking=False,
         )
+
+
+# Why a tap was refused that only a person can get past: the PIN gate in the
+# conversation, or the user in Home Assistant.
+_NEEDS_A_PERSON = frozenset({"critical_action", "relay_map_unreadable"})
+
+
+def _tap_record(outcome: dict[str, Any]) -> dict[str, Any]:
+    """
+    Return what an Execute tap's *outcome* is kept as on its alert's record.
+
+    A tap that made no call is ``blocked`` or ``no_longer_due``, with why:
+    neither changed anything, so neither is kept as an action that acted.
+    """
+    calls = outcome.get("actions", [])
+    status = outcome.get("status")
+    if not any_call_made(outcome):
+        return {
+            "status": "no_longer_due" if status == "no_longer_due" else "blocked",
+            "reason": outcome.get("reason") or "not_called",
+            **(
+                {"reason_code": outcome["reason_code"]}
+                if "reason_code" in outcome
+                else {}
+            ),
+            "calls": calls,
+        }
+    worked = status == "success" and not any(
+        result.get("not_confirmed") for result in calls
+    )
+    return {
+        "status": "executed" if worked else "execute_failed",
+        "calls": calls,
+        "finished_at": outcome.get("finished_at"),
+        # Why the calls after the first ones were not made, if one was not.
+        **{key: outcome[key] for key in ("reason", "reason_code") if key in outcome},
+    }
 
 
 def _extract_speech(response: dict[str, Any] | None) -> str | None:

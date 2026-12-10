@@ -16,7 +16,7 @@ from homeassistant.const import (
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
 )
-from homeassistant.core import callback
+from homeassistant.core import Context, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -149,6 +149,7 @@ from .network_inventory import (
 from .notifier import (
     AlsoPartners,
     action_line,
+    any_call_made,
     canary_line,
     is_security_copy,
     related_findings_line,
@@ -1519,6 +1520,7 @@ class SentinelEngine:
         """
         Stop a dispatch that level 0 overtook, undoing what it already wrote.
 
+        Never one whose action ran (``_announce_at_level_zero``).
         ``audit=False`` when an action's record already says so.
 
         The cooldowns and prompt were registered before triage and the
@@ -1549,7 +1551,13 @@ class SentinelEngine:
         """Return the dry-run line for a finding canary mode would have run."""
         if not canary_would_execute:
             return {}
-        return {"canary_line": canary_line(executable_actions(finding), self._hass)}
+        return {
+            "canary_line": canary_line(
+                executable_actions(finding),
+                self._hass,
+                away_min=_away_minutes(finding),
+            )
+        }
 
     def _notice_kwargs(
         self,
@@ -1563,7 +1571,11 @@ class SentinelEngine:
             self._canary_kwargs(finding, canary_would_execute=canary_would_execute)
         )
         if action_outcome is not None:
-            if (line := action_line(action_outcome, self._hass)) is not None:
+            if (
+                line := action_line(
+                    action_outcome, self._hass, away_min=_away_minutes(finding)
+                )
+            ) is not None:
                 kwargs["action_line"] = line
             if action_outcome["status"] == "success" and not any(
                 result.get("not_confirmed") for result in action_outcome["actions"]
@@ -1593,6 +1605,97 @@ class SentinelEngine:
         """
         started = self._plug_rule.trip_start
         return started is None or started.isoformat() == away_since
+
+    async def async_run_on_tap(
+        self, finding: AnomalyFinding, user_id: str | None = None
+    ) -> dict[str, Any]:
+        """
+        Make *finding*'s stored calls for an Execute tap (#789).
+
+        The finding's own actions, not a model's reading of the alert: the
+        targets an automatic action would have had. The tap is the user's
+        decision, so the level, the allowlist, the hourly limit and the
+        emergency stop do not apply, and nothing is counted against the
+        limit. The floor does (``tap_block_reason``): what needs a person is
+        left to the conversation, where the PIN gate can let it through.
+
+        The alert may be hours old: its condition is read again from live
+        state first (``_no_longer_due``), as the conversation agent did
+        before it acted. Someone home, or a trip that has ended, means the
+        alert is answered and nothing is called.
+
+        Returns an action outcome; ``status`` is ``blocked`` when the floor
+        refused it, ``no_longer_due`` when the alert no longer holds, each
+        with a ``reason``.
+        """
+
+        def _not_run(status: str, reason: str) -> dict[str, Any]:
+            # A refusal by the floor is worth a look; an alert that ended is
+            # the expected answer to a late tap.
+            LOGGER.log(
+                logging.WARNING if status == "blocked" else logging.INFO,
+                "Sentinel did not run the Execute tap on finding %s: %s.",
+                finding.anomaly_id,
+                reason,
+            )
+            return {
+                "status": status,
+                "reason": reason,
+                **(
+                    {"reason_code": _no_longer_due_code(reason)}
+                    if status == "no_longer_due"
+                    else {}
+                ),
+                "actions": [
+                    {
+                        "service": action.service,
+                        "entity_ids": list(action.entity_ids),
+                        "status": "stopped",
+                        "error": f"not called: {reason}",
+                    }
+                    for action in executable_actions(finding)
+                ],
+            }
+
+        if (reason := self._execution_service.tap_block_reason(finding)) is not None:
+            return _not_run("blocked", reason)
+        if (reason := self._no_longer_due(finding)) is not None:
+            return _not_run("no_longer_due", reason)
+        ended: list[str] = []
+
+        def refuses(effect: str) -> bool:
+            # A stopping engine (nothing may act on options being replaced,
+            # #988), or the alert ended between the check and the call.
+            if self._stopping(effect):
+                return True
+            if (reason := self._no_longer_due(finding)) is not None:
+                ended.append(reason)
+                return True
+            return False
+
+        outcome = await _auto_execute_finding(
+            self._hass,
+            finding,
+            None,
+            refuses=refuses,
+            context=Context(user_id=user_id),
+        )
+        if ended:
+            # Why the calls after it were not made.
+            outcome["reason"] = ended[0]
+            outcome["reason_code"] = _no_longer_due_code(ended[0])
+            if not any_call_made(outcome):
+                outcome["status"] = "no_longer_due"
+        elif not any_call_made(outcome):
+            # Sentinel stopping: with no phone to tell, the log says why.
+            LOGGER.warning(
+                "Sentinel did not run the Execute tap on finding %s: %s.",
+                finding.anomaly_id,
+                outcome.get("status"),
+            )
+        outcome["finished_at"] = dt_util.utcnow().isoformat()
+        await self._confirm(outcome)
+        return outcome
 
     async def _confirm(self, action_outcome: dict[str, Any] | None) -> None:
         """
@@ -1843,11 +1946,35 @@ class SentinelEngine:
         """
         Finish an action's record when level 0 overtook its alert (#789).
 
-        Returns True when the record now says so, and no second one is due.
+        Only one whose calls were all refused before they were made: one
+        that made a call is announced instead. Returns True when the record
+        now says so, and no second one is due.
         """
         return recorded and await self._audit_store.async_complete_action_record(
             execution_id or "", None, SUPPRESSION_REASON_AUTONOMY_PASSIVE
         )
+
+    @staticmethod
+    def _announce_at_level_zero(
+        finding: AnomalyFinding, action_outcome: dict[str, Any] | None
+    ) -> bool:
+        """
+        Return True when an alert overtaken by level 0 still goes out (#789).
+
+        When Sentinel made a call of its action (one that failed or got no
+        answer may have acted too): the push is the record of what it did,
+        with the Undo to put it back, not a new alert. Level 0 stops the
+        actions after it, never the word about one that ran. A call refused
+        before it was made did nothing, so that alert stays silent.
+        """
+        if not any_call_made(action_outcome):
+            return False
+        LOGGER.info(
+            "Sentinel autonomy level 0 was set after the action of finding %s "
+            "ran; sending its alert to say so.",
+            finding.anomaly_id,
+        )
+        return True
 
     # ---------------------------------------------------------------------- #
     # Lifecycle
@@ -3721,7 +3848,9 @@ class SentinelEngine:
 
         # Before the last look at the level: it can wait a few seconds.
         await self._confirm(action_outcome)
-        if self._is_passive():
+        if self._is_passive() and not self._announce_at_level_zero(
+            finding, action_outcome
+        ):
             # Set to 0 while triage or the explanation ran: not sent (#783).
             return await self._abandon_for_silence(
                 [(finding, stamps)],
@@ -4025,6 +4154,9 @@ class SentinelEngine:
         )
         if self._is_passive():
             # Set to 0 while triage or the explanation ran: not sent (#783).
+            # Unlike a single finding's, never announced: a finding with an
+            # action is kept out of every group (correlator._kept_apart), so
+            # no call of a group's was made.
             return await self._abandon_for_silence(
                 held,
                 best.anomaly_id,
@@ -4126,6 +4258,36 @@ def _text_items(value: object) -> list[str]:
     return [item for item in cast("list[object]", value) if isinstance(item, str)]
 
 
+def _no_longer_due_code(reason: str) -> str:
+    """
+    Return which kind of ``_no_longer_due`` reason *reason* is (#789).
+
+    ``someone_home``, ``trip_ended``, ``presence_unknown`` or ``left_on``:
+    the answer to a tap says which, since only the first two mean the plugs
+    can stay as they are.
+    """
+    if reason.endswith(" is home"):
+        return "someone_home"
+    if reason.startswith("the trip"):
+        return "trip_ended"
+    if reason.endswith("with Undo"):
+        return "left_on"
+    return "presence_unknown"
+
+
+def _away_minutes(finding: AnomalyFinding) -> int | None:
+    """
+    Return how long everyone had been away for *finding*, in minutes, or None.
+
+    Only a rule about an empty home says it (``away_min``): the action
+    line then says why now (#789).
+    """
+    away = finding.evidence.get("away_min")
+    if isinstance(away, bool) or not isinstance(away, int) or away < 0:
+        return None
+    return away
+
+
 def outcome_may_have_acted(outcome: Mapping[str, Any]) -> bool:
     """
     Return True when an action of *outcome* ran, or may have.
@@ -4206,7 +4368,10 @@ def _not_callable_now(hass: Any, action: FindingAction) -> str | None:
 
 
 async def _call_action(
-    hass: Any, action: FindingAction, refuses: Callable[[str], bool] | None
+    hass: Any,
+    action: FindingAction,
+    refuses: Callable[[str], bool] | None,
+    context: Context | None = None,
 ) -> tuple[str, str | None]:
     """
     Call *action*; return its status (ok, error, timeout, stopped) and error.
@@ -4231,7 +4396,11 @@ async def _call_action(
         if refuses is not None and refuses("auto-execute action"):
             return _NOT_RUN
         return await hass.services.async_call(
-            domain, service, {"entity_id": targets}, blocking=True
+            domain,
+            service,
+            {"entity_id": targets},
+            blocking=True,
+            **({"context": context} if context is not None else {}),
         )
 
     task = asyncio.ensure_future(_run())
@@ -4281,6 +4450,7 @@ async def _auto_execute_finding(
     execution_id: str | None,
     *,
     refuses: Callable[[str], bool] | None = None,
+    context: Context | None = None,
 ) -> dict[str, Any]:
     """
     Run *finding*'s actions by calling HA services.
@@ -4295,6 +4465,9 @@ async def _auto_execute_finding(
     *refuses*, when given, is asked before each call; an action it refuses is
     recorded as ``"stopped"`` and not run: the engine is stopping (#988), or
     Sentinel may no longer act because its level was lowered (#789).
+
+    *context*, when given, is the calls' context: an Execute tap passes the
+    user who tapped, so the logbook names them.
 
     Returns an ``action_outcome`` dict with:
     - ``status``: ``"success"`` | ``"partial"`` (some ran, the rest failed,
@@ -4353,7 +4526,7 @@ async def _auto_execute_finding(
                 reason,
             )
             continue
-        status, error = await _call_action(hass, action, refuses)
+        status, error = await _call_action(hass, action, refuses, context)
         results.append(_result(action, status, error))
         # After every call, whatever it returned: a stop that landed during
         # it, even one the service turned into a result, ends the rest (#988).

@@ -482,6 +482,7 @@ if TYPE_CHECKING:
     from psycopg import AsyncConnection
 
     from .core.subentry_types import ModelProviderConfig
+    from .sentinel.models import AnomalyFinding
 
 LOGGER = logging.getLogger(__name__)
 
@@ -4965,8 +4966,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     def _undo_allowed(away_since: str | None) -> bool:
         return sentinel.undo_allowed(away_since)
 
+    # An Execute tap on a finding with actions makes its stored calls (#789).
+    async def _run_on_tap(
+        finding: AnomalyFinding, user_id: str | None
+    ) -> dict[str, Any]:
+        return await sentinel.async_run_on_tap(finding, user_id)
+
     action_handler.on_undo = _leave_on
     action_handler.undo_allowed = _undo_allowed
+    action_handler.run_on_tap = _run_on_tap
     discovery_engine = SentinelDiscoveryEngine(
         hass=hass,
         options=options,

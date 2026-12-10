@@ -87,6 +87,10 @@ _ACTED_STATUSES = frozenset(
         "error",
         "agent_called",
         "event_fired",
+        # An Execute tap that made a finding's own calls (#789); one that
+        # failed may still have acted.
+        "executed",
+        "execute_failed",
         "trusted",
         "undone",
         "undo_failed",
@@ -492,6 +496,22 @@ class AuditStore:
                     suppressed_match = suppressed_match or record
         match = notified_match or unknown_match or suppressed_match
         if match is None:
+            return
+        kept = match.get("response_outcome" if _automatic(match) else "action_outcome")
+        if (
+            isinstance(kept, dict)
+            and kept.get("status") in _ACTED_STATUSES
+            and (outcome or {}).get("status") not in _ACTED_STATUSES
+        ):
+            # A later tap on a push already answered by one that acted (a
+            # second phone, a False Alarm after Execute): what was done stays
+            # on record, with its calls and its place in the KPIs (#789).
+            LOGGER.info(
+                "Kept the action already on record for %s; a later %s tap "
+                "changed nothing.",
+                anomaly_id,
+                (response or {}).get("action", "unknown"),
+            )
             return
         match["user_response"] = response
         if _automatic(match):

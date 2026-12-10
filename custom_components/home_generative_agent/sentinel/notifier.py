@@ -2631,14 +2631,20 @@ def _name_owners(
     return owners
 
 
-def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str:
+def canary_line(
+    actions: list[FindingAction],
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str:
     """
     Return the line naming what auto-execution would have run (#783).
 
     Canary mode records the decision without acting; this puts it in the
     notification, where a user reviewing Sentinel before turning execution
     on reads it. The devices are the actions' own targets, named as Home
-    Assistant names them.
+    Assistant names them, then how long everyone has been away when
+    *away_min* is given (#789).
     """
     states = getattr(hass, "states", None)
     # One sentence per service, each with its own devices: two services on
@@ -2651,9 +2657,12 @@ def canary_line(actions: list[FindingAction], hass: HomeAssistant | None) -> str
             hass,
             "canary_would_run",
             actions=service,
-            targets=_targets(entity_ids, states, hass),
+            # The time away once, after the first devices named.
+            targets=_targets(
+                entity_ids, states, hass, away_min=away_min if index == 0 else None
+            ),
         )
-        for service, entity_ids in by_service.items()
+        for index, (service, entity_ids) in enumerate(by_service.items())
     )
 
 
@@ -2665,9 +2674,37 @@ _ACTION_LINE_MAX_NAMES = 6
 _NEVER_CALLED_PREFIXES = ("not called", "not a targeted service call")
 
 
-def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str | None:
+def call_was_made(result: Mapping[str, Any]) -> bool:
+    """
+    Return True when the call of one action *result* was made (#789).
+
+    Answered, failed or unanswered: each may have acted. A call refused
+    before it was made (``stopped``, or an error the engine words as never
+    called) did nothing.
+    """
+    return result.get("status") in {"ok", "error", "timeout"} and not str(
+        result.get("error") or ""
+    ).startswith(_NEVER_CALLED_PREFIXES)
+
+
+def any_call_made(outcome: Mapping[str, Any] | None) -> bool:
+    """Return True when any call of *outcome* was made (``call_was_made``)."""
+    return outcome is not None and any(
+        call_was_made(result) for result in outcome.get("actions") or []
+    )
+
+
+def action_line(
+    outcome: Mapping[str, Any],
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str | None:
     """
     Return the line saying what Sentinel did by itself, or None (#789).
+
+    With *away_min*, the devices are followed by how long everyone has been
+    away: why now.
 
     One sentence per service for the calls that ran, one for those whose
     target does not show the change afterwards, and one for those that failed
@@ -2676,6 +2713,8 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
     """
     states = getattr(hass, "states", None)
     lines: list[str] = []
+    # Said once, after the devices of the first sentence.
+    away_left = away_min
     for key, statuses in (
         ("action_ran", {"ok"}),
         ("action_unconfirmed", {"ok"}),
@@ -2683,9 +2722,7 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
     ):
         by_service: dict[str, list[str]] = {}
         for result in outcome.get("actions", []):
-            if result.get("status") in statuses and not str(
-                result.get("error") or ""
-            ).startswith(_NEVER_CALLED_PREFIXES):
+            if result.get("status") in statuses and call_was_made(result):
                 # A call that was answered, with a target that does not show
                 # the change, is said apart from the ones that do.
                 unconfirmed = set(result.get("not_confirmed") or ())
@@ -2697,22 +2734,41 @@ def action_line(outcome: Mapping[str, Any], hass: HomeAssistant | None) -> str |
                 ]
                 if ids:
                     by_service.setdefault(result["service"], []).extend(ids)
-        lines.extend(
-            notif_msg(hass, key, actions=service, targets=_targets(ids, states, hass))
-            for service, ids in by_service.items()
-        )
+        for service, ids in by_service.items():
+            lines.append(
+                notif_msg(
+                    hass,
+                    key,
+                    actions=service,
+                    targets=_targets(ids, states, hass, away_min=away_left),
+                )
+            )
+            away_left = None
     return " ".join(lines) or None
 
 
-def _targets(entity_ids: list[str], states: Any, hass: HomeAssistant | None) -> str:
-    """Return the action line's device names: the first few and a count."""
+def _targets(
+    entity_ids: list[str],
+    states: Any,
+    hass: HomeAssistant | None,
+    *,
+    away_min: int | None = None,
+) -> str:
+    """
+    Return the action line's device names: the first few and a count.
+
+    Then, with *away_min*, how long everyone has been away.
+    """
     names = _canary_names(dict.fromkeys(entity_ids), states)
     if not names:
-        return notif_msg(hass, "fallback_unknown_entity")
-    text = ", ".join(names[:_ACTION_LINE_MAX_NAMES])
-    more = len(names) - _ACTION_LINE_MAX_NAMES
-    if more > 0:
-        text = f"{text}, {notif_msg(hass, 'also_more', count=more)}"
+        text = notif_msg(hass, "fallback_unknown_entity")
+    else:
+        text = ", ".join(names[:_ACTION_LINE_MAX_NAMES])
+        more = len(names) - _ACTION_LINE_MAX_NAMES
+        if more > 0:
+            text = f"{text}, {notif_msg(hass, 'also_more', count=more)}"
+    if away_min is not None:
+        text = notif_msg(hass, "line_away", targets=text, minutes=away_min)
     return text
 
 

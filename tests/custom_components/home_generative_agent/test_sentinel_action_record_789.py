@@ -446,28 +446,6 @@ async def test_the_early_record_does_not_wait_on_a_save(
 
 
 @pytest.mark.asyncio
-async def test_level_zero_set_after_the_action_finishes_the_one_record(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Not a second record for the finding, and none left unfinished."""
-    engine, hass = _make_ae_engine(monkeypatch)
-    audit, notifier = _parts(engine)
-    # Level 0 is set the moment the action has been called.
-    monkeypatch.setattr(
-        engine, "_is_passive", lambda: bool(hass.services.async_call.call_count)
-    )
-
-    await engine._run_once()
-
-    hass.services.async_call.assert_called_once()
-    assert notifier.calls == []
-    acted = [call for call in audit.calls if call["action_outcome"]]
-    assert len(acted) == 1
-    assert acted[0]["suppression_reason_code"] == "autonomy_passive"
-    assert len(audit.calls) == 1
-
-
-@pytest.mark.asyncio
 async def test_a_record_that_is_gone_is_written_again_in_full(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
