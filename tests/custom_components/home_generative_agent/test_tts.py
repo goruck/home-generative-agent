@@ -1392,6 +1392,30 @@ async def test_a_404_from_a_local_server_is_still_an_error(
 
 
 @pytest.mark.usefixtures("patched_client")
+async def test_a_404_for_a_model_openai_never_retired_is_an_error(
+    realtime_calls: list[RealtimeSpeech],
+) -> None:
+    """Only the retired speech models switch; a typed model's 404 is its own."""
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: "my-custom-tts"})
+    with pytest.raises(HomeAssistantError, match="TTS request failed"):
+        await _speak(entity, responses=[_not_found()])
+    assert realtime_calls == []
+    assert entity._speech_endpoint_gone is False
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_404_two_days_before_the_date_stays_an_error(
+    monkeypatch: pytest.MonkeyPatch, realtime_calls: list[RealtimeSpeech]
+) -> None:
+    """The grace is one day: the day before it, a code-less 404 switches nothing."""
+    monkeypatch.setattr(hga_tts, "_today", lambda: SHUTDOWN - dt.timedelta(days=2))
+    entity, _ = _make_entity(model={CONF_TTS_MODEL_NAME: "tts-1"})
+    with pytest.raises(HomeAssistantError, match="TTS request failed"):
+        await _speak(entity, responses=[_not_found(code=None)])
+    assert realtime_calls == []
+
+
+@pytest.mark.usefixtures("patched_client")
 async def test_a_local_provider_at_openai_switches_too(
     monkeypatch: pytest.MonkeyPatch, realtime_calls: list[RealtimeSpeech]
 ) -> None:
