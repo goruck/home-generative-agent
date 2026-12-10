@@ -7,6 +7,8 @@ import asyncio
 import base64
 import logging
 import struct
+import subprocess
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -314,3 +316,35 @@ async def test_silence_is_retried_only_once() -> None:
     with pytest.raises(RealtimeSpeechError, match="no speech"):
         await async_realtime_speech(client, SPEECH)
     assert len(client.log["connects"]) == 2
+
+
+def test_the_realtime_client_loads_with_the_platform() -> None:
+    """
+    A client's first Realtime call must not import or read files in the loop.
+
+    Seen live: the SDK resolved its lazy ``openai.resources.realtime`` export
+    with importlib, and read /etc/os-release and the Python binary for its
+    platform headers, on the first request, and Home Assistant reported each
+    as a blocking call. Loading the TTS platform must have done both already.
+    """
+    code = (
+        "import sys, homeassistant\n"
+        "import custom_components.home_generative_agent.tts\n"
+        "import openai.resources.realtime as package\n"
+        "from openai import _base_client\n"
+        "from openai._version import __version__\n"
+        "def refuse(*args, **kwargs): raise AssertionError('blocking call')\n"
+        "_base_client.get_platform = refuse\n"
+        "_base_client.get_architecture = refuse\n"
+        "_base_client.platform_headers(__version__, platform=None)\n"
+        "print('AsyncRealtime' in vars(package))"
+    )
+    proc = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert proc.stdout.strip().splitlines()[-1] == "True"
