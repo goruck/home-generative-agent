@@ -648,10 +648,39 @@ CONF_TTS_VOICE = "voice"
 CONF_TTS_SPEED = "speed"
 CONF_TTS_INSTRUCTIONS = "instructions"
 
-# OpenAI shuts all three down on 2027-01-06; its replacement runs only on the
-# Realtime API, so they stay offered until the TTS platform can call it.
-TTS_MODEL_OPENAI_SUPPORTED = Literal["gpt-4o-mini-tts", "tts-1", "tts-1-hd"]
-RECOMMENDED_OPENAI_TTS_MODEL: TTS_MODEL_OPENAI_SUPPORTED = "gpt-4o-mini-tts"
+# OpenAI shuts the three speech-endpoint models down on 2027-01-06. Their
+# replacement speaks only through the Realtime API (core/realtime_tts.py). The
+# old ones stay offered until then; from that date a provider that still saves
+# one is spoken by the Realtime model instead (tts.py).
+TTS_MODEL_OPENAI_SUPPORTED = Literal[
+    "gpt-realtime-2.1-mini", "gpt-4o-mini-tts", "tts-1", "tts-1-hd"
+]
+OPENAI_REALTIME_TTS_MODEL: TTS_MODEL_OPENAI_SUPPORTED = "gpt-realtime-2.1-mini"
+RECOMMENDED_OPENAI_TTS_MODEL: TTS_MODEL_OPENAI_SUPPORTED = OPENAI_REALTIME_TTS_MODEL
+# A model name with this prefix is spoken through the Realtime API.
+OPENAI_REALTIME_TTS_MODEL_PREFIX = "gpt-realtime"
+# The voices the Realtime API has. Fable, Nova and Onyx exist only on the
+# speech endpoint; a saved one is spoken in OPENAI_REALTIME_TTS_FALLBACK_VOICE.
+OPENAI_REALTIME_TTS_VOICES = frozenset(
+    {
+        "alloy",
+        "ash",
+        "ballad",
+        "cedar",
+        "coral",
+        "echo",
+        "marin",
+        "sage",
+        "shimmer",
+        "verse",
+    }
+)
+OPENAI_REALTIME_TTS_FALLBACK_VOICE = "marin"
+# OpenAI's custom voices are ids like "voice_1234"; both APIs take them.
+OPENAI_CUSTOM_VOICE_PREFIX = "voice_"
+# The Realtime API's output speed range; the form allows TTS_SPEED_MAX for
+# other models, and a faster saved speed is clamped to this.
+OPENAI_REALTIME_TTS_SPEED_MAX = 1.5
 # Only the gpt-4o-mini-tts family accepts the `instructions` parameter; the API
 # rejects it for tts-1 / tts-1-hd, so the runtime gates on this prefix.
 TTS_INSTRUCTIONS_MODEL_PREFIX = "gpt-4o-mini-tts"
@@ -671,7 +700,7 @@ OPENAI_TTS_VOICES = (
     "Shimmer",
     "Verse",
 )
-RECOMMENDED_OPENAI_TTS_VOICE = "alloy"
+RECOMMENDED_OPENAI_TTS_VOICE = OPENAI_REALTIME_TTS_FALLBACK_VOICE
 # Local (OpenAI-compatible) TTS provider, e.g. Speaches serving Kokoro.
 RECOMMENDED_LOCAL_TTS_MODEL = "speaches-ai/Kokoro-82M-v1.0-ONNX"
 RECOMMENDED_LOCAL_TTS_VOICE = "af_heart"

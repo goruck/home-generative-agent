@@ -35,8 +35,10 @@ their dismissal; only a disable or a removal clears them.
 
 Text-to-speech providers are checked the same way, under their own issues:
 OpenAI shuts down every model its speech endpoint serves on 2027-01-06, and
-its replacement runs only on the Realtime API, which the TTS platform does not
-speak yet. Those issues name no model to pick, so they need their own text.
+its replacement runs only on the Realtime API. From that date the TTS platform
+speaks a retired saved model with the replacement (tts.py), so a TTS issue is
+a warning before and after the date, with no error phase: it asks for the
+switch to be made in the provider, and never claims speech has stopped.
 Home Assistant reloads nothing when a subentry is deleted, so features, model
 providers and TTS providers are read again from the entry on every sync, and
 a change to the entry that moves any reported line syncs at once: a deleted
@@ -87,6 +89,7 @@ from ..const import (  # noqa: TID252
     FEATURE_CATEGORY_MAP,
     FEATURE_NAMES,
     MODEL_CATEGORY_SPECS,
+    OPENAI_REALTIME_TTS_MODEL,
     RECOMMENDED_OPENAI_TTS_MODEL,
     SUBENTRY_TYPE_TTS_PROVIDER,
 )
@@ -118,6 +121,8 @@ _RETRY_AFTER_FAULT = dt.timedelta(hours=1)
 ISSUE_RETIRED_OPENAI_MODEL = "retired_openai_model"
 ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN = "retired_openai_model_shut_down"
 ISSUE_RETIRED_OPENAI_TTS_MODEL = "retired_openai_tts_model"
+# Raised by 3.46.1 and earlier on the shutdown date; no longer raised, still
+# recognized so a stale one is deleted.
 ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN = "retired_openai_tts_model_shut_down"
 # A compatible provider at OpenAI's API: the fix is a provider of type OpenAI.
 ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL = "retired_openai_compatible_model"
@@ -151,11 +156,12 @@ RETIRED_OPENAI_MODELS: dict[str, Retirement] = {
 }
 
 # Every model /v1/audio/speech serves. OpenAI names gpt-realtime-2.1-mini as
-# the replacement, but it answers 404 on that endpoint (checked 2026-11-30).
+# the replacement; it answers 404 on that endpoint (checked 2026-11-30), so the
+# TTS platform reaches it on the Realtime API (core/realtime_tts.py).
 RETIRED_OPENAI_TTS_MODELS: dict[str, Retirement] = {
-    "gpt-4o-mini-tts": Retirement(dt.date(2027, 1, 6), None),
-    "tts-1": Retirement(dt.date(2027, 1, 6), None),
-    "tts-1-hd": Retirement(dt.date(2027, 1, 6), None),
+    "gpt-4o-mini-tts": Retirement(dt.date(2027, 1, 6), OPENAI_REALTIME_TTS_MODEL),
+    "tts-1": Retirement(dt.date(2027, 1, 6), OPENAI_REALTIME_TTS_MODEL),
+    "tts-1-hd": Retirement(dt.date(2027, 1, 6), OPENAI_REALTIME_TTS_MODEL),
 }
 
 # Per kind of issue: the models it covers and its (warning, error) keys, in the
@@ -167,11 +173,8 @@ _KINDS: tuple[tuple[Mapping[str, Retirement], str, str | None], ...] = (
         ISSUE_RETIRED_OPENAI_MODEL,
         ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
     ),
-    (
-        RETIRED_OPENAI_TTS_MODELS,
-        ISSUE_RETIRED_OPENAI_TTS_MODEL,
-        ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
-    ),
+    # No error: speech goes on with the replacement after the date.
+    (RETIRED_OPENAI_TTS_MODELS, ISSUE_RETIRED_OPENAI_TTS_MODEL, None),
     (
         RETIRED_OPENAI_MODELS,
         ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL,
@@ -477,7 +480,11 @@ _DIGEST_LEN = 8
 _ISSUE_ID = re.compile(
     "^(?P<key>"
     + "|".join(
-        re.escape(key) for _table, *keys in _KINDS for key in keys if key is not None
+        re.escape(key)
+        for key in (
+            *(key for _table, *keys in _KINDS for key in keys if key is not None),
+            ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
+        )
     )
     + rf")_(?P<date>\d{{8}})(?:_[0-9a-f]{{{_DIGEST_LEN}}})?_(?P<entry>.+)$"
 )
