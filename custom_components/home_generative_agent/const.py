@@ -1071,6 +1071,9 @@ SUMMARY_COMPACT_ABOVE_CHARS = 4000
 # A rewrite shorter than this left most of the notes out (a refusal, or the
 # newest notes alone), so it is not used.
 SUMMARY_COMPACT_MIN_CHARS = 400
+# Notes the model could not be asked to shorten (it failed, or the turn had no
+# time left) are kept for a later try up to this length, the newest of them.
+SUMMARY_KEEP_MAX_CHARS = 8000
 # Notes are added in time order and an older one is not corrected when a
 # newer one changes it, so the agent is told which to believe.
 PAST_SUMMARY_NOTE = (

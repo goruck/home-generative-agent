@@ -157,7 +157,7 @@ async def test_a_hung_summary_model_waits_only_its_own_limit(
 ) -> None:
     """The turn is answered already, so it does not wait a chat call's limit."""
     monkeypatch.setattr(graph, "_LLM_INVOKE_TIMEOUT_S", 30.0)
-    monkeypatch.setattr(graph, "_SUMMARY_INVOKE_TIMEOUT_S", 0.3)
+    monkeypatch.setattr(graph, "_SUMMARY_STEP_TIMEOUT_S", 0.3)
     started = monotonic()
 
     result = await _summarize(_chain(_Model("primary", hang=True)))
@@ -173,21 +173,21 @@ async def test_a_hung_summary_primary_leaves_the_fallback_time(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The fallback writes the notes within the same turn."""
-    monkeypatch.setattr(graph, "_SUMMARY_INVOKE_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(graph, "_SUMMARY_STEP_TIMEOUT_S", 1.0)
 
     result = await _summarize(_chain(_Model("primary", hang=True), _Model("fallback")))
 
     assert result["summary"] == "fallback"
 
 
-def test_the_summary_limit_is_one_that_is_shared_out(
+def test_the_summary_limit_is_shared_out_with_time_to_load_a_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under the split floor a hung primary would get all of it."""
     _real_floors(monkeypatch)
-    assert graph._SUMMARY_INVOKE_TIMEOUT_S == 90.0
-    with provider_stall.model_call_budget(graph._SUMMARY_INVOKE_TIMEOUT_S):
-        assert provider_stall.budget_is_split()
+    with provider_stall.model_call_budget(graph._SUMMARY_STEP_TIMEOUT_S):
+        share = provider_stall.member_timeout(last=False)
+    assert share == pytest.approx(60.0, abs=1.0)
 
 
 @pytest.mark.asyncio

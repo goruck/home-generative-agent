@@ -26,6 +26,7 @@ import custom_components.home_generative_agent.agent.graph as agent_graph
 from custom_components.home_generative_agent.const import (
     PAST_SUMMARY_NOTE,
     SUMMARY_COMPACT_ABOVE_CHARS,
+    SUMMARY_KEEP_MAX_CHARS,
 )
 from custom_components.home_generative_agent.core.fallback import (
     ModelChainTimeoutError,
@@ -351,21 +352,27 @@ async def test_a_rewrite_that_left_the_notes_out_is_not_used(
 
 
 @pytest.mark.asyncio
-async def test_a_failed_rewrite_keeps_the_new_notes_and_does_not_fail_the_turn(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize(("count", "all_kept"), [(200, True), (300, False)])
+async def test_a_failed_rewrite_keeps_the_notes_and_does_not_fail_the_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    count: int,
+    all_kept: bool,  # noqa: FBT001
 ) -> None:
+    """Every note waits for a later try, up to the cap (#1132)."""
     calls = 0
 
     async def _second_call_fails(*_a: Any, **_k: Any) -> AIMessage:
         nonlocal calls
         calls += 1
         if calls == 2:
-            msg = "Model invocation timed out after 180.0s."
+            msg = "Model invocation timed out after 110.0s."
             raise HomeAssistantError(msg)
         return AIMessage(content="The alarm is disarmed.")
 
     monkeypatch.setattr(agent_graph, "_invoke_model", _second_call_fails)
-    earlier = "\n".join(f"Note {n}: the hall light is off." for n in range(300))
+    earlier = "\n".join(f"Note {n}: the hall light is off." for n in range(count))
+    assert len(earlier) > SUMMARY_COMPACT_ABOVE_CHARS
     removed = _turn(2, "Is the alarm armed?", "The alarm is disarmed.")
     state: Any = {"messages": [], "summary": earlier, "messages_to_remove": removed}
     config: Any = {"configurable": {"summarization_model": object()}}
@@ -375,9 +382,45 @@ async def test_a_failed_rewrite_keeps_the_new_notes_and_does_not_fail_the_turn(
 
     assert calls == 2
     assert result["summary"].endswith("\nThe alarm is disarmed.")
-    assert len(result["summary"]) <= SUMMARY_COMPACT_ABOVE_CHARS
+    assert result["summary"].startswith("Note 0:") is all_kept
+    assert len(result["summary"]) <= SUMMARY_KEEP_MAX_CHARS
     assert [m.id for m in result["messages"]] == ["h2", "a2"]
     assert "Shortening the conversation summary failed" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("took", "asked"), [(50.0, True), (70.0, False)])
+async def test_both_requests_share_one_limit(
+    monkeypatch: pytest.MonkeyPatch,
+    took: float,
+    asked: bool,  # noqa: FBT001
+) -> None:
+    """The second request gets what the first left, or waits for a later turn."""
+    now = 1000.0
+    limits: list[float] = []
+
+    async def _slow_answer(*_a: Any, timeout_s: float, **_k: Any) -> AIMessage:
+        nonlocal now
+        limits.append(timeout_s)
+        now += took
+        return AIMessage(content=SHORTER if len(limits) == 2 else "New note.")
+
+    monkeypatch.setattr(agent_graph, "monotonic", lambda: now)
+    monkeypatch.setattr(agent_graph, "_invoke_model", _slow_answer)
+    earlier = "\n".join(f"Note {n}: the hall light is off." for n in range(150))
+    state: Any = {
+        "messages": [],
+        "summary": earlier,
+        "messages_to_remove": _turn(2, "Is the alarm armed?", "No."),
+    }
+    config: Any = {"configurable": {"summarization_model": object()}}
+
+    result = await agent_graph._summarize_and_remove_messages(state, config)
+
+    assert limits == ([120.0, 70.0] if asked else [120.0])
+    expected = SHORTER.strip() if asked else f"{earlier}\nNew note."
+    assert result["summary"] == expected
+    assert [m.id for m in result["messages"]] == ["h2", "a2"]
 
 
 @pytest.mark.asyncio
