@@ -818,7 +818,12 @@ class SentinelNotifier:
             ),
             "data": {
                 "actions": [
-                    {"action": confirm_action, "title": "Confirm"},
+                    {
+                        "action": confirm_action,
+                        "title": "Confirm",
+                        # It mutes the alert for good: as Execute.
+                        "authenticationRequired": True,
+                    },
                     {"action": cancel_action, "title": "Cancel"},
                 ],
                 "tag": f"hga_sentinel_snooze_{finding.anomaly_id[:32]}",
@@ -854,6 +859,8 @@ def _build_actions(
             {
                 "action": f"{ACTION_PREFIX}{ACT_TRUST}_{finding.anomaly_id}",
                 "title": "Trust device",
+                # It mutes alerts about the device for good: as Execute.
+                "authenticationRequired": True,
             }
         )
     elif finding.suggested_actions and finding.type not in _TRUST_DEVICE_TYPES:

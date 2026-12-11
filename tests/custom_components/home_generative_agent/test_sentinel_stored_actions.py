@@ -10,6 +10,7 @@ allowlisted `switch.turn_on` could open the garage with nobody there.
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -220,7 +221,13 @@ async def test_an_unreadable_step_in_a_started_automation_holds_the_action(
     # Its own reason, and a warning naming the automation: the user would
     # otherwise never learn why the plug is not switched off.
     assert result.block_reason == "started_step_unreadable"
-    assert "Kettle reactor" in caplog.text
+    assert [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and record.name.endswith("sentinel.execution")
+        and "Kettle reactor" in record.getMessage()
+    ]
 
 
 async def test_the_pin_gate_still_reads_a_started_automation_leniently(
@@ -345,8 +352,6 @@ async def test_a_call_service_automation_for_another_domain_does_not_hold_it(
         {"scene": "scene.evening"},
         # `automation.trigger` runs steps the check reads.
         {"action": "automation.trigger", "target": {"entity_id": "automation.lights"}},
-        # The other automation services run no steps.
-        {"action": "automation.turn_off", "target": {"entity_id": "automation.lights"}},
     ],
 )
 async def test_a_step_the_strict_check_can_open_does_not_hold_the_action(
@@ -452,3 +457,65 @@ async def test_turning_off_a_template_opener_runs_but_its_undo_needs_a_person(
     )
     assert svc.reverse_calls_block_reason({"switch.turn_on": ["switch.porch"]}) is None
     assert svc.reverse_calls_block_reason({"switch.turn_on": []}) == "malformed_action"
+
+
+@pytest.mark.parametrize("service", ["turn_on", "toggle", "turn_off"])
+@pytest.mark.parametrize("where", ["reactor", "template"])
+async def test_switching_an_automation_on_or_off_still_holds_the_action(
+    hass: HomeAssistant, service: str, where: str
+) -> None:
+    """
+    Turning an automation on reads nothing, yet may enable one that unlocks.
+
+    Strict reading opens only `automation.trigger`; the rest stay held, as
+    the PIN gate holds them, whether a reacting automation or the plug's own
+    template script makes the call (#831 review).
+    """
+    hass.states.async_set("lock.shed", "locked")
+    step = {
+        "action": f"automation.{service}",
+        "target": {"entity_id": "automation.unlocker"},
+    }
+    if where == "template":
+        assert await async_setup_component(
+            hass,
+            "template",
+            {
+                "template": [
+                    {
+                        "switch": [
+                            {
+                                "name": "Kettle",
+                                "unique_id": "kettle",
+                                "turn_on": [],
+                                "turn_off": [step],
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+    else:
+        hass.states.async_set("switch.kettle", "on")
+    automations: list[dict[str, Any]] = [
+        {
+            "id": "unlocker",
+            "alias": "Unlocker",
+            "triggers": [{"trigger": "event", "event_type": "never_fired"}],
+            "actions": [
+                {"action": "lock.unlock", "target": {"entity_id": "lock.shed"}}
+            ],
+        }
+    ]
+    if where == "reactor":
+        automations.append(
+            {"id": "reactor", "triggers": _kettle_trigger(), "actions": [step]}
+        )
+    assert await async_setup_component(hass, "automation", {"automation": automations})
+    await hass.async_block_till_done()
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=hass
+    )
+
+    assert result.block_reason in {"critical_action", "started_step_unreadable"}

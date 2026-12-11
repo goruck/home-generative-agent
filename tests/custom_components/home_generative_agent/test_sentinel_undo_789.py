@@ -688,7 +688,9 @@ async def test_an_undo_the_floor_refuses_makes_no_call_and_says_why() -> None:
 
     assert asked == [{"switch.turn_on": [_PLUG]}]
     assert home.calls == []
-    assert left_on == []
+    # The user still wants it on: the rule leaves it alone if they turn it
+    # on in Home Assistant.
+    assert left_on == [[_PLUG]]
     assert "undo_outcome" not in store._records[-1]
     assert "needs you" in home.pushes[-1]["message"]
     # Nothing was done, so the tap may be tried again.

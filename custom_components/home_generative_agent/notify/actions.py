@@ -297,6 +297,10 @@ class ActionHandler:
             await self._answer_undo(anomaly_id, "undo_refused", [])
             return
         if (blocked := self._undo_blocked(record)) is not None:
+            if self.on_undo is not None:
+                # The tap still says the user wants them on: the rule leaves
+                # them alone if the user turns them on in Home Assistant.
+                self.on_undo([e for ids in blocked.values() for e in ids])
             await self._answer_undo_blocked(anomaly_id, blocked)
             return
         # Claimed before anything is awaited: a tap on a second phone finds it.

@@ -242,7 +242,7 @@ class SentinelExecutionService:
         self._states = state if state is not None else ExecutionState()
         # What could not be read of the guarded relays, as last logged.
         self._unread_relays_logged: tuple[str, ...] = ()
-        self._unreadable_started_logged: tuple[str, ...] = ()
+        self._unreadable_started_logged: set[tuple[str, ...]] = set()
         # True while automatic actions are stopped (set by the engine): the
         # gate then leaves every action to the user, at any level.
         self.is_stopped: Callable[[], bool] = _never_stopped
@@ -779,6 +779,16 @@ class SentinelExecutionService:
             return "critical_action"
         with collect_started_automations() as started:
             found = stored_action_calls(self._hass, steps, rules, strict=strict)
+        if not found and strict:
+            # The strict reading is never weaker than the PIN gate's: a call
+            # it opens and the lenient one holds is held (#831 review).
+            found = stored_action_calls(self._hass, steps, rules)
+            if found:
+                LOGGER.debug(
+                    "Auto-execute blocked: what it starts, %s.",
+                    "; ".join(call.describe() for call in found),
+                )
+                return "critical_action"
         if not found:
             return None
         LOGGER.debug(
@@ -793,11 +803,18 @@ class SentinelExecutionService:
     def _warn_unreadable_started(
         self, actions: list[FindingAction], started: list[str]
     ) -> None:
-        """Log, once per set, the automations whose steps hold *actions*."""
+        """
+        Log, once per set, the automations whose steps hold *actions*.
+
+        Once per set of services and automations while Home Assistant runs;
+        the check stops at the first automation that holds, so a second one
+        is named once the first is fixed.
+        """
         names = tuple(sorted(set(started))) or ("an automation it starts",)
-        if names == self._unreadable_started_logged:
+        key = (*sorted({a.service for a in actions}), *names)
+        if key in self._unreadable_started_logged:
             return
-        self._unreadable_started_logged = names
+        self._unreadable_started_logged.add(key)
         LOGGER.warning(
             "Sentinel runs no automatic %s while a step it would start cannot "
             "be read ahead (a templated action, an event it fires) in: %s.",
