@@ -227,6 +227,13 @@ def _openai_response_format(model_name: str, response_format: Any) -> Any:
     return "text"
 
 
+def _openai_language(language: Any) -> Any:
+    """Return the language without its region: OpenAI answers 400 to "en-US"."""
+    if not isinstance(language, str):
+        return language
+    return language.strip().replace("_", "-").split("-", 1)[0]
+
+
 def _extract_text_response(response: Any) -> str | None:
     """Extract text from OpenAI STT responses."""
     if isinstance(response, str):
@@ -433,18 +440,30 @@ class HGASttEntity(SpeechToTextEntity):
         provider_type: str,
         connection: OpenAIConnection,
         model_name: str,
-        response_format: Any,
-    ) -> tuple[str, Any]:
+        model_data: Mapping[str, Any],
+    ) -> tuple[str, Any, Any]:
         """
-        Return the model and response format to send, as OpenAI accepts them.
+        Return the model, response format and language to send.
 
         A Local provider pointed at OpenAI's own URL is OpenAI too. Any other
         server gets what was saved: its model names are its own.
         """
+        response_format = model_data.get(CONF_STT_RESPONSE_FORMAT)
+        language = model_data.get(CONF_STT_LANGUAGE)
         if provider_type != "openai" and not is_openai_api_url(connection.base_url):
-            return model_name, response_format
-        model_name = self._model_in_service(model_name)
-        return model_name, _openai_response_format(model_name, response_format)
+            return model_name, response_format, language
+        in_service = self._model_in_service(model_name)
+        if in_service != model_name == OPENAI_WHISPER_STT_MODEL and model_data.get(
+            CONF_STT_TRANSLATE
+        ):
+            # Translating never sent the saved language, so it may be wrong
+            # for the speech (the output language, say): let the model detect.
+            language = None
+        return (
+            in_service,
+            _openai_response_format(in_service, response_format),
+            _openai_language(language),
+        )
 
     def _prompt_to_send(self, prompt: Any, *, use_json: bool) -> Any:
         """
@@ -490,7 +509,6 @@ class HGASttEntity(SpeechToTextEntity):
             else RECOMMENDED_OPENAI_STT_MODEL
         )
         model_name = model_data.get(CONF_STT_MODEL_NAME, default_model)
-        language = model_data.get(CONF_STT_LANGUAGE)
         temperature = model_data.get(CONF_STT_TEMPERATURE)
         translate = bool(model_data.get(CONF_STT_TRANSLATE))
         stored_extra_body = model_data.get(CONF_STT_EXTRA_BODY)
@@ -504,11 +522,8 @@ class HGASttEntity(SpeechToTextEntity):
         use_json = provider_type == "local" and (
             model_data.get(CONF_STT_REQUEST_FORMAT) == STT_REQUEST_FORMAT_JSON
         )
-        model_name, response_format = self._accepted_by_openai(
-            provider_type,
-            connection,
-            model_name,
-            model_data.get(CONF_STT_RESPONSE_FORMAT),
+        model_name, response_format, language = self._accepted_by_openai(
+            provider_type, connection, model_name, model_data
         )
         prompt = self._prompt_to_send(
             model_data.get(CONF_STT_PROMPT), use_json=use_json

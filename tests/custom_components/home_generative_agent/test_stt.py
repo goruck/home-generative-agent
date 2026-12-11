@@ -560,7 +560,6 @@ async def test_a_replaced_whisper_transcribes_instead_of_translating(
     assert not seen["translations"]
     request = seen["transcriptions"][0]
     assert request["model"] == "gpt-transcribe"
-    assert request["language"] == "de"
     assert request["response_format"] == "text"
     assert "does not support translations" in caplog.text
 
@@ -607,6 +606,50 @@ async def test_openai_is_sent_a_response_format_the_model_has(
     )
     _, seen = await _run(entity, [SimpleNamespace(text="hello")])
     assert seen["transcriptions"][0]["response_format"] == sent
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("provider_type", "base_url", "saved", "sent"),
+    [
+        ("openai", None, "en-US", "en"),
+        ("openai", None, "pt_BR", "pt"),
+        ("openai", None, "de", "de"),
+        ("local", OPENAI_URL, "en-US", "en"),
+        ("local", "http://speaches.local:8000/v1", "en-US", "en-US"),
+    ],
+)
+async def test_openai_is_sent_a_language_without_its_region(
+    provider_type: str, base_url: str | None, saved: str, sent: str
+) -> None:
+    """OpenAI answers 400 to a region code; other servers get what was saved."""
+    entity, _ = _make_entity(
+        settings={"base_url": base_url, "api_key": "k"},
+        model={CONF_STT_MODEL_NAME: "gpt-transcribe", CONF_STT_LANGUAGE: saved},
+        provider_type=provider_type,
+    )
+    _, seen = await _run(entity, [SimpleNamespace(text="hello")])
+    assert seen["transcriptions"][0]["language"] == sent
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("saved", "sent"), [("whisper-1", None), ("gpt-4o-transcribe", "de")]
+)
+async def test_the_switch_drops_a_language_translation_never_sent(
+    saved: str, sent: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Translating ignored the saved language, so it may not be the one spoken."""
+    monkeypatch.setattr(hga_stt, "_today", lambda: SWITCH_DAY)
+    entity, _ = _make_entity(
+        model={
+            CONF_STT_MODEL_NAME: saved,
+            CONF_STT_TRANSLATE: True,
+            CONF_STT_LANGUAGE: "de-DE",
+        }
+    )
+    _, seen = await _run(entity, [SimpleNamespace(text="hallo")])
+    assert seen["transcriptions"][0].get("language") == sent
 
 
 @pytest.mark.usefixtures("patched_client")

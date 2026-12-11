@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "Model a pokročilé možnosti",
-          "description": "Vyberte model a volitelná pokročilá nastavení.\n\nPouze poskytovatelé OpenAI: OpenAI vypíná 2027-02-26 své přepisovací modely gpt-4o-mini-transcribe, gpt-4o-transcribe a whisper-1. Poskytovatel, který má některý z nich stále uložený, přejde den předem na gpt-transcribe. Překlad do angličtiny končí spolu s whisper-1. Místních poskytovatelů se to netýká.",
+          "description": "Vyberte model a volitelná pokročilá nastavení.\n\nPouze poskytovatelé OpenAI: OpenAI vypíná 2027-02-26 své přepisovací modely gpt-4o-mini-transcribe, gpt-4o-transcribe a whisper-1. Poskytovatel, který má některý z nich stále uložený, přejde den předem na gpt-transcribe. Překlad do angličtiny končí spolu s whisper-1. Místního poskytovatele se to týká jen tehdy, je-li adresa jeho serveru api.openai.com.",
           "data": {
             "model_name": "Model",
             "language": "Jazyk (volitelné)",
@@ -149,7 +149,7 @@
             "extra_body": "Další tělo požadavku (JSON, volitelné)"
           },
           "data_description": {
-            "language": "Jazyk řeči jako dvoupísmenný kód, například cs nebo en. OpenAI odmítá kód s oblastí, například en-US. Necháte-li pole prázdné, model jazyk rozpozná sám.",
+            "language": "Jazyk řeči jako dvoupísmenný kód, například cs nebo en. Kód en-US se OpenAI posílá jako en, protože oblast odmítá. Necháte-li pole prázdné, model jazyk rozpozná sám.",
             "prompt": "Nápověda ke slovní zásobě posílaná se zvukem, například jména, která model přepisuje špatně. Zda má nějaký účinek, záleží na serveru. OpenAI ji používá. Některé servery kompatibilní s OpenAI ji přijmou a ignorují (například OpenRouter) a formát požadavku JSON, nabízený u serverů kompatibilních s OpenAI, ji neodesílá. Když je ignorována, žádná chyba se nezobrazí.",
             "translate": "U OpenAI umí překládat jen whisper-1, a to do 2027-02-26; ostatní modely OpenAI místo toho řeč přepíší v původním jazyce. Místní servery whisper překládají s libovolným modelem whisper.",
             "response_format": "Téměř vždy vyhovuje text. U OpenAI má formáty verbose_json, srt a vtt jen whisper-1; ostatním modelům OpenAI se místo nich posílá text.",

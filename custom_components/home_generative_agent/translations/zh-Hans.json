@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "模型和高级选项",
-          "description": "选择模型以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-02-26 停用其转写模型 gpt-4o-mini-transcribe、gpt-4o-transcribe 和 whisper-1。仍保存其中某个模型的提供方会在前一天改用 gpt-transcribe。“翻译为英文”将随 whisper-1 一同终止。Local 类型的提供方不受影响。",
+          "description": "选择模型以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-02-26 停用其转写模型 gpt-4o-mini-transcribe、gpt-4o-transcribe 和 whisper-1。仍保存其中某个模型的提供方会在前一天改用 gpt-transcribe。“翻译为英文”将随 whisper-1 一同终止。Local 类型的提供方仅在服务器地址为 api.openai.com 时受影响。",
           "data": {
             "model_name": "模型",
             "language": "语言（可选）",
@@ -149,7 +149,7 @@
             "extra_body": "额外请求体（JSON，可选）"
           },
           "data_description": {
-            "language": "所说语言的两字母代码，例如 zh 或 en。OpenAI 会拒绝带地区的代码，例如 en-US。留空则由模型自动识别。",
+            "language": "所说语言的两字母代码，例如 zh 或 en。OpenAI 不接受地区代码，因此 en-US 会以 en 发送。留空则由模型自动识别。",
             "prompt": "随音频一起发送的词汇提示，例如模型容易写错的名称。是否生效取决于服务器。OpenAI 会使用它。部分 OpenAI 兼容服务器会接受但忽略它（OpenRouter 即如此），而面向 OpenAI 兼容服务器提供的 JSON 请求格式不会发送它。被忽略时不会显示任何错误。",
             "translate": "在 OpenAI 上只有 whisper-1 能翻译，且仅到 2027-02-26；其他 OpenAI 模型会改为按所说语言转写。本地 whisper 服务器可用任意 whisper 模型翻译。",
             "response_format": "绝大多数情况下选 text 即可。在 OpenAI 上只有 whisper-1 支持 verbose_json、srt 和 vtt；其他 OpenAI 模型会改为使用 text。",

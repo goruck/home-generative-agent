@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "Model & advanced options",
-          "description": "Select a model and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down its transcription models gpt-4o-mini-transcribe, gpt-4o-transcribe and whisper-1 on 2027-02-26. A provider that still has one of them saved moves to gpt-transcribe the day before. Translate to English ends with whisper-1. Local providers are not affected.",
+          "description": "Select a model and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down its transcription models gpt-4o-mini-transcribe, gpt-4o-transcribe and whisper-1 on 2027-02-26. A provider that still has one of them saved moves to gpt-transcribe the day before. Translate to English ends with whisper-1. A Local provider is affected only if its server URL is api.openai.com.",
           "data": {
             "model_name": "Model",
             "language": "Language (optional)",
@@ -149,7 +149,7 @@
             "extra_body": "Extra request body (JSON, optional)"
           },
           "data_description": {
-            "language": "The spoken language as a two-letter code, such as en or de. OpenAI rejects a code with a region, such as en-US. Leave blank to let the model detect it.",
+            "language": "The spoken language as a two-letter code, such as en or de. OpenAI is sent en-US as en, since it rejects a region. Leave blank to let the model detect it.",
             "prompt": "Vocabulary hints sent with the audio, such as names the model gets wrong. Whether it has any effect depends on the server. OpenAI uses it. Some OpenAI-compatible servers accept it and ignore it (OpenRouter does), and the JSON request format, offered for OpenAI-compatible servers, does not send it. No error is shown when it is ignored.",
             "translate": "On OpenAI only whisper-1 can translate, until 2027-02-26; other OpenAI models transcribe in the spoken language instead. Local whisper servers can translate with any whisper model.",
             "response_format": "text suits almost everyone. On OpenAI only whisper-1 has verbose_json, srt and vtt; other OpenAI models are sent text instead.",
