@@ -1068,6 +1068,10 @@ SUMMARIZATION_COMPACT_PROMPT = (
 )
 # About 1,000 tokens of English notes in every later system prompt.
 SUMMARY_COMPACT_ABOVE_CHARS = 4000
+# Notes that have passed it are shortened at the end of the next turn. That
+# turn's prompt has room for one more turn's notes, so none go missing, but no
+# more: a small context must still fit the question.
+SUMMARY_PROMPT_MAX_CHARS = 5000
 # A rewrite shorter than this left most of the notes out (a refusal, or the
 # newest notes alone), so it is not used.
 SUMMARY_COMPACT_MIN_CHARS = 400

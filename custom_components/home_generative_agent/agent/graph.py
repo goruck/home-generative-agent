@@ -78,6 +78,7 @@ from custom_components.home_generative_agent.const import (
     SUMMARIZATION_SYSTEM_PROMPT,
     SUMMARY_COMPACT_ABOVE_CHARS,
     SUMMARY_COMPACT_MIN_CHARS,
+    SUMMARY_PROMPT_MAX_CHARS,
     TOOL_CALL_ERROR_TEMPLATE,
     TOOL_CALL_TRANSIENT_ERROR_TEMPLATE,
     TOOL_INCLUSIONS_MAX_PER_TURN,
@@ -226,6 +227,13 @@ _LC_TOOL_TIMEOUT_S: float = 30.0
 # can take tens of seconds.  Set high enough to cover gate wait + prefill +
 # generation for typical conversation history lengths.
 _LLM_INVOKE_TIMEOUT_S: float = 180.0
+
+# Maximum seconds to wait for the summarization model. The summary step runs at
+# the end of a turn the agent has already answered and makes one request, so a
+# hung model holds up that answer (and the conversation's next turn) for this
+# long (#1132). Long enough that a primary with a fallback, which gets half,
+# can still load a local model first.
+_SUMMARY_INVOKE_TIMEOUT_S: float = 120.0
 
 _PIN_LOOKBACK = 20  # messages to scan for an unresolved requires_pin
 _ROUTING_REJECTION_MARKER = "is not available for this request"
@@ -3831,23 +3839,25 @@ async def _invoke_model(
     config: RunnableConfig,
     *,
     drop_unsupported: bool = True,
+    timeout_s: float | None = None,
 ) -> Any:
     """Invoke a chat model, wrapping non-HA exceptions as HomeAssistantError."""
+    limit = _LLM_INVOKE_TIMEOUT_S if timeout_s is None else timeout_s
     # A fallback chain resolves to no concrete model here and shapes the
     # system message per member itself (FallbackChatModel.ainvoke).
     messages = adapt_system_message_for_model(model, messages)
     try:
         # The budget lets a fallback chain split the time between providers,
         # so a hung primary still leaves the fallback time to answer (#828).
-        with model_call_budget(_LLM_INVOKE_TIMEOUT_S):
-            async with asyncio.timeout(_LLM_INVOKE_TIMEOUT_S):
+        with model_call_budget(limit):
+            async with asyncio.timeout(limit):
                 if drop_unsupported:
                     return await ainvoke_dropping_unsupported_params(
                         model, messages, config
                     )
                 return await model.ainvoke(messages, config)
     except TimeoutError:
-        msg = f"Model invocation timed out after {_LLM_INVOKE_TIMEOUT_S}s."
+        msg = f"Model invocation timed out after {limit:.0f} s."
         raise HomeAssistantError(msg) from None
     except HomeAssistantError:
         raise
@@ -4268,7 +4278,8 @@ async def _call_model(
         conf["prompt"],
         conf.get("prompt_volatile", ""),
         memories,
-        state.get("summary", ""),
+        # Notes waiting to be shortened may be longer than this.
+        _newest_notes(state.get("summary", ""), SUMMARY_PROMPT_MAX_CHARS),
     )
 
     # Model input = System + current messages.
@@ -4459,7 +4470,9 @@ async def _ask_summarization_model(config: RunnableConfig, request: str) -> str:
     ]
     model = config.get("configurable", {})["summarization_model"]
     LOGGER.debug("Summary messages: %s", messages)
-    raw_response = await _invoke_model(model, messages, {})
+    raw_response = await _invoke_model(
+        model, messages, {}, timeout_s=_SUMMARY_INVOKE_TIMEOUT_S
+    )
     LOGGER.debug("Raw summary response: %s", raw_response)
     # Keep the summary's own line breaks; it is fed back into the prompt. A
     # model that is not available answers with a str, which has no content.
@@ -4483,43 +4496,6 @@ def _newest_notes(summary: str, limit: int) -> str:
         if rest:
             return rest
     return tail
-
-
-async def _compact_summary(config: RunnableConfig, summary: str) -> str:
-    """
-    Return the notes shortened by the model once they are too long.
-
-    The only request that lets a model rewrite the notes, so its reply is
-    used only if it is shorter and not so short that it must have left most
-    of them out (a refusal, or the newest notes alone). Otherwise, and when
-    the request fails, the notes lose their oldest part instead: the summary
-    cannot grow without bound, and a failure here does not fail the turn.
-    """
-    if len(summary) <= SUMMARY_COMPACT_ABOVE_CHARS:
-        return summary
-    try:
-        shorter = await _ask_summarization_model(
-            config,
-            SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
-        )
-    except Exception as err:
-        # Runs after the turn was answered: no failure here may fail it.
-        LOGGER.warning(
-            "Shortening the conversation summary failed: %s",
-            _summary_error_text(err),
-            exc_info=err if _is_a_bug(err) else None,
-        )
-        shorter = ""
-    if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
-        summary = shorter
-    else:
-        LOGGER.warning(
-            "The summarization model did not shorten the conversation summary "
-            "(%d characters in, %d out); dropping its oldest part instead.",
-            len(summary),
-            len(shorter),
-        )
-    return _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS)
 
 
 # A failed summary request is tried again on the next turn, its trimmed
@@ -4596,6 +4572,59 @@ def _after_failed_summary(
     return dropped
 
 
+async def _compact_summary(
+    config: RunnableConfig, summary: str, waiting: int, failed_turns: int
+) -> dict[str, Any]:
+    """
+    Return the state update for notes that have grown too long.
+
+    The only request that lets a model rewrite the notes, so its reply is
+    used only if it is shorter and not so short that it must have left most
+    of them out (a refusal, or the newest notes alone). Otherwise the notes
+    lose their oldest part instead, so they cannot grow without bound. When
+    the model fails they are kept to shorten on the next turn, for as long as
+    a failed request for notes would be. *waiting* trimmed messages stay in
+    the history meanwhile. A failure here does not fail the turn.
+    """
+    try:
+        shorter = await _ask_summarization_model(
+            config,
+            SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
+        )
+    except Exception as err:
+        # Runs after the turn was answered: no failure here may fail it.
+        is_a_bug = _is_a_bug(err)
+        LOGGER.warning(
+            "Shortening the conversation summary failed: %s",
+            _summary_error_text(err),
+            exc_info=err if is_a_bug else None,
+        )
+        if (
+            not is_a_bug
+            and failed_turns < _SUMMARY_RETRY_MAX_TURNS
+            and waiting <= _SUMMARY_RETRY_MAX_MESSAGES
+        ):
+            refused = isinstance(err, ProviderRefusedError)
+            return {
+                "summary": summary,
+                "summary_failed_turns": failed_turns + (0 if refused else 1),
+            }
+        shorter = ""
+    if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
+        summary = shorter
+    else:
+        LOGGER.warning(
+            "The summarization model did not shorten the conversation summary "
+            "(%d characters in, %d out); dropping its oldest part instead.",
+            len(summary),
+            len(shorter),
+        )
+    return {
+        "summary": _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS),
+        "summary_failed_turns": 0,
+    }
+
+
 async def _summarize_and_remove_messages(
     state: State, config: RunnableConfig
 ) -> dict[str, Any]:
@@ -4606,6 +4635,15 @@ async def _summarize_and_remove_messages(
 
     summary = state.get("summary", "")
     msgs_to_remove = state.get("messages_to_remove", [])
+    if len(summary) > SUMMARY_COMPACT_ABOVE_CHARS:
+        # One request per turn (#1132): this one shortens the notes, and any
+        # trimmed messages stay for the next turn to trim again and summarize.
+        return await _compact_summary(
+            config,
+            summary,
+            len(msgs_to_remove),
+            state.get("summary_failed_turns", 0),
+        )
     if not msgs_to_remove:
         # Nothing waits from a failed request either: its messages would be
         # trimmed again.
@@ -4640,7 +4678,7 @@ async def _summarize_and_remove_messages(
 
     combined = f"{summary.rstrip()}\n{notes}" if summary.strip() else notes
     return {
-        "summary": await _compact_summary(config, combined),
+        "summary": combined,
         "messages": removals,
         "summary_failed_turns": 0,
     }
