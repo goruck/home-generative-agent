@@ -142,6 +142,54 @@ async def test_a_hung_primary_fails_over_within_the_conversation_budget() -> Non
     assert hung.calls == 1
 
 
+async def _summarize(model: Any) -> dict[str, Any]:
+    """Run the summary step over one trimmed turn."""
+    removed = [HumanMessage(content="Hi", id="h1"), AIMessage(content="Yo", id="a1")]
+    return await graph._summarize_and_remove_messages(
+        cast("Any", {"summary": "", "messages_to_remove": removed}),
+        {"configurable": {"summarization_model": model}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_hung_summary_model_waits_only_its_own_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The turn is answered already, so it does not wait a chat call's limit."""
+    monkeypatch.setattr(graph, "_LLM_INVOKE_TIMEOUT_S", 30.0)
+    monkeypatch.setattr(graph, "_SUMMARY_INVOKE_TIMEOUT_S", 0.3)
+    started = monotonic()
+
+    result = await _summarize(_chain(_Model("primary", hang=True)))
+
+    assert monotonic() - started < 5.0
+    # Kept for the next turn (#1131).
+    assert "messages" not in result
+    assert result["summary_failed_turns"] == 1
+
+
+@pytest.mark.asyncio
+async def test_a_hung_summary_primary_leaves_the_fallback_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback writes the notes within the same turn."""
+    monkeypatch.setattr(graph, "_SUMMARY_INVOKE_TIMEOUT_S", 1.0)
+
+    result = await _summarize(_chain(_Model("primary", hang=True), _Model("fallback")))
+
+    assert result["summary"] == "fallback"
+
+
+def test_the_summary_limit_is_one_that_is_shared_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the split floor a hung primary would get all of it."""
+    _real_floors(monkeypatch)
+    assert graph._SUMMARY_INVOKE_TIMEOUT_S == 90.0
+    with provider_stall.model_call_budget(graph._SUMMARY_INVOKE_TIMEOUT_S):
+        assert provider_stall.budget_is_split()
+
+
 @pytest.mark.asyncio
 async def test_a_hung_primary_fails_over_for_sentinel_calls() -> None:
     """The budget reaches the Sentinel call task, so triage fails over too."""
