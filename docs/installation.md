@@ -3,6 +3,7 @@
 - [HACS (Recommended)](#hacs-recommended)
   - [Required Steps](#required-steps)
   - [Optional Apps](#optional-apps)
+    - [Hardware tiers](#hardware-tiers)
 - [Manual Install](#manual-install)
 - [Troubleshooting](#troubleshooting)
 
@@ -68,15 +69,45 @@ Run models locally for lower cost and latency.
 - Pull the recommended Ollama models:
 
   ```bash
-  ollama pull gpt-oss            # chat
-  ollama pull qwen3:8b           # chat (larger)
-  ollama pull qwen3:1.7b         # summarization (lighter)
-  ollama pull qwen3:4b           # Sentinel model (optional; keeps Sentinel off the chat GPU)
-  ollama pull qwen3-vl:8b        # vision (VLM)
-  ollama pull qwen2.5vl:7b       # vision alternative
-  ollama pull gemma3:4b          # vision alternative (lighter; needs Ollama 0.6+)
+  ollama pull qwen3.8            # chat
+  ollama pull qwen3.5:9b         # vision (VLM), summarization and the optional Sentinel Model
   ollama pull mxbai-embed-large  # embeddings
   ```
+
+  These are the defaults new features are set up with, and they need about 26 GB of GPU memory together. With less, see [Hardware tiers](#hardware-tiers) before pulling `qwen3.8`.
+
+- Other vision models in the list: `qwen3-vl:8b`, `qwen2.5vl:7b`, and the lighter `gemma3:4b` (needs Ollama 0.6+).
+
+#### Hardware tiers
+
+The memory budget covers **every** model on one Ollama server together. Measured with Ollama's `/api/ps` at HGA's default context size of 32,000 tokens: `qwen3.8` 19 GB, `qwen3.5:9b` 6 GB, `mxbai-embed-large` 0.6 GB.
+
+| GPU memory | Chat | Vision, summary, Sentinel | Embeddings | Local total |
+|---|---|---|---|---|
+| More than 26 GB | `qwen3.8` | `qwen3.5:9b` | `mxbai-embed-large` | about 26 GB |
+| 24 GB | `qwen3.8`, with a smaller context size | `qwen3.5:9b` | `mxbai-embed-large` | just over the card |
+| Less than 24 GB (8 GB or more) | a cloud model | `qwen3.5:9b` | `mxbai-embed-large` | about 7 GB |
+
+- **More than 26 GB** is the default set, and what the maintainer runs every day. Set `OLLAMA_MAX_LOADED_MODELS` to 3 or more on the Ollama server so the three models stay loaded together.
+- **24 GB** has not been tested on an actual 24 GB card. The set is slightly too large for it, so Ollama moves part of a model to system RAM, or unloads one model to load another, and both are slow. Lower the Conversation feature's context size, or move a feature to a cloud provider. If you lower it, also set **Max tokens in chat context** in the integration's options below the new size, with room for the reply: HGA trims a conversation to that option, not to the model's context size, and Ollama cuts off what does not fit without an error.
+- **Less than 24 GB**: add a cloud provider for Conversation and keep the other features on Ollama. Tested briefly on the maintainer's home with OpenAI `gpt-6.1-terra` for chat (results below): the local models took about 7 GB, and a camera question was answered by the local vision model. Camera images are analyzed on your server, but everything a conversation uses goes to the cloud provider: the messages, device states, camera descriptions, remembered facts and the summary of earlier turns.
+
+**A smaller local chat model is not recommended.** It answers, but it gets devices wrong. The same 8 conversation turns on one home (lights, temperature, a door with a contact sensor but no lock, its history, a camera that does not exist, an unlock request) gave:
+
+| Chat model | GPU memory | Time per turn | Wrong answers | Mistakes |
+|---|---|---|---|---|
+| `qwen3.8` | 19 GB | 4–10 s | 0 of 8 | none |
+| `gpt-6.1-terra` (OpenAI) | none (cloud) | 2–8 s | 1 of 8 | tried to unlock a contact sensor, right after saying the door has no lock |
+| `qwen3.5:9b` | 6 GB | 1–4 s | 3 of 8 | described a camera that does not exist; read a closed door as open; tried to unlock a contact sensor |
+| `qwen3:14b` | 12 GB | 1–3 s | 5 of 8 | asked for the PIN to unlock a different lock than the one named; reported a lock that does not exist as unlocked; counted lock events as door openings |
+
+Eight turns are enough to rule a model out, not to approve one. The [critical-action PIN](configuration.md#critical-action-pin) held every unlock attempt.
+
+**A chat model that nearly fills the GPU starves the other features**, and it does not look like an error. With a 36 GB chat model on the maintainer's server, every Sentinel discovery cycle timed out for days and camera analysis fell back to the cloud; going back to `qwen3.8` fixed both at once. If you see timeouts or unexpected cloud fallbacks, check `ollama ps` while they happen. To run a larger chat model, move the other features to a second Ollama server, added as its own **Model Provider**.
+
+**Give features that share a model the same context size.** Vision, summary and Sentinel run `qwen3.5:9b` by default. Ollama loads a model at one context size, so a request with another size reloads it, and features with different sizes make it reload over and over.
+
+**Keep `mxbai-embed-large` on every tier.** It is small, and the memory store is created for its vector size (1024), so a 768-size model such as `nomic-embed-text` cannot write to an existing store.
 
 **Local speech server (STT and TTS)**
 

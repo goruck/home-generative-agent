@@ -30,6 +30,7 @@ from ..const import (  # noqa: TID252
     ANTHROPIC_THINKING_RESPONSE_TOKENS,
     CONF_OLLAMA_URL,
     EMBEDDING_MODEL_DIMS,
+    FORMER_OLLAMA_MODELS,
     GEMINI_3_RECOMMENDED_TEMPERATURE,
     GEMINI_AUTO_ROUTED_MODELS,
     HTTP_STATUS_BAD_REQUEST,
@@ -38,6 +39,7 @@ from ..const import (  # noqa: TID252
     HTTP_STATUS_NOT_IMPLEMENTED,
     HTTP_STATUS_UNAUTHORIZED,
     HTTP_STATUS_WEBPAGE_NOT_FOUND,
+    MODEL_CATEGORY_SPECS,
     OLLAMA_BOOL_HINT_TAGS,
     OLLAMA_CATEGORY_URL_KEYS,
     OLLAMA_GPT_EFFORT,
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
         Callable,
         Collection,
         Coroutine,
+        Iterable,
         Mapping,
         MutableMapping,
         Sequence,
@@ -1980,10 +1983,73 @@ def _guess_ollama_reasoning(model: str) -> tuple[bool, ReasoningValue]:
 _OLLAMA_THINKING: dict[tuple[str, str], bool] = {}
 _OLLAMA_SHOW_CONCURRENCY = 4
 
+# The models each Ollama server listed at setup, as ollama_model_key spells
+# them, keyed by server (#1107). A server that does not answer keeps what it
+# listed last.
+_OLLAMA_INSTALLED: dict[str, frozenset[str]] = {}
+
 
 def _ollama_server_key(url: str) -> str:
     """Spell an Ollama server URL the way setup keys its clients."""
     return normalized_ollama_url(url) or url
+
+
+def _installed_from_tags(payload: Any) -> frozenset[str] | None:
+    """Return the models /api/tags lists, or None when that is no answer."""
+    models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(models, list):
+        return None
+    return frozenset(
+        ollama_model_key(name)
+        for item in models
+        if isinstance(item, dict)
+        and isinstance(name := item.get("name") or item.get("model"), str)
+        and name
+    )
+
+
+def pick_ollama_default(category: str, installed: Iterable[str]) -> str | None:
+    """
+    Return the default Ollama model for a server holding these models.
+
+    The recommended model, unless the server has only the one recommended
+    before (#1107): an update must not point an existing install at a model
+    nobody pulled.
+    """
+    recommended = (
+        MODEL_CATEGORY_SPECS.get(category, {})
+        .get("recommended_models", {})
+        .get("ollama")
+    )
+    former = FORMER_OLLAMA_MODELS.get(category)
+    if not recommended or not former:
+        return recommended
+    keys = {ollama_model_key(name) for name in installed}
+    if ollama_model_key(recommended) not in keys and ollama_model_key(former) in keys:
+        return former
+    return recommended
+
+
+def default_ollama_model(category: str, base_url: str) -> str | None:
+    """
+    Return the Ollama model a category runs on a server when none is saved.
+
+    ``pick_ollama_default`` over the models the server listed at setup. A
+    saved name never gets here.
+    """
+    installed = _OLLAMA_INSTALLED.get(_ollama_server_key(base_url), frozenset())
+    model = pick_ollama_default(category, installed)
+    if model is not None and model == FORMER_OLLAMA_MODELS.get(category):
+        LOGGER.info(
+            "Ollama at %s does not have the default %s model; using %s, the "
+            "earlier default, which it has. To switch, pull %s there and "
+            "reload the integration.",
+            redact_url(base_url),
+            category,
+            model,
+            pick_ollama_default(category, ()),
+        )
+    return model
 
 
 def _ollama_thinks(caps: Any) -> bool | None:
@@ -2031,7 +2097,9 @@ async def async_load_ollama_thinking(
     """
     Learn which models on these Ollama servers can think (#1141).
 
-    Replaces what an earlier setup learned. ``reasoning_field`` then sends
+    Also records which models each server has, for ``default_ollama_model``.
+    Replaces what an earlier setup learned, except that a server that does not
+    answer keeps its model list. ``reasoning_field`` then sends
     ``reasoning: False`` to every model its server reports as thinking,
     whatever its name, and never to one it reports as not thinking (some
     builds reject it there, #473). Newer builds list capabilities in
@@ -2054,6 +2122,9 @@ async def async_load_ollama_thinking(
             return None
 
     payloads = await asyncio.gather(*(_ask(url, "api/tags", None) for url in urls))
+    for url, payload in zip(urls, payloads, strict=True):
+        if (installed := _installed_from_tags(payload)) is not None:
+            _OLLAMA_INSTALLED[_ollama_server_key(url)] = installed
     listed = [_ollama_thinking_from_tags(payload) for payload in payloads]
     to_show = [
         (url, name)

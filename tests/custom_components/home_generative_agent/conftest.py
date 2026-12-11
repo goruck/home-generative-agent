@@ -30,6 +30,8 @@ def _no_chat_grace_between_tests() -> None:
     utils_mod._sentinel_last_call_end = 0.0
     # What a setup learned about Ollama models' thinking (#1141).
     utils_mod._OLLAMA_THINKING.clear()
+    # And which models each server has (#1107).
+    utils_mod._OLLAMA_INSTALLED.clear()
 
 
 @pytest.fixture(autouse=True)

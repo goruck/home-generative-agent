@@ -55,6 +55,7 @@ from ..const import (  # noqa: TID252
     EMBEDDING_MODEL_DIMS,
     FEATURE_CATEGORY_MAP,
     FEATURE_DEFS,
+    FORMER_OLLAMA_MODELS,
     KEEPALIVE_MAX_SECONDS,
     KEEPALIVE_SENTINEL,
     MODEL_CATEGORY_SPECS,
@@ -86,6 +87,7 @@ from ..core.utils import (  # noqa: TID252
     CannotConnectError,
     InvalidAuthError,
     db_uri_is_well_formed,
+    default_ollama_model,
     fetch_ollama_models,
     format_embedding_dims,
     list_ollama_models,
@@ -93,6 +95,7 @@ from ..core.utils import (  # noqa: TID252
     ollama_embedding_dims,
     ollama_model_installed,
     ollama_provider_settings_url,
+    pick_ollama_default,
     redact_url,
     validate_db_uri,
 )
@@ -787,6 +790,9 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             provider_id = provider_opts[0]["value"]
             provider_type = _provider_type_for_id(entry, provider_id)
             model_data = _default_model_data(category, provider_type)
+            if provider_type == "ollama" and category in FORMER_OLLAMA_MODELS:
+                # Left unsaved: setup picks the default the server has (#1107).
+                model_data.pop(CONF_FEATURE_MODEL_NAME, None)
             payload = self._feature_payload(feature_type, provider_id, model_data, {})
             existing = _feature_subentry(entry, feature_type)
             if existing is None:
@@ -1217,6 +1223,12 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
                     self._ollama_model_cache[ollama_url] = cached
                 if cached:
                     model_options = cached
+                # With no answer now, what setup last saw there decides (#1107).
+                defaults[CONF_FEATURE_MODEL_NAME] = (
+                    pick_ollama_default(category or "", cached)
+                    if cached
+                    else default_ollama_model(category or "", ollama_url)
+                )
         fallback_opts = _fallback_provider_options(entry, category or "", provider_id)
         fallback_defaults = [
             fid

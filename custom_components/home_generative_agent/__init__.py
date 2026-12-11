@@ -193,6 +193,7 @@ from .const import (
     FALLBACK_CIRCUIT_BREAKER_WINDOW_SECONDS,
     FEATURE_CATEGORY_MAP,
     FEATURE_NAMES,
+    FORMER_OLLAMA_MODELS,
     HGA_CARD_STATIC_PATH,
     HGA_CARD_STATIC_PATH_LEGACY,
     HGA_FRONTEND_CARDS,
@@ -394,6 +395,7 @@ from .core.subentry_resolver import (
     resolve_model_provider_configs,
     resolve_runtime_options,
     split_embedding_chain,
+    unnamed_ollama_categories,
     with_implied_capabilities,
 )
 from .core.utils import (
@@ -404,6 +406,7 @@ from .core.utils import (
     builds_differ,
     cancel_and_wait,
     configured_ollama_urls,
+    default_ollama_model,
     dispatch_on_loop,
     ensure_http_url,
     gate_server_for_url,
@@ -1700,11 +1703,18 @@ async def _read_enroll_image_bytes(hass: HomeAssistant, file_ref: str) -> bytes:
         return await f.read()
 
 
+def _ollama_default_varies(category: str | None, provider_type: str) -> bool:
+    """Return True where default_ollama_model chooses between two defaults."""
+    return provider_type == "ollama" and category in FORMER_OLLAMA_MODELS
+
+
 def _default_model_data(category: str, provider_type: str) -> dict[str, Any]:
     spec = MODEL_CATEGORY_SPECS.get(category, {})
     model_data: dict[str, Any] = {}
     model_name = spec.get("recommended_models", {}).get(provider_type)
-    if model_name:
+    # Which Ollama default runs depends on what the server has, which is not
+    # known yet. Left unsaved, setup picks it each time (#1107).
+    if model_name and not _ollama_default_varies(category, provider_type):
         model_data[CONF_FEATURE_MODEL_NAME] = model_name
     temp = spec.get("recommended_temperature")
     if temp is not None:
@@ -2871,6 +2881,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     await async_load_ollama_thinking(
         hass, [url for url, healthy in ollama_health.items() if healthy]
     )
+    # With no model name saved the default runs; keep the earlier default on a
+    # server that has only that one (#1107).
+    unnamed_ollama = unnamed_ollama_categories(entry)
+    for category, model_key, url in (
+        ("chat", CONF_OLLAMA_CHAT_MODEL, ollama_chat_url),
+        ("vlm", CONF_OLLAMA_VLM, ollama_vlm_url),
+        ("summarization", CONF_OLLAMA_SUMMARIZATION_MODEL, ollama_sum_url),
+        ("sentinel", CONF_OLLAMA_SENTINEL_MODEL, ollama_sentinel_url),
+    ):
+        if category in unnamed_ollama:
+            options[model_key] = default_ollama_model(category, url)
 
     # One client per credential (#970). The type's client is built from the
     # flat option key, which holds whichever provider of that type the
@@ -4324,10 +4345,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     def _fallback_model_name(provider: ModelProviderConfig, category: str) -> Any:
         """Return the model name to use for a fallback provider/category."""
         settings = provider.data.get("settings", {})
+        if stored := settings.get(f"{category}_model"):
+            return stored
+        if provider.provider_type == "ollama":
+            return default_ollama_model(category, _ollama_provider_url(provider))
         spec = MODEL_CATEGORY_SPECS.get(category, {})
-        return settings.get(f"{category}_model") or spec.get(
-            "recommended_models", {}
-        ).get(provider.provider_type)
+        return spec.get("recommended_models", {}).get(provider.provider_type)
 
     def _category_top_p(category: str) -> float | None:
         """Return the top-p value for chat-like categories."""
@@ -4517,6 +4540,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             return provider
         inherited: dict[str, Any] = {}
         model_name = configurable.get("model_name") or configurable.get("model")
+        # The primary's default was picked for its own server; the fallback's
+        # server may have only the other one (#1107).
+        if provider.provider_type == "ollama" and category in unnamed_ollama:
+            model_name = None
         # A fine-tuned OpenAI or tuned Gemini model belongs to one account, so
         # another account keeps its recommended model (#1022 review).
         if model_name and not str(model_name).startswith(_ACCOUNT_MODEL_PREFIXES):
@@ -6333,7 +6360,11 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
                 provider_type = provider_types.get(provider_id or "", "ollama")
                 settings = provider_settings.get(provider_id or "", {})
                 spec = MODEL_CATEGORY_SPECS.get(category or "", {})
-                model_name = spec.get("recommended_models", {}).get(provider_type)
+                model_name = (
+                    None
+                    if _ollama_default_varies(category, provider_type)
+                    else spec.get("recommended_models", {}).get(provider_type)
+                )
                 if category and provider_type in {"ollama", "openai", "gemini"}:
                     model_name = settings.get(f"{category}_model") or model_name
 

@@ -137,13 +137,10 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_GEMINI_SUMMARIZATION_MODEL,
     RECOMMENDED_GEMINI_VLM,
     RECOMMENDED_OLLAMA_CHAT_KEEPALIVE,
-    RECOMMENDED_OLLAMA_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
     RECOMMENDED_OLLAMA_EMBEDDING_MODEL,
     RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
-    RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL,
     RECOMMENDED_OLLAMA_URL,
-    RECOMMENDED_OLLAMA_VLM,
     RECOMMENDED_OLLAMA_VLM_KEEPALIVE,
     RECOMMENDED_OLLAMA_VLM_URL,
     RECOMMENDED_OPENAI_CHAT_MODEL,
@@ -617,7 +614,12 @@ def _ollama_legacy_provider_settings(
     base_url: str,
     categories: set[str],
 ) -> dict[str, Any]:
-    """Build settings for a legacy Ollama provider."""
+    """
+    Build settings for a legacy Ollama provider.
+
+    A model name never saved stays None: setup then picks the default from what
+    the server has (#1107).
+    """
     settings: dict[str, Any] = {
         "name": name,
         "provider_type": "ollama",
@@ -628,9 +630,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "chat_url": base_url,
-                "chat_model": options.get(
-                    CONF_OLLAMA_CHAT_MODEL, RECOMMENDED_OLLAMA_CHAT_MODEL
-                ),
+                "chat_model": options.get(CONF_OLLAMA_CHAT_MODEL),
                 "chat_keepalive": options.get(
                     CONF_OLLAMA_CHAT_KEEPALIVE, RECOMMENDED_OLLAMA_CHAT_KEEPALIVE
                 ),
@@ -645,7 +645,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "vlm_url": base_url,
-                "vlm_model": options.get(CONF_OLLAMA_VLM, RECOMMENDED_OLLAMA_VLM),
+                "vlm_model": options.get(CONF_OLLAMA_VLM),
                 "vlm_keepalive": options.get(
                     CONF_OLLAMA_VLM_KEEPALIVE, RECOMMENDED_OLLAMA_VLM_KEEPALIVE
                 ),
@@ -659,10 +659,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "summarization_url": base_url,
-                "summarization_model": options.get(
-                    CONF_OLLAMA_SUMMARIZATION_MODEL,
-                    RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL,
-                ),
+                "summarization_model": options.get(CONF_OLLAMA_SUMMARIZATION_MODEL),
                 "summarization_keepalive": options.get(
                     CONF_OLLAMA_SUMMARIZATION_KEEPALIVE,
                     RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
@@ -1359,6 +1356,35 @@ def resolved_feature_models(
             model = _model_for_resolved_provider(feature, provider, providers_by_id)
             paired.append((feature, cat, provider, model.get(CONF_FEATURE_MODEL_NAME)))
     return paired
+
+
+def unnamed_ollama_categories(entry: ConfigEntry) -> set[str]:
+    """
+    Return the categories that run an Ollama default for want of a saved name.
+
+    A feature saved with no model name, one whose name was dropped because it
+    moved to another provider, or a category with no feature at all (#1107).
+    """
+    options = _options_for(entry)
+    providers = resolve_model_provider_configs(entry, options)
+    features = resolve_feature_configs(entry, providers, options)
+    unnamed = {
+        cat
+        for cat, provider in _resolve_category_providers(
+            features, dict(providers)
+        ).items()
+        if provider.provider_type == "ollama"
+    }
+    featured: set[str] = set()
+    for _feature, cat, _provider, model in resolved_feature_models(features, providers):
+        featured.add(cat)
+        if model:
+            unnamed.discard(cat)
+    return {
+        cat
+        for cat in unnamed
+        if cat in featured or not options.get(_model_key_for(cat, "ollama") or "")
+    }
 
 
 def configured_sentinel_model(entry: ConfigEntry) -> str:

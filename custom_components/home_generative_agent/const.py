@@ -730,7 +730,9 @@ TTS_STREAM_RESPONSE_FORMAT = "wav"
 # ---------------- Chat model ----------------
 CHAT_MODEL_TOP_P = 1.0
 # *SUPPORTED are used as defaults and fallbacks for Ollama in the UI.
-CHAT_MODEL_OLLAMA_SUPPORTED = Literal["gpt-oss", "qwen2.5:32b", "qwen3:32b", "qwen3:8b"]
+CHAT_MODEL_OLLAMA_SUPPORTED = Literal[
+    "qwen3.8", "gpt-oss", "qwen2.5:32b", "qwen3:32b", "qwen3:8b"
+]
 # GPT-6 models run on the Responses API (core/utils.openai_uses_responses_api).
 # OpenAI shut down o4-mini and gpt-4.1-nano on 2026-10-23 and shuts down the
 # GPT-5 family on 2026-12-11 and gpt-4o / gpt-4.1 on 2027-01-14, so none of
@@ -758,7 +760,7 @@ PROVIDERS = Literal["openai", "openai_compatible", "ollama", "gemini", "anthropi
 RECOMMENDED_CHAT_MODEL_PROVIDER: PROVIDERS = "ollama"
 
 CONF_OLLAMA_CHAT_MODEL = "ollama_chat_model"
-RECOMMENDED_OLLAMA_CHAT_MODEL: CHAT_MODEL_OLLAMA_SUPPORTED = "gpt-oss"
+RECOMMENDED_OLLAMA_CHAT_MODEL: CHAT_MODEL_OLLAMA_SUPPORTED = "qwen3.8"
 CONF_OLLAMA_CHAT_KEEPALIVE = "ollama_chat_keepalive"
 RECOMMENDED_OLLAMA_CHAT_KEEPALIVE: KeepAliveSeconds = 300
 CONF_OLLAMA_CHAT_CONTEXT_SIZE = "ollama_chat_context_size"
@@ -806,7 +808,7 @@ RECOMMENDED_MAX_MESSAGES_IN_CONTEXT = 60
 
 # ---------------- VLM (vision) ----------------
 VLM_TOP_P = 1.0
-VLM_OLLAMA_SUPPORTED = Literal["qwen2.5vl:7b", "qwen3-vl:8b", "gemma3:4b"]
+VLM_OLLAMA_SUPPORTED = Literal["qwen3.5:9b", "qwen2.5vl:7b", "qwen3-vl:8b", "gemma3:4b"]
 VLM_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 VLM_GEMINI_SUPPORTED = Literal[
     "gemini-3.8-flash",
@@ -823,7 +825,7 @@ CONF_VLM_PROVIDER = "vlm_provider"
 RECOMMENDED_VLM_PROVIDER: Literal["openai", "ollama", "gemini", "anthropic"] = "ollama"
 
 CONF_OLLAMA_VLM = "ollama_vlm"
-RECOMMENDED_OLLAMA_VLM: VLM_OLLAMA_SUPPORTED = "qwen3-vl:8b"
+RECOMMENDED_OLLAMA_VLM: VLM_OLLAMA_SUPPORTED = "qwen3.5:9b"
 CONF_OLLAMA_VLM_KEEPALIVE = "ollama_vlm_keepalive"
 RECOMMENDED_OLLAMA_VLM_KEEPALIVE: KeepAliveSeconds = 300
 CONF_OLLAMA_VLM_CONTEXT_SIZE = "ollama_vlm_context_size"
@@ -931,7 +933,7 @@ VLM_IMAGE_HEIGHT = 1080
 
 # ---------------- Summarization ----------------
 SUMMARIZATION_MODEL_TOP_P = 1.0
-SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = Literal["qwen3:1.7b", "qwen3:8b"]
+SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = Literal["qwen3.5:9b", "qwen3:1.7b", "qwen3:8b"]
 SUMMARIZATION_MODEL_OPENAI_SUPPORTED = Literal["gpt-6-luna", "gpt-6.1-terra"]
 SUMMARIZATION_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.8-flash",
@@ -951,7 +953,7 @@ RECOMMENDED_SUMMARIZATION_MODEL_PROVIDER: Literal[
 
 CONF_OLLAMA_SUMMARIZATION_MODEL = "ollama_summarization_model"
 RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL: SUMMARIZATION_MODEL_OLLAMA_SUPPORTED = (
-    "qwen3:8b"
+    "qwen3.5:9b"
 )
 CONF_OLLAMA_SUMMARIZATION_KEEPALIVE = "ollama_summarization_keepalive"
 RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE: KeepAliveSeconds = 300
@@ -997,7 +999,7 @@ RECOMMENDED_SUMMARIZATION_MODEL_TEMPERATURE = 0.2
 # this category (the capability is implied; see subentry_resolver).
 SENTINEL_MODEL_TOP_P = 1.0
 SENTINEL_MODEL_OLLAMA_SUPPORTED = Literal[
-    "qwen3:1.7b", "qwen3:4b", "qwen3:8b", "qwen3:32b", "gpt-oss"
+    "qwen3.5:9b", "qwen3:1.7b", "qwen3:4b", "qwen3:8b", "qwen3:32b", "gpt-oss"
 ]
 SENTINEL_MODEL_OPENAI_SUPPORTED = CHAT_MODEL_OPENAI_SUPPORTED
 SENTINEL_MODEL_GEMINI_SUPPORTED = CHAT_MODEL_GEMINI_SUPPORTED
@@ -1009,7 +1011,7 @@ RECOMMENDED_SENTINEL_MODEL_PROVIDER: Literal[
 ] = "ollama"
 
 CONF_OLLAMA_SENTINEL_MODEL = "ollama_sentinel_model"
-RECOMMENDED_OLLAMA_SENTINEL_MODEL: SENTINEL_MODEL_OLLAMA_SUPPORTED = "qwen3:4b"
+RECOMMENDED_OLLAMA_SENTINEL_MODEL: SENTINEL_MODEL_OLLAMA_SUPPORTED = "qwen3.5:9b"
 CONF_OLLAMA_SENTINEL_KEEPALIVE = "ollama_sentinel_keepalive"
 RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE: KeepAliveSeconds = 300
 CONF_OLLAMA_SENTINEL_CONTEXT_SIZE = "ollama_sentinel_context_size"
@@ -1089,6 +1091,17 @@ PAST_SUMMARY_NOTE = (
     "(Notes on the earlier turns, oldest first. Where two disagree, the "
     "later one is right.)"
 )
+
+# The Ollama defaults before 3.47.0 (#1107). Where no model name is saved (a
+# cloud feature's Ollama fallback, a feature that is off but whose model still
+# runs), the default itself runs, and an existing server may hold only the
+# older one. core/utils.default_ollama_model then keeps it.
+FORMER_OLLAMA_MODELS: dict[str, str] = {
+    "chat": "gpt-oss",
+    "vlm": "qwen3-vl:8b",
+    "summarization": "qwen3:8b",
+    "sentinel": "qwen3:4b",
+}
 
 # ---------------- Embeddings ----------------
 EMBEDDING_MODEL_OLLAMA_SUPPORTED = Literal["mxbai-embed-large"]

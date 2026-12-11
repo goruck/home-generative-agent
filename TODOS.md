@@ -1601,6 +1601,18 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 ## Discovery
 
+### Discovery's failure record survives a change of the default Ollama model
+
+**What:** `configured_sentinel_model` (`core/subentry_resolver.py`) identifies the model by provider and saved name. Where no name is saved, the identity is `"<provider>|"` whichever default runs, so pulling the new default and reloading (#1107) changes the model but `discovery_health` keeps the old failure count and its repair issue.
+
+**Why:** Claude review, pass 2 of #1107 (2026-12-11). It clears on the first successful cycle; only a new model that also fails carries the old count on. Unnamed features are more common since #1107, which stopped saving the Ollama default.
+
+**How to apply:** Add the resolved default to the identity without making it depend on whether the server is up: `_OLLAMA_INSTALLED` (`core/utils.py`) keeps a silent server's last list, but only within one Home Assistant run.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### The notice that discovery keeps failing misses two cases
 
 **What:** The Repairs notice of #1173 needs failed cycles to count (`core/discovery_guard.py`). (1) A cycle that never ends is not counted: only the model call has a time limit in `_run_cycle` (`sentinel/discovery_engine.py`), so a query in `async_fetch_ready_entity_ids` on a frozen database would hold the run lock, the manual trigger would answer `busy`, and the sensor would keep the last outcome. (2) The count starts over when Home Assistant restarts, so with a long interval (the form allows a day) and nightly restarts it never gets to 6.
