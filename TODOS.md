@@ -1601,6 +1601,20 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 ## Discovery
 
+### The notice that discovery keeps failing misses two cases
+
+**What:** The Repairs notice of #1173 needs failed cycles to count (`core/discovery_guard.py`). (1) A cycle that never ends is not counted: only the model call has a time limit in `_run_cycle` (`sentinel/discovery_engine.py`), so a query in `async_fetch_ready_entity_ids` on a frozen database would hold the run lock, the manual trigger would answer `busy`, and the sensor would keep the last outcome. (2) The count starts over when Home Assistant restarts, so with a long interval (the form allows a day) and nightly restarts it never gets to 6.
+
+**Why:** Claude adversarial passes 1 and 2 of the #1173 review (2026-12-10). Neither was reproduced. The hang predates #1173, and the default interval is an hour.
+
+**How to apply:** (1) An overall time limit on the cycle, recorded as `error`. (2) Also raise the notice by the age of the newest record's `completed_at`, which survives a restart; allow for a home that was switched off for a while.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
+---
+
 ### About a fifth of discovery cycles are thrown away as "not valid JSON", and the log hides why
 
 **What:** On the dev box, `Discovery output was not valid JSON.` was logged 10 times between 2026-10-06 05:16 and 2026-10-08 05:00 PDT, out of roughly 48 hourly cycles. The other cycles complete normally ("3 generated, N novel"). The warning goes through `_log_limiter`, so 10 may be an undercount. Each one drops the whole cycle (`discovery_engine.py`, the `json.loads(content)` branch after `extract_final`), and nothing records the raw output, so the cause can't be seen from the log.

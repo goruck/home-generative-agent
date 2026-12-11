@@ -667,7 +667,7 @@
     },
     "sentinel_discovery_failing_timeout": {
       "title": "Sentinel 的新自动提议持续超时",
-      "description": "Sentinel 新自动提议所用的模型（**{model}**）最近多次未能在 60 秒内回答。在此期间不会提议新规则。Sentinel 的规则会继续运行，但提醒的过滤和说明使用同一个模型，因此也可能受到影响。\n\n常见原因是服务器过于繁忙或显存不足：同一服务器上的所有模型共用显存，因此较大的对话模型可能会把 Sentinel 的模型挤出，使其每次请求都要重新加载。请为 **Conversation** 或 **Sentinel Model** 功能选择更小的模型，或将其中之一移到另一台服务器。\n\n下一次运行成功完成后，此问题会自动清除。要立即尝试，请运行 **home_generative_agent.trigger_sentinel_discovery** 操作。Sentinel Health 传感器的 `discovery_last_success` 属性显示上次成功完成的时间。如果你不使用规则提议，可以在 Sentinel 的高级设置中关闭新自动提议。"
+      "description": "Sentinel 新自动提议所用的模型（**{model}**）最近多次未能在 60 秒内回答。在此期间不会提议新规则。Sentinel 的规则会继续运行，但提醒的过滤和说明使用同一个模型，因此也可能受到影响。\n\n请先检查其服务器是否已开启且可访问。如果是，常见原因是服务器过于繁忙或显存不足：同一服务器上的所有模型共用显存，因此较大的对话模型可能会把 Sentinel 的模型挤出，使其每次请求都要重新加载。请为 **Conversation** 或 **Sentinel Model** 功能选择更小的模型，或将其中之一移到另一台服务器。\n\n下一次运行成功完成后，此问题会自动清除。要立即尝试，请运行 **home_generative_agent.trigger_sentinel_discovery** 操作。Sentinel Health 传感器的 `discovery_last_success` 属性显示上次成功完成的时间。如果你不使用规则提议，可以在 Sentinel 的高级设置中关闭新自动提议。"
     },
     "sentinel_discovery_failing_llm_error": {
       "title": "Sentinel 新自动提议的模型请求持续失败",

@@ -447,6 +447,7 @@ class SentinelDiscoveryEngine:
         deployment: str = "edge",
         health_stats: dict[str, Any] | None = None,
         entry_id: str | None = None,
+        model_key: str = "",
     ) -> None:
         """Initialize advisory discovery dependencies and runtime state."""
         self._hass = hass
@@ -467,8 +468,12 @@ class SentinelDiscoveryEngine:
         self._entry_id = entry_id
         # How the cycles have been ending (#1173), across the entry's reloads.
         self._health = (
-            DiscoveryHealth() if entry_id is None else discovery_health(hass, entry_id)
+            DiscoveryHealth()
+            if entry_id is None
+            else discovery_health(hass, entry_id, model_key)
         )
+        # The model that wrote the last cycle's reply, when it got one.
+        self._answered_by: str | None = None
         self._log_limiter = RepeatingLogLimiter(LOGGER)
         # One-way latch set by stop(). An engine belongs to exactly one
         # config-entry setup, so once it has been stopped it must never run
@@ -624,7 +629,10 @@ class SentinelDiscoveryEngine:
         if self._entry_id is None:
             return
         async_sync_discovery_issue(
-            self._hass, self._entry_id, self._health, _resolved_model_name(self._model)
+            self._hass,
+            self._entry_id,
+            self._health,
+            self._answered_by or _resolved_model_name(self._model),
         )
         # The health sensor otherwise shows this only after the next Sentinel
         # run.
@@ -664,12 +672,18 @@ class SentinelDiscoveryEngine:
             "candidates_deduplicated": 0,
             "unsupported_ttl_expired": 0,
         }
+        self._answered_by = None
+        # The counts change together with the outcome: zeros beside the last
+        # cycle's "ok" would read as a cycle that found nothing. A cancelled
+        # cycle has no outcome, so it leaves them alone.
         try:
-            return await self._run_cycle(stats)
-        finally:
-            # Together with the outcome, never before: zeros beside the last
-            # cycle's "ok" would read as a cycle that found nothing.
-            self._discovery_cycle_stats = stats
+            outcome = await self._run_cycle(stats)
+        except Exception:
+            if not cancel_requested():
+                self._discovery_cycle_stats = stats
+            raise
+        self._discovery_cycle_stats = stats
+        return outcome
 
     async def _run_cycle(self, stats: dict[str, int]) -> str:  # noqa: PLR0911, PLR0912, PLR0915
         if self._model is None:
@@ -852,6 +866,11 @@ class SentinelDiscoveryEngine:
                 failed, "Discovery LLM call recovered after %d failed cycle(s)."
             )
 
+        # A fallback may have answered, not the model configured first.
+        metadata = getattr(result, "response_metadata", None)
+        if isinstance(metadata, Mapping):
+            name = metadata.get("model") or metadata.get("model_name")
+            self._answered_by = str(name) if name else None
         content = extract_final(getattr(result, "content", None) or "")
         if not content:
             self._log_limiter.warning(

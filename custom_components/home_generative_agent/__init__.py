@@ -386,6 +386,7 @@ from .core.subentry_resolver import (
     build_database_uri_from_entry,
     build_model_deployments,
     chosen_fallback_ids,
+    configured_sentinel_model,
     legacy_feature_configs,
     legacy_model_provider_configs,
     provider_credential,
@@ -5002,6 +5003,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         deployment=sentinel_deployment,
         health_stats=sentinel_run_stats,
         entry_id=entry.entry_id if discovery_enabled else None,
+        model_key=configured_sentinel_model(entry),
     )
 
     face_recognition = options.get(CONF_FACE_RECOGNITION, RECOMMENDED_FACE_RECOGNITION)

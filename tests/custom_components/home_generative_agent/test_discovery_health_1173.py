@@ -9,6 +9,7 @@ found nothing new.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -32,6 +33,9 @@ from custom_components.home_generative_agent.core.fallback import (
 )
 from custom_components.home_generative_agent.core.sentinel_health_sensor import (
     SentinelHealthSensor,
+)
+from custom_components.home_generative_agent.core.subentry_resolver import (
+    configured_sentinel_model,
 )
 from custom_components.home_generative_agent.core.utils import SentinelLLMDeferredError
 from custom_components.home_generative_agent.sentinel import discovery_engine as de
@@ -87,7 +91,10 @@ def _quiet_cycle() -> Iterator[None]:
 
 
 def _engine(
-    hass: HomeAssistant, store: _Store | None = None, model: Any = None
+    hass: HomeAssistant,
+    store: _Store | None = None,
+    model: Any = None,
+    model_key: str = "",
 ) -> SentinelDiscoveryEngine:
     return SentinelDiscoveryEngine(
         hass=hass,
@@ -95,6 +102,7 @@ def _engine(
         model=model or SimpleNamespace(model="qwen-test"),
         store=cast("DiscoveryStore", store or _Store()),
         entry_id=ENTRY_ID,
+        model_key=model_key,
     )
 
 
@@ -307,6 +315,89 @@ async def test_the_count_survives_reloads(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.asyncio
+async def test_another_model_starts_over(hass: HomeAssistant) -> None:
+    """The new model is not blamed for what the old one did."""
+    await _cycle(_engine(hass, model_key="a"), TimeoutError(), LIMIT - 1)
+    new = _engine(hass, model_key="b")
+    await _cycle(new, TimeoutError())
+    assert (await new.async_health())["consecutive_failures"] == 1
+    assert not _issues(hass)
+
+    await _cycle(new, TimeoutError(), LIMIT - 1)
+    assert _issues(hass)
+    _engine(hass, model_key="c")
+    assert not _issues(hass)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_whose_cause_is_gone_is_replaced(
+    hass: HomeAssistant,
+) -> None:
+    """Also when no other cause comes six times in a row."""
+    engine = _engine(hass)
+    await _cycle(engine, TimeoutError(), LIMIT)
+    for _ in range(LIMIT // 2):
+        assert list(_issues(hass)) == [TIMEOUT_ISSUE]
+        await _cycle(engine, OSError("x"))
+        await _cycle(engine, "not json")
+    assert list(_issues(hass)) == ["sentinel_discovery_failing_invalid_output"]
+
+
+@pytest.mark.asyncio
+async def test_a_brief_spell_does_not_replace_a_notice(hass: HomeAssistant) -> None:
+    """With a short interval an evening of chat keeps the notice and Ignore."""
+    engine = _engine(hass)
+    await _cycle(engine, TimeoutError(), LIMIT)
+    deferred = SentinelLLMDeferredError("discovery", "x")
+    with patch.object(de, "run_sentinel_model_call", side_effect=deferred):
+        for _ in range(LIMIT * 2):
+            await _run(engine, after_s=300)
+    assert list(_issues(hass)) == [TIMEOUT_ISSUE]
+
+
+@pytest.mark.asyncio
+async def test_the_notice_names_the_model_that_answered(hass: HomeAssistant) -> None:
+    """Behind a dead primary it is the fallback whose replies are unusable."""
+    engine = _engine(hass)
+    reply = SimpleNamespace(content="no", response_metadata={"model": "fallback"})
+    with patch.object(de, "run_sentinel_model_call", AsyncMock(return_value=reply)):
+        for _ in range(LIMIT):
+            await _run(engine)
+    (issue,) = _issues(hass).values()
+    assert issue.translation_placeholders == {"model": "fallback"}
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_cycle_leaves_the_counts(hass: HomeAssistant) -> None:
+    """It has no outcome, so the last cycle's counts and outcome both stay."""
+    engine = _engine(hass)
+    engine._discovery_cycle_stats = {"candidates_generated": 3}
+    with (
+        patch.object(de, "run_sentinel_model_call", side_effect=asyncio.CancelledError),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await engine._run_once()
+    assert engine.discovery_cycle_stats == {"candidates_generated": 3}
+
+
+def test_the_configured_model_is_read_from_the_settings() -> None:
+    """Sentinel's own model, else Conversation's, whatever is up or down."""
+    provider = SimpleNamespace(entry_id="p1")
+    feature = SimpleNamespace()
+    chat = (feature, "chat", provider, "big")
+    own = (feature, "sentinel", provider, None)
+    base = "custom_components.home_generative_agent.core.subentry_resolver."
+    for paired, expected in (([chat], "p1|big"), ([chat, own], "p1|"), ([], "")):
+        with (
+            patch(base + "_options_for", return_value={}),
+            patch(base + "resolve_model_provider_configs", return_value={}),
+            patch(base + "resolve_feature_configs", return_value={}),
+            patch(base + "resolved_feature_models", return_value=paired),
+        ):
+            assert configured_sentinel_model(cast("Any", None)) == expected
+
+
+@pytest.mark.asyncio
 async def test_failures_in_a_brief_outage_raise_nothing(hass: HomeAssistant) -> None:
     """Retries by hand, or a short interval, must also last long enough."""
     engine = _engine(hass)
@@ -492,7 +583,9 @@ async def test_setup_with_discovery_off_and_a_disable_clear_the_notice(
     component = cast("Any", hga_component)
 
     def _raise() -> None:
-        health = guard.discovery_health(hass, ENTRY_ID)
+        health = guard.discovery_health(
+            hass, ENTRY_ID, configured_sentinel_model(entry)
+        )
         for _ in range(LIMIT):
             health.note_failure("timeout")
             _Clock.now += 3600

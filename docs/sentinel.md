@@ -738,7 +738,7 @@ Sentinel registers `sensor.sentinel_health`, updated after every detection run.
 | `discovery_candidates_deduplicated` | Candidates dropped as duplicates |
 | `discovery_last_outcome` | How the most recent discovery cycle ended: `ok`, `timeout` (no answer within 60 s, or a provider skipped because it stopped answering), `llm_error` (the request failed), `empty_output` or `invalid_output` (a reply discovery cannot use, or none before the model's output length ran out), `deferred` (chat or camera analysis held the model), `no_model` (no model set up, or its provider was down when the integration loaded), `snapshot_error` or `error`. `null` until the first cycle since Home Assistant started has ended |
 | `discovery_last_success` | UTC ISO 8601 timestamp of the last cycle that finished, kept across restarts; `null` if none is on record |
-| `discovery_consecutive_failures` | Cycles in a row that ended in anything but `ok` since Home Assistant started. After 6, spanning at least 3 hours, a notice in **Settings → System → Repairs** names the cause |
+| `discovery_consecutive_failures` | Cycles in a row that ended in anything but `ok` since Home Assistant started or Sentinel's model was changed. After 6, spanning at least 3 hours, a notice in **Settings → System → Repairs** names the cause |
 | `discovery_proposals_approved_24h` | Proposals approved by the operator in the past 24 hours |
 | `discovery_unsupported_ttl_expired` | Unsupported proposals whose TTL expired |
 | `triggers_coalesced` | Cumulative events merged into an existing queued trigger |

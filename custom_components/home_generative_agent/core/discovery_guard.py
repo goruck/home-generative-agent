@@ -8,15 +8,17 @@ failed every hour for days looked like one that simply had nothing to propose.
 
 One issue per cause: Home Assistant keeps an issue's dismissal while the id
 stays, so an Ignore on "timed out" must not hide a later "no model". The first
-issue of a run of failures names the cause it had most often. It is replaced
-only once another cause has repeated as often in a row: causes that alternate
-(a busy model is deferred one hour and times out the next) would otherwise
-delete and re-raise it, dismissal included, every cycle.
+issue names the cause the latest failures had most often. It is replaced only
+once its own cause has stopped showing up among them for as long as it takes to
+raise one: causes that alternate (a busy model is deferred one hour and times
+out the next) would otherwise delete and re-raise it, dismissal included, every
+cycle.
 
 The count is kept per entry in ``hass.data``, since each reload builds a new
 engine: a provider that keeps failing setup's check reloads the entry about
 once an hour, and a count in the engine would never get past one or two. A
-Home Assistant restart starts it over.
+Home Assistant restart starts it over, and so does choosing another model or
+provider, with the issue dropped: the new one has not failed yet.
 
 A reload keeps the issue, as it does for the unknown-person rules: every
 Sentinel save reloads the entry, and clearing it would bring an ignored notice
@@ -26,7 +28,7 @@ back each time. The first good cycle, which a reload starts at once, clears it.
 from __future__ import annotations
 
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -80,22 +82,25 @@ class DiscoveryHealth:
 
     last_outcome: str | None = None
     last_success: str | None = None
-    # The current run of failed cycles: its length, when it began, its causes,
-    # and how many of the latest ones shared one cause.
+    # The model as configured, not the one that answers: a provider down at
+    # setup changes the latter between reloads.
+    model_key: str = ""
+    # The current run of failed cycles: its length, when it began, when each
+    # cause was last seen, and the causes of the latest ones.
     failures: int = 0
     failing_since: float = 0.0
-    causes: Counter[str] = field(default_factory=Counter)
-    latest_cause: str | None = None
-    latest_cause_failures: int = 0
+    last_seen: dict[str, float] = field(default_factory=dict)
+    recent: deque[str] = field(
+        default_factory=lambda: deque(maxlen=DISCOVERY_FAILURES_BEFORE_ISSUE)
+    )
 
     def note_success(self, at: str) -> None:
         """Record a finished cycle, which ends any run of failures."""
         self.last_outcome = OUTCOME_OK
         self.last_success = at
         self.failures = 0
-        self.causes.clear()
-        self.latest_cause = None
-        self.latest_cause_failures = 0
+        self.last_seen.clear()
+        self.recent.clear()
 
     def note_failure(self, outcome: str) -> None:
         """Record a failed cycle."""
@@ -104,23 +109,12 @@ class DiscoveryHealth:
         if self.failures == 0:
             self.failing_since = _now()
         self.failures += 1
-        self.causes[cause] += 1
-        if cause != self.latest_cause:
-            self.latest_cause = cause
-            self.latest_cause_failures = 0
-        self.latest_cause_failures += 1
+        self.last_seen[cause] = _now()
+        self.recent.append(cause)
 
 
 def _now() -> float:
     return time.monotonic()
-
-
-def discovery_health(hass: HomeAssistant, entry_id: str) -> DiscoveryHealth:
-    """Return the entry's record, the same one after a reload."""
-    records: dict[str, DiscoveryHealth] = hass.data.setdefault(DOMAIN, {}).setdefault(
-        _HEALTH_KEY, {}
-    )
-    return records.setdefault(entry_id, DiscoveryHealth())
 
 
 def _issue_id(cause: str, entry_id: str) -> str:
@@ -140,23 +134,42 @@ def _standing_causes(hass: HomeAssistant, entry_id: str) -> set[str]:
     return standing
 
 
+@callback
+def discovery_health(
+    hass: HomeAssistant, entry_id: str, model_key: str
+) -> DiscoveryHealth:
+    """Return the entry's record: the same after a reload, new for a new model."""
+    records: dict[str, DiscoveryHealth] = hass.data.setdefault(DOMAIN, {}).setdefault(
+        _HEALTH_KEY, {}
+    )
+    health = records.get(entry_id)
+    if health is None:
+        health = records[entry_id] = DiscoveryHealth(model_key=model_key)
+    elif health.model_key != model_key:
+        async_clear_discovery_issue(hass, entry_id)
+        health = records[entry_id] = DiscoveryHealth(model_key=model_key)
+    return health
+
+
 def _cause_to_show(health: DiscoveryHealth, standing: set[str]) -> str | None:
     """Return the cause to raise or refresh the issue for, None to leave it be."""
-    latest = health.latest_cause
-    if latest is None:
-        return None
+    latest = health.recent[-1]
     if latest in standing:
-        # Refreshes the model it names, which a reload may have changed.
+        # Refreshes the model it names.
         return latest
-    if standing:
-        enough = health.latest_cause_failures >= DISCOVERY_FAILURES_BEFORE_ISSUE
-        return latest if enough else None
+    if standing.intersection(health.recent):
+        return None
+    since = max(
+        (health.last_seen.get(cause, health.failing_since) for cause in standing),
+        default=health.failing_since,
+    )
     if (
         health.failures < DISCOVERY_FAILURES_BEFORE_ISSUE
-        or _now() - health.failing_since < DISCOVERY_FAILING_BEFORE_ISSUE_S
+        or _now() - since < DISCOVERY_FAILING_BEFORE_ISSUE_S
     ):
         return None
-    return max(health.causes, key=lambda cause: (health.causes[cause], cause == latest))
+    counts = Counter(health.recent)
+    return max(counts, key=lambda cause: (counts[cause], cause == latest))
 
 
 @callback
