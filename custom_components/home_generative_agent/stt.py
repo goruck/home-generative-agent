@@ -9,6 +9,7 @@ import io
 import logging
 import wave
 from collections.abc import Mapping
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import stt
@@ -17,6 +18,7 @@ from homeassistant.components.stt import (
     SpeechResult,
     SpeechToTextEntity,
 )
+from homeassistant.util import dt as dt_util
 from openai import AuthenticationError, OpenAIError
 
 from .const import (
@@ -30,6 +32,8 @@ from .const import (
     CONF_STT_TEMPERATURE,
     CONF_STT_TRANSLATE,
     OPENAI_AUDIO_TRANSCRIPTIONS_PATH,
+    OPENAI_STT_PLAIN_RESPONSE_FORMATS,
+    OPENAI_WHISPER_STT_MODEL,
     RECOMMENDED_LOCAL_STT_MODEL,
     RECOMMENDED_OPENAI_STT_MODEL,
     STT_REQUEST_FORMAT_JSON,
@@ -42,8 +46,15 @@ from .core.openai_endpoint import (
     load_model_settings,
     resolve_openai_connection,
 )
+from .core.retired_model_guard import (
+    RETIRED_OPENAI_STT_MODELS,
+    is_openai_api_url,
+    retirement_for,
+)
 
 if TYPE_CHECKING:
+    import datetime as dt
+
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -56,6 +67,11 @@ LOGGER = logging.getLogger(__name__)
 # client happens to carry. Matches the chat provider timeout in __init__.py.
 STT_REQUEST_TIMEOUT_S = 120.0
 
+# A retired model is replaced this long before OpenAI's shutdown date, which
+# starts up to a day earlier there than in some time zones. The replacement
+# already works, so early costs nothing and late fails every utterance.
+_SWITCH_AHEAD = timedelta(days=1)
+
 _FORMAT_EXTENSIONS = {
     "wav": "wav",
     "wave": "wav",
@@ -65,6 +81,11 @@ _FORMAT_EXTENSIONS = {
     "m4a": "m4a",
     "webm": "webm",
 }
+
+
+def _today() -> dt.date:
+    """Return today's local date (a seam the tests pin)."""
+    return dt_util.now().date()
 
 
 async def _stream_to_bytes(stream: Any) -> bytes:
@@ -187,7 +208,30 @@ def _supports_translations(model_name: Any, provider_type: str) -> bool:
     """
     if provider_type == "local":
         return "whisper" in str(model_name).lower()
-    return model_name == "whisper-1"
+    return model_name == OPENAI_WHISPER_STT_MODEL
+
+
+def _openai_response_format(model_name: str, response_format: Any) -> Any:
+    """
+    Return the response format OpenAI accepts for this model.
+
+    Only whisper-1 has the timed formats. Any other model answers 400 to them,
+    so a provider moved off whisper-1 would fail every utterance.
+    """
+    if (
+        not response_format
+        or model_name == OPENAI_WHISPER_STT_MODEL
+        or response_format in OPENAI_STT_PLAIN_RESPONSE_FORMATS
+    ):
+        return response_format
+    return "text"
+
+
+def _openai_language(language: Any) -> Any:
+    """Return the language without its region: OpenAI answers 400 to "en-US"."""
+    if not isinstance(language, str):
+        return language
+    return language.strip().replace("_", "-").split("-", 1)[0]
 
 
 def _extract_text_response(response: Any) -> str | None:
@@ -256,6 +300,7 @@ class HGASttEntity(SpeechToTextEntity):
         self._attr_name = self._subentry.title or "STT"
         self._clients = OpenAIClientCache(STT_REQUEST_TIMEOUT_S)
         self._logged_unsent_prompt = False
+        self._logged_replaced_model: str | None = None
 
     @property
     def supported_languages(self) -> list[str]:
@@ -364,6 +409,62 @@ class HGASttEntity(SpeechToTextEntity):
             LOGGER.warning("STT %s for %s", err, self.entity_id)
             return None
 
+    def _model_in_service(self, model_name: str) -> str:
+        """
+        Return the saved OpenAI model, or its replacement once it retires.
+
+        A provider nobody reconfigured keeps transcribing; Repairs says so
+        beforehand (core/retired_model_guard.py). Logged once per entity.
+        """
+        retirement = retirement_for(model_name, RETIRED_OPENAI_STT_MODELS)
+        if (
+            retirement is None
+            or retirement.replacement is None
+            or _today() < retirement.shutdown - _SWITCH_AHEAD
+        ):
+            return model_name
+        if self._logged_replaced_model != model_name:
+            self._logged_replaced_model = model_name
+            LOGGER.warning(
+                "%s: OpenAI shuts down %r on %s; transcribing with %r instead. "
+                "Reconfigure the STT provider to choose the model yourself",
+                self.entity_id,
+                model_name,
+                retirement.shutdown.isoformat(),
+                retirement.replacement,
+            )
+        return retirement.replacement
+
+    def _accepted_by_openai(
+        self,
+        provider_type: str,
+        connection: OpenAIConnection,
+        model_name: str,
+        model_data: Mapping[str, Any],
+    ) -> tuple[str, Any, Any]:
+        """
+        Return the model, response format and language to send.
+
+        A Local provider pointed at OpenAI's own URL is OpenAI too. Any other
+        server gets what was saved: its model names are its own.
+        """
+        response_format = model_data.get(CONF_STT_RESPONSE_FORMAT)
+        language = model_data.get(CONF_STT_LANGUAGE)
+        if provider_type != "openai" and not is_openai_api_url(connection.base_url):
+            return model_name, response_format, language
+        in_service = self._model_in_service(model_name)
+        if in_service != model_name == OPENAI_WHISPER_STT_MODEL and model_data.get(
+            CONF_STT_TRANSLATE
+        ):
+            # Translating never sent the saved language, so it may be wrong
+            # for the speech (the output language, say): let the model detect.
+            language = None
+        return (
+            in_service,
+            _openai_response_format(in_service, response_format),
+            _openai_language(language),
+        )
+
     def _prompt_to_send(self, prompt: Any, *, use_json: bool) -> Any:
         """
         Return the Prompt this request can carry: none on the JSON format.
@@ -408,10 +509,8 @@ class HGASttEntity(SpeechToTextEntity):
             else RECOMMENDED_OPENAI_STT_MODEL
         )
         model_name = model_data.get(CONF_STT_MODEL_NAME, default_model)
-        language = model_data.get(CONF_STT_LANGUAGE)
         temperature = model_data.get(CONF_STT_TEMPERATURE)
         translate = bool(model_data.get(CONF_STT_TRANSLATE))
-        response_format = model_data.get(CONF_STT_RESPONSE_FORMAT)
         stored_extra_body = model_data.get(CONF_STT_EXTRA_BODY)
         extra_body = (
             dict(stored_extra_body) if isinstance(stored_extra_body, Mapping) else {}
@@ -422,6 +521,9 @@ class HGASttEntity(SpeechToTextEntity):
         # to api.openai.com and fail every utterance.
         use_json = provider_type == "local" and (
             model_data.get(CONF_STT_REQUEST_FORMAT) == STT_REQUEST_FORMAT_JSON
+        )
+        model_name, response_format, language = self._accepted_by_openai(
+            provider_type, connection, model_name, model_data
         )
         prompt = self._prompt_to_send(
             model_data.get(CONF_STT_PROMPT), use_json=use_json

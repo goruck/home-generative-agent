@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "Model & advanced options",
-          "description": "Select a model and optional advanced settings.",
+          "description": "Select a model and optional advanced settings.\n\nOpenAI providers only: OpenAI shuts down its transcription models gpt-4o-mini-transcribe, gpt-4o-transcribe and whisper-1 on 2027-02-26. A provider that still has one of them saved moves to gpt-transcribe the day before. Translate to English ends with whisper-1. A Local provider is affected only if its server URL is api.openai.com.",
           "data": {
             "model_name": "Model",
             "language": "Language (optional)",
@@ -149,7 +149,10 @@
             "extra_body": "Extra request body (JSON, optional)"
           },
           "data_description": {
+            "language": "The spoken language as a two-letter code, such as en or de. OpenAI is sent en-US as en, since it rejects a region. Leave blank to let the model detect it.",
             "prompt": "Vocabulary hints sent with the audio, such as names the model gets wrong. Whether it has any effect depends on the server. OpenAI uses it. Some OpenAI-compatible servers accept it and ignore it (OpenRouter does), and the JSON request format, offered for OpenAI-compatible servers, does not send it. No error is shown when it is ignored.",
+            "translate": "On OpenAI only whisper-1 can translate, until 2027-02-26; other OpenAI models transcribe in the spoken language instead. Local whisper servers can translate with any whisper model.",
+            "response_format": "text suits almost everyone. On OpenAI only whisper-1 has verbose_json, srt and vtt; other OpenAI models are sent text instead.",
             "request_format": "How the audio is sent. Multipart upload is OpenAI's own shape and works everywhere. JSON with base64 audio is OpenRouter's native transcription shape - pick it only if your server documents it. It has no translations endpoint and ignores the Prompt field above.",
             "extra_body": "A JSON object merged into the request body, for fields HGA does not expose. On OpenRouter this is where provider options such as keyword biasing go, and those need the JSON request format. See the STT section of the documentation for a worked example. Leave blank if unsure."
           }
@@ -664,6 +667,10 @@
     "retired_openai_tts_model": {
       "title": "A text-to-speech provider uses an OpenAI speech model that OpenAI is shutting down",
       "description": "On the date shown, OpenAI starts rejecting every request to these speech models:\n\n{features}\n\nEach line names the TTS provider, the model it has saved, the model that replaces it, and OpenAI's shutdown date. From that date, Home Generative Agent speaks with the replacement model instead, so speech keeps working. The replacement is priced differently, and it has no Fable, Nova or Onyx voice: a provider with one of those is spoken with Marin.\n\nTo switch now, or to pick the voice yourself, open **Settings → Devices & services → Home Generative Agent**, open each TTS provider listed, and pick the model shown after the arrow. This issue clears as soon as no TTS provider that calls OpenAI has these models saved."
+    },
+    "retired_openai_stt_model": {
+      "title": "A speech-to-text provider uses an OpenAI model that OpenAI is shutting down",
+      "description": "On the date shown, OpenAI starts rejecting every request to these transcription models:\n\n{features}\n\nEach line names the STT provider, the model it has saved, the model that replaces it, and OpenAI's shutdown date. From the day before that date, Home Generative Agent transcribes with the replacement model instead, so voice input keeps working. The replacement is priced differently. It cannot translate: if a provider with whisper-1 has **Translate to English** on, its speech is then transcribed in the language spoken. A Local provider with a whisper model can still translate.\n\nTo switch now, open **Settings → Devices & services → Home Generative Agent**, open each STT provider listed, and pick the model shown after the arrow. If **Translate to English** was on, turn it off and set **Language** to the language spoken, or leave it blank. This issue clears as soon as no STT provider that calls OpenAI has these models saved."
     },
     "sentinel_discovery_failing_timeout": {
       "title": "Sentinel discovery keeps timing out",

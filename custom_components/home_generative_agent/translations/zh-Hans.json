@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "模型和高级选项",
-          "description": "选择模型以及可选的高级设置。",
+          "description": "选择模型以及可选的高级设置。\n\n仅适用于 OpenAI 提供方：OpenAI 将于 2027-02-26 停用其转写模型 gpt-4o-mini-transcribe、gpt-4o-transcribe 和 whisper-1。仍保存其中某个模型的提供方会在前一天改用 gpt-transcribe。“翻译为英文”将随 whisper-1 一同终止。Local 类型的提供方仅在服务器地址为 api.openai.com 时受影响。",
           "data": {
             "model_name": "模型",
             "language": "语言（可选）",
@@ -149,7 +149,10 @@
             "extra_body": "额外请求体（JSON，可选）"
           },
           "data_description": {
+            "language": "所说语言的两字母代码，例如 zh 或 en。OpenAI 不接受地区代码，因此 en-US 会以 en 发送。留空则由模型自动识别。",
             "prompt": "随音频一起发送的词汇提示，例如模型容易写错的名称。是否生效取决于服务器。OpenAI 会使用它。部分 OpenAI 兼容服务器会接受但忽略它（OpenRouter 即如此），而面向 OpenAI 兼容服务器提供的 JSON 请求格式不会发送它。被忽略时不会显示任何错误。",
+            "translate": "在 OpenAI 上只有 whisper-1 能翻译，且仅到 2027-02-26；其他 OpenAI 模型会改为按所说语言转写。本地 whisper 服务器可用任意 whisper 模型翻译。",
+            "response_format": "绝大多数情况下选 text 即可。在 OpenAI 上只有 whisper-1 支持 verbose_json、srt 和 vtt；其他 OpenAI 模型会改为使用 text。",
             "request_format": "音频的发送方式。分段上传是 OpenAI 自己的格式，到处都能用。带 base64 音频的 JSON 是 OpenRouter 原生的转写格式——只有你的服务器文档说明支持时才选它。它没有翻译接口，也会忽略上面的提示词字段。",
             "extra_body": "一个合并进请求体的 JSON 对象，用于 HGA 没有提供的字段。在 OpenRouter 上，关键词偏置等提供商选项就写在这里，而且需要使用 JSON 请求格式。完整示例见文档的 STT 部分。不确定就留空。"
           }
@@ -664,6 +667,10 @@
     "retired_openai_tts_model": {
       "title": "某个文字转语音提供方使用了 OpenAI 即将停用的语音模型",
       "description": "从所示日期起，OpenAI 将拒绝对这些语音模型的所有请求：\n\n{features}\n\n每一行列出 TTS 提供方、其保存的模型、替代模型以及 OpenAI 的停用日期。从该日期起，Home Generative Agent 会改用替代模型朗读，因此语音仍可正常工作。替代模型的计费方式不同，且没有 Fable、Nova 和 Onyx 音色：使用这些音色的提供方将改用 Marin 朗读。\n\n如需现在切换或自行选择音色，请打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每个 TTS 提供方，并选择箭头后所示的模型。当不再有调用 OpenAI 的 TTS 提供方保存这些模型时，此问题会自动清除。"
+    },
+    "retired_openai_stt_model": {
+      "title": "某个语音转文字提供方使用了 OpenAI 即将停用的模型",
+      "description": "从所示日期起，OpenAI 将拒绝对这些转写模型的所有请求：\n\n{features}\n\n每一行列出 STT 提供方、其保存的模型、替代模型以及 OpenAI 的停用日期。从该日期的前一天起，Home Generative Agent 会改用替代模型转写，因此语音输入仍可正常工作。替代模型的计费方式不同，且不能翻译：如果使用 whisper-1 的提供方开启了**翻译为英文**，其语音届时将按所说语言转写。使用 whisper 模型的 Local 提供方仍可翻译。\n\n如需现在切换，请打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每个 STT 提供方，并选择箭头后所示的模型。如果之前开启了**翻译为英文**，请将其关闭，并将**语言**设为所说的语言或留空。当不再有调用 OpenAI 的 STT 提供方保存这些模型时，此问题会自动清除。"
     },
     "sentinel_discovery_failing_timeout": {
       "title": "Sentinel 的新自动提议持续超时",
