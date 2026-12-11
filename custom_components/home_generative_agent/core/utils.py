@@ -69,6 +69,7 @@ if TYPE_CHECKING:
         Callable,
         Collection,
         Coroutine,
+        Iterable,
         Mapping,
         MutableMapping,
         Sequence,
@@ -1983,7 +1984,8 @@ _OLLAMA_THINKING: dict[tuple[str, str], bool] = {}
 _OLLAMA_SHOW_CONCURRENCY = 4
 
 # The models each Ollama server listed at setup, as ollama_model_key spells
-# them, keyed by server (#1107). A server that did not answer is left out.
+# them, keyed by server (#1107). A server that does not answer keeps what it
+# listed last.
 _OLLAMA_INSTALLED: dict[str, frozenset[str]] = {}
 
 
@@ -1993,25 +1995,26 @@ def _ollama_server_key(url: str) -> str:
 
 
 def _installed_from_tags(payload: Any) -> frozenset[str] | None:
-    """Return the models /api/tags lists, or None when it lists none."""
+    """Return the models /api/tags lists, or None when that is no answer."""
     models = payload.get("models") if isinstance(payload, dict) else None
-    names = {
+    if not isinstance(models, list):
+        return None
+    return frozenset(
         ollama_model_key(name)
-        for item in (models if isinstance(models, list) else [])
+        for item in models
         if isinstance(item, dict)
         and isinstance(name := item.get("name") or item.get("model"), str)
         and name
-    }
-    return frozenset(names) or None
+    )
 
 
-def default_ollama_model(category: str, base_url: str) -> str | None:
+def pick_ollama_default(category: str, installed: Iterable[str]) -> str | None:
     """
-    Return the Ollama model a category runs on a server when none is saved.
+    Return the default Ollama model for a server holding these models.
 
-    The recommended model, unless the server listed its models at setup and
-    holds only the one recommended before (#1107): an update must not point an
-    existing install at a model nobody pulled. A saved name never gets here.
+    The recommended model, unless the server has only the one recommended
+    before (#1107): an update must not point an existing install at a model
+    nobody pulled.
     """
     recommended = (
         MODEL_CATEGORY_SPECS.get(category, {})
@@ -2019,24 +2022,34 @@ def default_ollama_model(category: str, base_url: str) -> str | None:
         .get("ollama")
     )
     former = FORMER_OLLAMA_MODELS.get(category)
-    installed = _OLLAMA_INSTALLED.get(_ollama_server_key(base_url))
-    if not recommended or not former or installed is None:
+    if not recommended or not former:
         return recommended
-    if (
-        ollama_model_key(recommended) in installed
-        or ollama_model_key(former) not in installed
-    ):
-        return recommended
-    LOGGER.info(
-        "Ollama at %s does not have %s, the default %s model; using %s, the "
-        "earlier default, which it has. Pull %s there to use it.",
-        redact_url(base_url),
-        recommended,
-        category,
-        former,
-        recommended,
-    )
-    return former
+    keys = {ollama_model_key(name) for name in installed}
+    if ollama_model_key(recommended) not in keys and ollama_model_key(former) in keys:
+        return former
+    return recommended
+
+
+def default_ollama_model(category: str, base_url: str) -> str | None:
+    """
+    Return the Ollama model a category runs on a server when none is saved.
+
+    ``pick_ollama_default`` over the models the server listed at setup. A
+    saved name never gets here.
+    """
+    installed = _OLLAMA_INSTALLED.get(_ollama_server_key(base_url), frozenset())
+    model = pick_ollama_default(category, installed)
+    if model is not None and model == FORMER_OLLAMA_MODELS.get(category):
+        LOGGER.info(
+            "Ollama at %s does not have the default %s model; using %s, the "
+            "earlier default, which it has. To switch, pull %s there and "
+            "reload the integration.",
+            redact_url(base_url),
+            category,
+            model,
+            pick_ollama_default(category, ()),
+        )
+    return model
 
 
 def _ollama_thinks(caps: Any) -> bool | None:
@@ -2085,7 +2098,8 @@ async def async_load_ollama_thinking(
     Learn which models on these Ollama servers can think (#1141).
 
     Also records which models each server has, for ``default_ollama_model``.
-    Replaces what an earlier setup learned. ``reasoning_field`` then sends
+    Replaces what an earlier setup learned, except that a server that does not
+    answer keeps its model list. ``reasoning_field`` then sends
     ``reasoning: False`` to every model its server reports as thinking,
     whatever its name, and never to one it reports as not thinking (some
     builds reject it there, #473). Newer builds list capabilities in
@@ -2108,7 +2122,6 @@ async def async_load_ollama_thinking(
             return None
 
     payloads = await asyncio.gather(*(_ask(url, "api/tags", None) for url in urls))
-    _OLLAMA_INSTALLED.clear()
     for url, payload in zip(urls, payloads, strict=True):
         if (installed := _installed_from_tags(payload)) is not None:
             _OLLAMA_INSTALLED[_ollama_server_key(url)] = installed

@@ -30,6 +30,7 @@ from custom_components.home_generative_agent.const import (
     CONF_OLLAMA_CHAT_MODEL,
     CONF_OLLAMA_EMBEDDING_MODEL,
     CONF_OLLAMA_EMBEDDING_URL,
+    CONF_OLLAMA_SENTINEL_MODEL,
     CONF_OLLAMA_SUMMARIZATION_CONTEXT_SIZE,
     CONF_OLLAMA_SUMMARIZATION_MODEL,
     CONF_OLLAMA_URL,
@@ -57,7 +58,9 @@ from custom_components.home_generative_agent.const import (
     CONF_VLM_PROVIDER,
     CONF_VLM_TOP_P,
     DOMAIN,
+    FORMER_OLLAMA_MODELS,
     GEMINI_3_RECOMMENDED_TEMPERATURE,
+    OLLAMA_CATEGORY_URL_KEYS,
     RECOMMENDED_GEMINI_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
@@ -3068,3 +3071,68 @@ async def test_only_an_unsaved_ollama_model_falls_back_to_the_former_default(
 
     chat = cast("FakeConfiguredModel", _only_member(entry.runtime_data.chat_model))
     assert chat.config["configurable"]["model"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("category", "model_key"),
+    [
+        ("vlm", CONF_OLLAMA_VLM),
+        ("summarization", CONF_OLLAMA_SUMMARIZATION_MODEL),
+        ("sentinel", CONF_OLLAMA_SENTINEL_MODEL),
+    ],
+)
+async def test_each_unnamed_category_asks_its_own_server(
+    hass: Any, monkeypatch: pytest.MonkeyPatch, category: str, model_key: str
+) -> None:
+    """Only the category's own server decides which default it runs (#1107)."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _fallback_setup_data()
+    own = f"http://{category}-server:11434"
+    data.options[OLLAMA_CATEGORY_URL_KEYS[category]] = own
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    _former_defaults_only(monkeypatch, own)
+    monkeypatch.setattr(
+        hga_component, "unnamed_ollama_categories", lambda _entry: {category, "chat"}
+    )
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+
+    options = entry.runtime_data.options
+    assert options[model_key] == FORMER_OLLAMA_MODELS[category]
+    assert options[CONF_OLLAMA_CHAT_MODEL] == RECOMMENDED_OLLAMA_CHAT_MODEL
+
+
+@pytest.mark.asyncio
+async def test_an_ollama_backup_picks_its_own_default(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    A default chosen for the primary's server is not the backup's (#1107).
+
+    The backup inherits the model a feature names (#1022), but with none
+    named it was asked for the primary's default, which it may not have.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _ollama_primary_with_a_second_server()
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    _capture_recheck(monkeypatch)
+    _former_defaults_only(monkeypatch, "http://mac-mini:11434")
+    monkeypatch.setattr(
+        hga_component, "unnamed_ollama_categories", lambda _entry: {"chat"}
+    )
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry)
+
+    chat = entry.runtime_data.chat_model
+    assert isinstance(chat, FallbackChatModel)
+    primary, backup = (
+        cast("FakeConfiguredModel", member[0]).config["configurable"]
+        for member in chat.chain
+    )
+    assert primary["model"] == RECOMMENDED_OLLAMA_CHAT_MODEL
+    assert backup["model"] == "gpt-oss"
+    # The rest of the primary's settings still carry over.
+    assert backup["num_ctx"] == 8192

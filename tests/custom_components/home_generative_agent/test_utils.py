@@ -1746,6 +1746,12 @@ async def test_default_ollama_model_keeps_the_former_default_a_server_has(
         assert default("chat", url) == "qwen3.8"
     assert default("vlm", neither) == "qwen3.5:9b"
 
-    # The next setup replaces what this one learned.
-    await utils_mod.async_load_ollama_thinking(hass, [])
-    assert default("chat", old) == "qwen3.8"
+    # The next setup replaces what a server listed only if it answers again.
+    monkeypatch.setattr(
+        utils_mod,
+        "get_async_client",
+        lambda _hass: _tags_client({old: None, both: {"models": []}}),
+    )
+    await utils_mod.async_load_ollama_thinking(hass, [old, both])
+    assert default("chat", old) == "gpt-oss"
+    assert utils_mod._OLLAMA_INSTALLED[both] == frozenset()

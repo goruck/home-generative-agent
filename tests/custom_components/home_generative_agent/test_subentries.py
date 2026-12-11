@@ -47,6 +47,7 @@ from custom_components.home_generative_agent.const import (
     CONF_FEATURE_MODEL_REASONING,
     CONF_FEATURE_MODEL_REASONING_BUDGET,
     CONF_FEATURE_MODEL_REASONING_BY_MODEL,
+    CONF_FEATURE_MODEL_TEMPERATURE,
     CONF_FEATURE_MODEL_TOP_P,
     CONF_GEMINI_API_KEY,
     CONF_NOTIFY_SERVICE,
@@ -7030,3 +7031,148 @@ async def test_emptying_the_top_p_box_removes_the_value(hass: HomeAssistant) -> 
     result = await flow.async_step_feature_model({"model_name": "gpt-oss"})
     assert result.get("type") == "abort"
     assert feature.data[CONF_FEATURE_MODEL].get(CONF_FEATURE_MODEL_TOP_P) is None
+
+
+_FORMER_ONLY = ["gpt-oss:latest", "qwen3-vl:8b", "qwen3:8b", "qwen3:4b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("installed", "expected"),
+    [
+        (_FORMER_ONLY, "gpt-oss"),
+        ([*_FORMER_ONLY, "qwen3.8:latest"], "qwen3.8"),
+        (None, "qwen3.8"),
+    ],
+)
+async def test_feature_form_offers_a_default_the_server_has(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    installed: list[str] | None,
+    expected: str,
+) -> None:
+    """Saving the form untouched must not name a model nobody pulled (#1107)."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": installed})
+    entry, feature = _ollama_embedding_entry("conversation")
+    flow = _thinking_flow(hass, entry, feature)
+
+    await flow.async_step_user()
+    result = await flow.async_step_conversation({"model_provider_id": "prov1"})
+
+    schema = cast("Any", result.get("data_schema")).schema
+    field = next(key for key in schema if key == CONF_FEATURE_MODEL_NAME)
+    assert cast("Any", field).default() == expected
+
+
+@pytest.mark.asyncio
+async def test_basic_setup_saves_defaults_the_server_has(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Basic setup, run again on an older install, keeps models it has (#1107)."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": _FORMER_ONLY})
+    entry = DummyEntry()
+    provider = _ollama_provider("prov1", "http://ollama:11434")
+    provider.data["capabilities"] = ["chat", "vlm", "summarization"]
+    entry.subentries[provider.subentry_id] = provider
+    flow = _make_feature_flow_for_basic(hass, entry)
+
+    await flow.async_step_user()
+    await flow.async_step_setup_mode({"setup_mode": "basic"})
+
+    saved = {
+        s.data["feature_type"]: s.data[CONF_FEATURE_MODEL].get(CONF_FEATURE_MODEL_NAME)
+        for s in entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_FEATURE
+    }
+    assert saved["conversation"] == "gpt-oss"
+    assert saved["camera_image_analysis"] == "qwen3-vl:8b"
+    assert saved["conversation_summary"] == "qwen3:8b"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", [2, 5])
+async def test_migration_names_no_ollama_model_the_user_never_chose(
+    hass: HomeAssistant, version: int
+) -> None:
+    """
+    An old entry that ran the default is left unnamed, not given the new one.
+
+    A saved name is never checked against what the server has, so naming the
+    new default here would ask for a model nobody pulled (#1107).
+    """
+    subentries = []
+    if version > 2:
+        subentries = [
+            {
+                "subentry_type": SUBENTRY_TYPE_MODEL_PROVIDER,
+                "title": "Ollama",
+                "unique_id": "ollama",
+                "data": {
+                    "provider_type": "ollama",
+                    "capabilities": ["chat", "vlm", "summarization"],
+                    "settings": {"base_url": "http://ollama:11434"},
+                },
+            },
+            {
+                "subentry_type": SUBENTRY_TYPE_FEATURE,
+                "title": "Conversation",
+                "unique_id": "conversation",
+                "data": {"feature_type": "conversation"},
+            },
+        ]
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=version,
+        data={},
+        options={CONF_OLLAMA_URL: "http://ollama:11434"},
+        subentries_data=cast("Any", subentries),
+    )
+    entry.add_to_hass(hass)
+
+    assert await async_migrate_entry(hass, entry)
+
+    features = [
+        s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_TYPE_FEATURE
+    ]
+    assert features
+    for feature in features:
+        assert not feature.data.get(CONF_FEATURE_MODEL, {}).get(CONF_FEATURE_MODEL_NAME)
+
+
+@pytest.mark.asyncio
+async def test_setup_leaves_the_ollama_default_unsaved(hass: HomeAssistant) -> None:
+    """Assigning the only provider saves no name: the server decides it (#1107)."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=CONFIG_ENTRY_VERSION,
+        data={},
+        subentries_data=cast(
+            "Any",
+            [
+                {
+                    "subentry_type": SUBENTRY_TYPE_MODEL_PROVIDER,
+                    "title": "Ollama",
+                    "unique_id": "ollama",
+                    "data": {
+                        "provider_type": "ollama",
+                        "capabilities": ["chat", "vlm", "summarization"],
+                        "settings": {"base_url": "http://ollama:11434"},
+                    },
+                }
+            ],
+        ),
+    )
+    entry.add_to_hass(hass)
+
+    hga_component._ensure_default_feature_subentries(hass, entry)
+    hga_component._assign_first_provider_if_needed(hass, entry)
+
+    models = [
+        s.data[CONF_FEATURE_MODEL]
+        for s in entry.subentries.values()
+        if s.subentry_type == SUBENTRY_TYPE_FEATURE and s.data.get("model_provider_id")
+    ]
+    assert models
+    assert all(CONF_FEATURE_MODEL_NAME not in model for model in models)
+    # The other defaults are still saved.
+    assert all(CONF_FEATURE_MODEL_TEMPERATURE in model for model in models)

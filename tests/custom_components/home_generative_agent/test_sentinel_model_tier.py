@@ -234,6 +234,42 @@ def test_unnamed_ollama_categories_are_those_with_no_saved_model() -> None:
     }
 
 
+def test_unnamed_ollama_categories_follow_the_provider_a_feature_runs_on() -> None:
+    """A cloud category is never listed; a name dropped in a move is (#1107)."""
+    cloud = DummySubentry(
+        "cloud",
+        SUBENTRY_TYPE_MODEL_PROVIDER,
+        "OpenAI",
+        {"provider_type": "openai", "capabilities": ["chat"], "settings": {}},
+    )
+
+    def _feature(feature_type: str, pin: str, model: dict[str, Any]) -> DummySubentry:
+        return DummySubentry(
+            feature_type,
+            SUBENTRY_TYPE_FEATURE,
+            feature_type,
+            {
+                "feature_type": feature_type,
+                "model_provider_id": pin,
+                CONF_FEATURE_MODEL: model,
+            },
+        )
+
+    entry = _entry_with(
+        _ollama_provider(["vlm", "summarization"]),
+        cloud,
+        _feature("conversation", "cloud", {}),
+        # Its provider was deleted, so it moves and loses the cloud name.
+        _feature(
+            "camera_image_analysis", "deleted", {CONF_FEATURE_MODEL_NAME: "gpt-6-luna"}
+        ),
+        _feature(
+            "conversation_summary", "prov1", {CONF_FEATURE_MODEL_NAME: "qwen3:8b"}
+        ),
+    )
+    assert unnamed_ollama_categories(entry) == {"vlm"}  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------------------
 # The setup flow
 # ---------------------------------------------------------------------------

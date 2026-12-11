@@ -137,13 +137,10 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_GEMINI_SUMMARIZATION_MODEL,
     RECOMMENDED_GEMINI_VLM,
     RECOMMENDED_OLLAMA_CHAT_KEEPALIVE,
-    RECOMMENDED_OLLAMA_CHAT_MODEL,
     RECOMMENDED_OLLAMA_CONTEXT_SIZE,
     RECOMMENDED_OLLAMA_EMBEDDING_MODEL,
     RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
-    RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL,
     RECOMMENDED_OLLAMA_URL,
-    RECOMMENDED_OLLAMA_VLM,
     RECOMMENDED_OLLAMA_VLM_KEEPALIVE,
     RECOMMENDED_OLLAMA_VLM_URL,
     RECOMMENDED_OPENAI_CHAT_MODEL,
@@ -617,7 +614,12 @@ def _ollama_legacy_provider_settings(
     base_url: str,
     categories: set[str],
 ) -> dict[str, Any]:
-    """Build settings for a legacy Ollama provider."""
+    """
+    Build settings for a legacy Ollama provider.
+
+    A model name never saved stays None: setup then picks the default from what
+    the server has (#1107).
+    """
     settings: dict[str, Any] = {
         "name": name,
         "provider_type": "ollama",
@@ -628,9 +630,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "chat_url": base_url,
-                "chat_model": options.get(
-                    CONF_OLLAMA_CHAT_MODEL, RECOMMENDED_OLLAMA_CHAT_MODEL
-                ),
+                "chat_model": options.get(CONF_OLLAMA_CHAT_MODEL),
                 "chat_keepalive": options.get(
                     CONF_OLLAMA_CHAT_KEEPALIVE, RECOMMENDED_OLLAMA_CHAT_KEEPALIVE
                 ),
@@ -645,7 +645,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "vlm_url": base_url,
-                "vlm_model": options.get(CONF_OLLAMA_VLM, RECOMMENDED_OLLAMA_VLM),
+                "vlm_model": options.get(CONF_OLLAMA_VLM),
                 "vlm_keepalive": options.get(
                     CONF_OLLAMA_VLM_KEEPALIVE, RECOMMENDED_OLLAMA_VLM_KEEPALIVE
                 ),
@@ -659,10 +659,7 @@ def _ollama_legacy_provider_settings(
         settings.update(
             {
                 "summarization_url": base_url,
-                "summarization_model": options.get(
-                    CONF_OLLAMA_SUMMARIZATION_MODEL,
-                    RECOMMENDED_OLLAMA_SUMMARIZATION_MODEL,
-                ),
+                "summarization_model": options.get(CONF_OLLAMA_SUMMARIZATION_MODEL),
                 "summarization_keepalive": options.get(
                     CONF_OLLAMA_SUMMARIZATION_KEEPALIVE,
                     RECOMMENDED_OLLAMA_SUMMARIZATION_KEEPALIVE,
