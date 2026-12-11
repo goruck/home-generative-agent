@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.helpers import issue_registry as ir
@@ -24,6 +25,11 @@ from pytest_homeassistant.common import MockConfigEntry
 import custom_components.home_generative_agent as hga_component
 from custom_components.home_generative_agent.const import DOMAIN
 from custom_components.home_generative_agent.core import discovery_guard as guard
+from custom_components.home_generative_agent.core.fallback import (
+    EmptyModelContentError,
+    ModelChainTimeoutError,
+    ProviderStalledError,
+)
 from custom_components.home_generative_agent.core.sentinel_health_sensor import (
     SentinelHealthSensor,
 )
@@ -75,6 +81,7 @@ def _quiet_cycle() -> Iterator[None]:
         ),
         patch.object(de, "reduce_snapshot_for_discovery", return_value={}),
         patch.object(de, "wait_sentinel_call_gap", AsyncMock()),
+        patch.object(guard, "_now", lambda: _Clock.now),
     ):
         yield
 
@@ -91,10 +98,21 @@ def _engine(
     )
 
 
+class _Clock:
+    """The guard's clock; an hour passes before every cycle."""
+
+    now = 0.0
+
+
+async def _run(engine: SentinelDiscoveryEngine, after_s: float = 3600) -> None:
+    _Clock.now += after_s
+    await engine.async_run_now()
+
+
 async def _cycle(
     engine: SentinelDiscoveryEngine, reply: Any = GOOD, times: int = 1
 ) -> None:
-    """Run cycles whose model call answers with *reply*, or raises it."""
+    """Run hourly cycles whose model call answers with *reply*, or raises it."""
     call = (
         AsyncMock(side_effect=reply)
         if isinstance(reply, BaseException)
@@ -102,7 +120,7 @@ async def _cycle(
     )
     with patch.object(de, "run_sentinel_model_call", call):
         for _ in range(times):
-            await engine.async_run_now()
+            await _run(engine)
 
 
 def _issues(hass: HomeAssistant) -> dict[str, ir.IssueEntry]:
@@ -130,6 +148,16 @@ DEFERRED_ISSUE = "sentinel_discovery_failing_deferred"
             SentinelLLMDeferredError("discovery", "deferred"),
             "deferred",
             DEFERRED_ISSUE,
+        ),
+        (
+            ProviderStalledError("Ollama is not answering"),
+            "timeout",
+            TIMEOUT_ISSUE,
+        ),
+        (
+            EmptyModelContentError("Empty model content after length-limited"),
+            "empty_output",
+            "sentinel_discovery_failing_invalid_output",
         ),
         ("", "empty_output", "sentinel_discovery_failing_invalid_output"),
         ("not json", "invalid_output", "sentinel_discovery_failing_invalid_output"),
@@ -204,7 +232,7 @@ async def test_the_placeholder_model_is_no_model(hass: HomeAssistant) -> None:
     """A provider down at setup reads as no model, not as an empty reply."""
     engine = _engine(hass, model=cast("Any", hga_component).NullChat())
     for _ in range(LIMIT):
-        await engine.async_run_now()
+        await _run(engine)
     assert (await engine.async_health())["last_outcome"] == "no_model"
     assert list(_issues(hass)) == ["sentinel_discovery_failing_no_model"]
 
@@ -267,6 +295,112 @@ async def test_a_reload_keeps_the_notice_until_a_cycle_finishes(
 
 
 @pytest.mark.asyncio
+async def test_the_count_survives_reloads(hass: HomeAssistant) -> None:
+    """An entry reloaded about once an hour still gets its notice."""
+    for _ in range(LIMIT - 1):
+        engine = _engine(hass)
+        await _cycle(engine, TimeoutError())
+        await engine.stop()
+    assert not _issues(hass)
+    await _cycle(_engine(hass), TimeoutError())
+    assert list(_issues(hass)) == [TIMEOUT_ISSUE]
+
+
+@pytest.mark.asyncio
+async def test_failures_in_a_brief_outage_raise_nothing(hass: HomeAssistant) -> None:
+    """Retries by hand, or a short interval, must also last long enough."""
+    engine = _engine(hass)
+    with patch.object(de, "run_sentinel_model_call", side_effect=TimeoutError()):
+        for _ in range(LIMIT * 2):
+            await _run(engine, after_s=60)
+        assert not _issues(hass)
+        await _run(engine, after_s=guard.DISCOVERY_FAILING_BEFORE_ISSUE_S)
+    assert list(_issues(hass)) == [TIMEOUT_ISSUE]
+
+
+@pytest.mark.asyncio
+async def test_the_first_notice_names_the_usual_cause(hass: HomeAssistant) -> None:
+    """One odd failure at the end does not name the notice."""
+    engine = _engine(hass)
+    await _cycle(engine, SentinelLLMDeferredError("discovery", "x"), LIMIT - 1)
+    await _cycle(engine, TimeoutError())
+    assert list(_issues(hass)) == [DEFERRED_ISSUE]
+
+
+def _caused(err: Exception, cause: Exception) -> Exception:
+    err.__cause__ = cause
+    return err
+
+
+@pytest.mark.parametrize(
+    ("err", "outcome"),
+    [
+        (httpx.ReadTimeout("slow"), "timeout"),
+        (ModelChainTimeoutError("all timed out"), "timeout"),
+        # A server that is off is not a slow one.
+        (httpx.ConnectTimeout("no answer"), "llm_error"),
+        (
+            _caused(ModelChainTimeoutError("all"), httpx.ConnectTimeout("off")),
+            "llm_error",
+        ),
+        (ConnectionError("refused"), "llm_error"),
+        (_caused(OSError("chain"), EmptyModelContentError("length")), "empty_output"),
+    ],
+)
+def test_a_failed_call_is_sorted_by_what_went_wrong(
+    err: Exception, outcome: str
+) -> None:
+    """Client timeouts and chain errors get the notice that fits them."""
+    assert de._failed_call_outcome(err) == outcome
+
+
+@pytest.mark.asyncio
+async def test_each_kind_of_failure_logs_its_first_occurrence(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The notice names a log line; earlier timeouts must not use it up."""
+    engine = _engine(hass)
+    await _cycle(engine, TimeoutError(), 3)
+    await _cycle(engine, OSError("model not found"))
+    assert caplog.text.count("Discovery LLM call timed out") == 1
+    assert "Discovery LLM call failed: model not found" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_counts_change_only_with_the_outcome(hass: HomeAssistant) -> None:
+    """A running cycle does not show zeros beside the last one's ok."""
+    engine = _engine(hass)
+    engine._discovery_cycle_stats = {"candidates_generated": 3}
+    seen: list[int] = []
+
+    async def _call(*_args: Any, **_kwargs: Any) -> Any:
+        seen.append(engine.discovery_cycle_stats["candidates_generated"])
+        raise TimeoutError
+
+    with patch.object(de, "run_sentinel_model_call", _call):
+        await _run(engine)
+    assert seen == [3]
+    assert engine.discovery_cycle_stats["candidates_generated"] == 0
+
+
+@pytest.mark.asyncio
+async def test_with_discovery_off_manual_runs_raise_nothing(
+    hass: HomeAssistant,
+) -> None:
+    """The trigger action works with discovery off, without a notice."""
+    engine = _engine(hass)
+    off = SentinelDiscoveryEngine(
+        hass=hass,
+        options={},
+        model=engine._model,
+        store=cast("DiscoveryStore", _Store()),
+    )
+    await _cycle(off, TimeoutError(), LIMIT)
+    assert off.last_outcome == "timeout"
+    assert not _issues(hass)
+
+
+@pytest.mark.asyncio
 async def test_a_cycle_that_outlives_the_stop_changes_nothing(
     hass: HomeAssistant,
 ) -> None:
@@ -291,6 +425,7 @@ async def test_last_success_survives_a_restart_and_is_not_the_models_word(
     completed = store.records[-1]["completed_at"]
     assert not completed.startswith("1999")
 
+    hass.data[DOMAIN].clear()  # what a restart forgets
     restarted = await _engine(hass, store).async_health()
     assert restarted == {
         "last_outcome": None,
@@ -357,14 +492,11 @@ async def test_setup_with_discovery_off_and_a_disable_clear_the_notice(
     component = cast("Any", hga_component)
 
     def _raise() -> None:
-        guard.async_note_discovery_failure(
-            hass,
-            ENTRY_ID,
-            cause=TIMEOUT_ISSUE,
-            model="qwen-test",
-            failures=LIMIT,
-            cause_failures=LIMIT,
-        )
+        health = guard.discovery_health(hass, ENTRY_ID)
+        for _ in range(LIMIT):
+            health.note_failure("timeout")
+            _Clock.now += 3600
+        guard.async_sync_discovery_issue(hass, ENTRY_ID, health, "qwen-test")
         assert _issues(hass)
 
     data = _fallback_setup_data()

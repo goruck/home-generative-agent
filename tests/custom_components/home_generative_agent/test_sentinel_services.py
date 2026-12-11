@@ -100,11 +100,13 @@ def _make_entry(
 
 @pytest.mark.asyncio
 async def test_trigger_sentinel_discovery_service_runs_engine() -> None:
-    discovery_engine = SimpleNamespace(async_run_now=AsyncMock(return_value=True))
+    discovery_engine = SimpleNamespace(
+        async_run_now=AsyncMock(return_value=True), last_outcome="timeout"
+    )
     entry = _make_entry(discovery_engine=discovery_engine)
     response = await _hga_component._trigger_sentinel_discovery(entry)
 
-    assert response == {"status": "ok"}
+    assert response == {"status": "ok", "outcome": "timeout"}
     discovery_engine.async_run_now.assert_awaited_once()
 
 

@@ -315,6 +315,18 @@ _CONNECTION_ERROR_NAMES = frozenset({"APIConnectionError"})
 _HEADER_ECHO_ERROR_NAMES = frozenset({"LocalProtocolError"})
 
 
+def is_empty_content_error(err: BaseException) -> bool:
+    """Return True if the model answered, but ran out of length with no text."""
+    seen: BaseException | None = err
+    for _ in range(_MAX_CAUSE_DEPTH):
+        if seen is None:
+            return False
+        if isinstance(seen, EmptyModelContentError):
+            return True
+        seen = seen.__cause__
+    return False
+
+
 def _next_in_chain(err: BaseException) -> BaseException | None:
     """Return the error a traceback prints after this one, if any."""
     if err.__cause__ is not None:
@@ -560,6 +572,10 @@ def _merge_model_config(model: Any, config: dict[str, Any] | None) -> dict[str, 
     return _merge_config(existing if isinstance(existing, dict) else None, config)
 
 
+class EmptyModelContentError(HomeAssistantError):
+    """The model used up its output length without answering anything."""
+
+
 def _retryable_empty_response(result: Any) -> HomeAssistantError | None:
     """Return retryable error when a model hit length limit with empty content."""
     content = getattr(result, "content", None)
@@ -586,7 +602,7 @@ def _retryable_empty_response(result: Any) -> HomeAssistantError | None:
 
     model_name = metadata.get("model_name") or metadata.get("model")
     msg = f"Empty model content after length-limited response from {model_name}"
-    return HomeAssistantError(msg)
+    return EmptyModelContentError(msg)
 
 
 def _raise_for_retryable_empty_response(result: Any) -> None:

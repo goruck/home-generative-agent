@@ -818,7 +818,8 @@ async def _trigger_sentinel_discovery(entry: HGAConfigEntry) -> dict[str, Any]:
         return {"status": "unavailable"}
     started = await discovery_engine.async_run_now()
     if started:
-        return {"status": "ok"}
+        # "ok" says the cycle ran; the outcome, whether it got anywhere (#1173).
+        return {"status": "ok", "outcome": discovery_engine.last_outcome}
     # A stopped engine (a reload or shutdown in progress) is not busy (#986).
     return {"status": "unavailable" if discovery_engine.stopped else "busy"}
 
@@ -4984,6 +4985,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     action_handler.undo_allowed = _undo_allowed
     action_handler.undo_block_reason = _undo_block_reason
     action_handler.run_on_tap = _run_on_tap
+    discovery_enabled = bool(
+        options.get(CONF_SENTINEL_ENABLED, RECOMMENDED_SENTINEL_ENABLED)
+        and options.get(
+            CONF_SENTINEL_DISCOVERY_ENABLED, RECOMMENDED_SENTINEL_DISCOVERY_ENABLED
+        )
+    )
     discovery_engine = SentinelDiscoveryEngine(
         hass=hass,
         options=options,
@@ -4994,7 +5001,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         baseline_updater=baseline_updater,
         deployment=sentinel_deployment,
         health_stats=sentinel_run_stats,
-        entry_id=entry.entry_id,
+        entry_id=entry.entry_id if discovery_enabled else None,
     )
 
     face_recognition = options.get(CONF_FACE_RECOGNITION, RECOMMENDED_FACE_RECOGNITION)
@@ -5090,10 +5097,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             sentinel.start()
         else:
             defer_start_until_hass_started(hass, entry, sentinel.start)
-    if options.get(CONF_SENTINEL_ENABLED, RECOMMENDED_SENTINEL_ENABLED) and options.get(
-        CONF_SENTINEL_DISCOVERY_ENABLED,
-        RECOMMENDED_SENTINEL_DISCOVERY_ENABLED,
-    ):
+    if discovery_enabled:
         if hass.is_running:
             discovery_engine.start()
         else:

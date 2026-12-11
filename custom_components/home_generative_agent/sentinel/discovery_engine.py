@@ -11,12 +11,14 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import voluptuous as vol
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_DISCOVERY_INTERVAL_SECONDS,
     SENTINEL_TRIAGE_CALL_GAP_S,
+    SIGNAL_SENTINEL_RUN_COMPLETE,
 )
 from custom_components.home_generative_agent.core.discovery_guard import (
     OUTCOME_DEFERRED,
@@ -28,9 +30,15 @@ from custom_components.home_generative_agent.core.discovery_guard import (
     OUTCOME_OK,
     OUTCOME_SNAPSHOT_ERROR,
     OUTCOME_TIMEOUT,
-    async_clear_discovery_issue,
-    async_note_discovery_failure,
-    discovery_failure_cause,
+    DiscoveryHealth,
+    async_sync_discovery_issue,
+    discovery_health,
+)
+from custom_components.home_generative_agent.core.fallback import (
+    ProviderStalledError,
+    is_empty_content_error,
+    is_timeout_error,
+    never_connected,
 )
 from custom_components.home_generative_agent.core.stop_latch import StopLatch
 from custom_components.home_generative_agent.core.utils import (
@@ -454,14 +462,13 @@ class SentinelDiscoveryEngine:
         self._stop_event = asyncio.Event()
         self._run_lock = asyncio.Lock()
         self._discovery_cycle_stats: dict[str, int] = {}
-        # Whose repair issue a run of failed cycles raises; None raises none.
+        # Whose repair issue a run of failed cycles raises. None raises none:
+        # with discovery off, only a manual run ever gets here.
         self._entry_id = entry_id
-        # How the cycles have been ending (#1173).
-        self._last_outcome: str | None = None
-        self._last_success: str | None = None
-        self._consecutive_failures = 0
-        self._failure_cause: str | None = None
-        self._cause_failures = 0
+        # How the cycles have been ending (#1173), across the entry's reloads.
+        self._health = (
+            DiscoveryHealth() if entry_id is None else discovery_health(hass, entry_id)
+        )
         self._log_limiter = RepeatingLogLimiter(LOGGER)
         # One-way latch set by stop(). An engine belongs to exactly one
         # config-entry setup, so once it has been stopped it must never run
@@ -610,30 +617,23 @@ class SentinelDiscoveryEngine:
             # A cycle that outlived the stop: the reloaded entry's engine, or
             # the cleanup of a removed one, owns the issue now.
             return
-        self._last_outcome = outcome
         if outcome == OUTCOME_OK:
-            self._last_success = dt_util.utcnow().isoformat()
-            self._consecutive_failures = 0
-            self._failure_cause = None
-            self._cause_failures = 0
-            if self._entry_id is not None:
-                async_clear_discovery_issue(self._hass, self._entry_id)
+            self._health.note_success(dt_util.utcnow().isoformat())
+        else:
+            self._health.note_failure(outcome)
+        if self._entry_id is None:
             return
-        cause = discovery_failure_cause(outcome)
-        self._consecutive_failures += 1
-        self._cause_failures = (
-            self._cause_failures + 1 if cause == self._failure_cause else 1
+        async_sync_discovery_issue(
+            self._hass, self._entry_id, self._health, _resolved_model_name(self._model)
         )
-        self._failure_cause = cause
-        if self._entry_id is not None:
-            async_note_discovery_failure(
-                self._hass,
-                self._entry_id,
-                cause=cause,
-                model=_resolved_model_name(self._model),
-                failures=self._consecutive_failures,
-                cause_failures=self._cause_failures,
-            )
+        # The health sensor otherwise shows this only after the next Sentinel
+        # run.
+        async_dispatcher_send(self._hass, SIGNAL_SENTINEL_RUN_COMPLETE)
+
+    @property
+    def last_outcome(self) -> str | None:
+        """Return how the most recent cycle ended."""
+        return self._health.last_outcome
 
     @property
     def discovery_cycle_stats(self) -> dict[str, int]:
@@ -642,28 +642,36 @@ class SentinelDiscoveryEngine:
 
     async def async_health(self) -> dict[str, Any]:
         """Return how the discovery cycles have been ending (#1173)."""
-        last_success = self._last_success
+        last_success = self._health.last_success
         if last_success is None:
-            # Nothing since this engine was built: the newest stored record
-            # says when a cycle last succeeded before the restart or reload.
+            # Nothing since Home Assistant started: the newest stored record
+            # says when a cycle last succeeded before that.
             # Not its generated_at, which the model writes.
             for record in await self._store.async_get_latest(1):
                 stored = record.get(_COMPLETED_AT_KEY)
                 last_success = stored if isinstance(stored, str) else None
         return {
-            "last_outcome": self._last_outcome,
+            "last_outcome": self._health.last_outcome,
             "last_success": last_success,
-            "consecutive_failures": self._consecutive_failures,
+            "consecutive_failures": self._health.failures,
         }
 
-    async def _run_once(self) -> str:  # noqa: PLR0911, PLR0912, PLR0915
+    async def _run_once(self) -> str:
         """Run one discovery cycle and return its outcome."""
-        self._discovery_cycle_stats = {
+        stats = {
             "candidates_generated": 0,
             "candidates_novel": 0,
             "candidates_deduplicated": 0,
             "unsupported_ttl_expired": 0,
         }
+        try:
+            return await self._run_cycle(stats)
+        finally:
+            # Together with the outcome, never before: zeros beside the last
+            # cycle's "ok" would read as a cycle that found nothing.
+            self._discovery_cycle_stats = stats
+
+    async def _run_cycle(self, stats: dict[str, int]) -> str:  # noqa: PLR0911, PLR0912, PLR0915
         if self._model is None:
             LOGGER.warning("Discovery skipped: no model configured.")
             return OUTCOME_NO_MODEL
@@ -674,6 +682,7 @@ class SentinelDiscoveryEngine:
             self._log_limiter.warning(
                 "snapshot_build",
                 "Failed to build snapshot for discovery.",
+                exc_info=True,
             )
             return OUTCOME_SNAPSHOT_ERROR
         self._log_limiter.recovered(
@@ -707,7 +716,7 @@ class SentinelDiscoveryEngine:
                         "Discovery TTL cleanup: expired %d unsupported proposal(s).",
                         expired,
                     )
-                    self._discovery_cycle_stats["unsupported_ttl_expired"] += expired
+                    stats["unsupported_ttl_expired"] += expired
             except Exception:  # noqa: BLE001
                 self._log_limiter.warning(
                     "ttl_cleanup",
@@ -821,37 +830,36 @@ class SentinelDiscoveryEngine:
         except SentinelLLMDeferredError as err:
             LOGGER.info("Discovery LLM call deferred: %s", err)
             return OUTCOME_DEFERRED
-        except TimeoutError:
-            self._log_limiter.warning(
-                "llm_call",
-                "Discovery LLM call timed out after %.0fs; skipping cycle.",
-                _DISCOVERY_LLM_TIMEOUT_S,
-            )
-            return OUTCOME_TIMEOUT
         except Exception as err:  # noqa: BLE001
             # Provider errors (e.g. ollama.ResponseError for an un-pulled
             # model, httpx transport failures) do not subclass the usual
             # ValueError/RuntimeError families; a narrow catch here let them
             # escape and kill the discovery loop (issue #465).
-            self._log_limiter.warning(
-                "llm_call",
-                "Discovery LLM call failed: %s",
-                err,
+            outcome = _failed_call_outcome(err)
+            # A limiter key each: the notice for one kind names its log line,
+            # which a run of the other must not have used up.
+            if type(err) is TimeoutError:
+                self._log_limiter.warning(
+                    outcome,
+                    "Discovery LLM call timed out after %.0fs; skipping cycle.",
+                    _DISCOVERY_LLM_TIMEOUT_S,
+                )
+            else:
+                self._log_limiter.warning(outcome, "Discovery LLM call failed: %s", err)
+            return outcome
+        for failed in (OUTCOME_TIMEOUT, OUTCOME_LLM_ERROR):
+            self._log_limiter.recovered(
+                failed, "Discovery LLM call recovered after %d failed cycle(s)."
             )
-            return OUTCOME_LLM_ERROR
-        self._log_limiter.recovered(
-            "llm_call",
-            "Discovery LLM call recovered after %d failed cycle(s).",
-        )
 
         content = extract_final(getattr(result, "content", None) or "")
         if not content:
             self._log_limiter.warning(
-                "empty_output", "Discovery LLM returned an empty reply."
+                OUTCOME_EMPTY_OUTPUT, "Discovery LLM returned an empty reply."
             )
             return OUTCOME_EMPTY_OUTPUT
         self._log_limiter.recovered(
-            "empty_output",
+            OUTCOME_EMPTY_OUTPUT,
             "Discovery LLM reply recovered after %d empty response(s).",
         )
 
@@ -889,7 +897,7 @@ class SentinelDiscoveryEngine:
             "Discovery candidates recovered after %d invalid response(s).",
         )
         candidates = [item for item in raw_candidates if isinstance(item, dict)]
-        self._discovery_cycle_stats["candidates_generated"] = len(candidates)
+        stats["candidates_generated"] = len(candidates)
         candidates, unknown_network = _drop_unknown_network_citations(
             candidates, reduced_snapshot
         )
@@ -904,10 +912,8 @@ class SentinelDiscoveryEngine:
             _battery_level_entity_ids(self._hass, snapshot),
         )
         filtered_candidates = [*unknown_network, *filtered_candidates]
-        self._discovery_cycle_stats["candidates_novel"] = len(filtered)
-        self._discovery_cycle_stats["candidates_deduplicated"] = len(
-            filtered_candidates
-        )
+        stats["candidates_novel"] = len(filtered)
+        stats["candidates_deduplicated"] = len(filtered_candidates)
         validated["candidates"] = filtered
         validated["filtered_candidates"] = filtered_candidates
         validated[_COMPLETED_AT_KEY] = dt_util.utcnow().isoformat()
@@ -1365,6 +1371,20 @@ def _singularize_token(token: str) -> str:
     if len(token) > _MIN_PLURAL_TOKEN_LENGTH and token.endswith("s"):
         return token[:-1]
     return token
+
+
+def _failed_call_outcome(err: Exception) -> str:
+    """Return the outcome of a cycle whose model call raised *err*."""
+    if is_empty_content_error(err):
+        return OUTCOME_EMPTY_OUTPUT
+    # A stalled provider is one that timed out several times: refused at once
+    # now, but for the user it is still the server that does not answer.
+    if isinstance(err, ProviderStalledError):
+        return OUTCOME_TIMEOUT
+    # A server that is off can also show as a (connect) timeout.
+    if is_timeout_error(err) and not never_connected(err):
+        return OUTCOME_TIMEOUT
+    return OUTCOME_LLM_ERROR
 
 
 def _resolved_model_name(model: Any) -> str:
