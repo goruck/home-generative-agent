@@ -27,6 +27,7 @@ import custom_components.home_generative_agent.agent.graph as agent_graph
 from custom_components.home_generative_agent.const import (
     PAST_SUMMARY_NOTE,
     SUMMARY_COMPACT_ABOVE_CHARS,
+    SUMMARY_PROMPT_MAX_CHARS,
 )
 from custom_components.home_generative_agent.core.fallback import (
     ModelChainTimeoutError,
@@ -319,7 +320,7 @@ async def test_long_notes_are_shortened_in_a_turn_of_their_own(
     (request,), result = await _run(monkeypatch, removed, earlier, SHORTER)
 
     # The trimmed messages stay, for the next turn to trim again.
-    assert result == {"summary": SHORTER.strip()}
+    assert result == {"summary": SHORTER.strip(), "summary_failed_turns": 0}
     compact = request[1].content
     assert compact.startswith("<notes>\nThe user prefers Fahrenheit.")
     assert "at most 300 words" in compact
@@ -350,7 +351,7 @@ async def test_notes_that_grow_too_long_wait_for_the_next_turn(
 async def test_notes_waiting_to_be_shortened_do_not_crowd_the_prompt(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The model sees the newest of them, as much as shortened notes may take."""
+    """The model sees all of one turn's overflow, and no more than that."""
     sent: list[Any] = []
 
     async def _answer(_model: Any, messages: Any, *_a: Any, **_k: Any) -> AIMessage:
@@ -387,7 +388,7 @@ async def test_notes_waiting_to_be_shortened_do_not_crowd_the_prompt(
     prompt = str(sent[0].content)
     assert "Note 299: the hall light is off." in prompt
     assert "Note 0:" not in prompt
-    assert len(prompt) < SUMMARY_COMPACT_ABOVE_CHARS + 500
+    assert len(prompt) < SUMMARY_PROMPT_MAX_CHARS + 500
 
 
 @pytest.mark.asyncio
@@ -416,21 +417,31 @@ async def test_a_rewrite_that_left_the_notes_out_is_not_used(
     assert "did not shorten" in caplog.text
 
 
+_TIMED_OUT = HomeAssistantError("Model invocation timed out after 120 s.")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("error", "traceback"),
+    ("error", "failed", "waiting", "failed_after"),
     [
-        (HomeAssistantError("Model invocation timed out after 120 s."), False),
-        (TypeError("unexpected reply shape"), True),
+        (_TIMED_OUT, 0, 2, 1),
+        (ProviderStalledError("All providers are stalled."), 3, 2, 3),
+        (_TIMED_OUT, 10, 2, None),
+        (_TIMED_OUT, 0, 42, None),
+        (TypeError("unexpected reply shape"), 0, 2, None),
     ],
-    ids=["model failure", "bug"],
+    ids=["kept", "refused", "too many turns", "too many messages", "bug"],
 )
-async def test_a_failed_rewrite_does_not_fail_the_turn(
+async def test_a_failed_rewrite_keeps_the_notes_for_the_next_turn(  # noqa: PLR0913
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     error: Exception,
-    traceback: bool,  # noqa: FBT001
+    failed: int,
+    waiting: int,
+    failed_after: int | None,
 ) -> None:
+    """Within the limits of a failed request for notes; past them, cut (#1132)."""
+
     async def _fails(*_a: Any, **_k: Any) -> AIMessage:
         raise error
 
@@ -438,18 +449,25 @@ async def test_a_failed_rewrite_does_not_fail_the_turn(
     state: Any = {
         "messages": [],
         "summary": _long_notes(),
-        "messages_to_remove": _turn(2, "Is the alarm armed?", "It is disarmed."),
+        "messages_to_remove": _turns(waiting // 2),
+        "summary_failed_turns": failed,
     }
     config: Any = {"configurable": {"summarization_model": object()}}
 
     with caplog.at_level(logging.WARNING):
         result = await agent_graph._summarize_and_remove_messages(state, config)
 
-    assert len(result["summary"]) <= SUMMARY_COMPACT_ABOVE_CHARS
-    assert result["summary"].endswith("Note 299: the hall light is off.")
+    # The trimmed messages stay either way.
     assert "messages" not in result
+    if failed_after is None:
+        assert len(result["summary"]) <= SUMMARY_COMPACT_ABOVE_CHARS
+        assert result["summary"].endswith("Note 299: the hall light is off.")
+        assert result["summary_failed_turns"] == 0
+    else:
+        assert result["summary"] == _long_notes()
+        assert result["summary_failed_turns"] == failed_after
     (record,) = [r for r in caplog.records if "Shortening" in r.getMessage()]
-    assert bool(record.exc_info) is traceback
+    assert bool(record.exc_info) is isinstance(error, TypeError)
 
 
 @pytest.mark.parametrize(

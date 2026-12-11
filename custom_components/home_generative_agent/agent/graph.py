@@ -78,6 +78,7 @@ from custom_components.home_generative_agent.const import (
     SUMMARIZATION_SYSTEM_PROMPT,
     SUMMARY_COMPACT_ABOVE_CHARS,
     SUMMARY_COMPACT_MIN_CHARS,
+    SUMMARY_PROMPT_MAX_CHARS,
     TOOL_CALL_ERROR_TEMPLATE,
     TOOL_CALL_TRANSIENT_ERROR_TEMPLATE,
     TOOL_INCLUSIONS_MAX_PER_TURN,
@@ -4277,9 +4278,8 @@ async def _call_model(
         conf["prompt"],
         conf.get("prompt_volatile", ""),
         memories,
-        # Notes over the limit wait for this turn's end to be shortened; until
-        # then they take no more of the prompt than shortened ones may.
-        _newest_notes(state.get("summary", ""), SUMMARY_COMPACT_ABOVE_CHARS),
+        # Notes waiting to be shortened may be longer than this.
+        _newest_notes(state.get("summary", ""), SUMMARY_PROMPT_MAX_CHARS),
     )
 
     # Model input = System + current messages.
@@ -4498,41 +4498,6 @@ def _newest_notes(summary: str, limit: int) -> str:
     return tail
 
 
-async def _compact_summary(config: RunnableConfig, summary: str) -> str:
-    """
-    Return the notes, too long by now, shortened by the model.
-
-    The only request that lets a model rewrite the notes, so its reply is
-    used only if it is shorter and not so short that it must have left most
-    of them out (a refusal, or the newest notes alone). Otherwise, and when
-    the request fails, the notes lose their oldest part instead: the summary
-    cannot grow without bound, and a failure here does not fail the turn.
-    """
-    try:
-        shorter = await _ask_summarization_model(
-            config,
-            SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
-        )
-    except Exception as err:
-        # Runs after the turn was answered: no failure here may fail it.
-        LOGGER.warning(
-            "Shortening the conversation summary failed: %s",
-            _summary_error_text(err),
-            exc_info=err if _is_a_bug(err) else None,
-        )
-        shorter = ""
-    if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
-        summary = shorter
-    else:
-        LOGGER.warning(
-            "The summarization model did not shorten the conversation summary "
-            "(%d characters in, %d out); dropping its oldest part instead.",
-            len(summary),
-            len(shorter),
-        )
-    return _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS)
-
-
 # A failed summary request is tried again on the next turn, its trimmed
 # messages kept in state meanwhile (#1131), while both limits hold: they
 # bound the history and the request that finally goes through. Past them the
@@ -4607,6 +4572,59 @@ def _after_failed_summary(
     return dropped
 
 
+async def _compact_summary(
+    config: RunnableConfig, summary: str, waiting: int, failed_turns: int
+) -> dict[str, Any]:
+    """
+    Return the state update for notes that have grown too long.
+
+    The only request that lets a model rewrite the notes, so its reply is
+    used only if it is shorter and not so short that it must have left most
+    of them out (a refusal, or the newest notes alone). Otherwise the notes
+    lose their oldest part instead, so they cannot grow without bound. When
+    the model fails they are kept to shorten on the next turn, for as long as
+    a failed request for notes would be. *waiting* trimmed messages stay in
+    the history meanwhile. A failure here does not fail the turn.
+    """
+    try:
+        shorter = await _ask_summarization_model(
+            config,
+            SUMMARIZATION_COMPACT_PROMPT.format(summary=_summary_request_text(summary)),
+        )
+    except Exception as err:
+        # Runs after the turn was answered: no failure here may fail it.
+        is_a_bug = _is_a_bug(err)
+        LOGGER.warning(
+            "Shortening the conversation summary failed: %s",
+            _summary_error_text(err),
+            exc_info=err if is_a_bug else None,
+        )
+        if (
+            not is_a_bug
+            and failed_turns < _SUMMARY_RETRY_MAX_TURNS
+            and waiting <= _SUMMARY_RETRY_MAX_MESSAGES
+        ):
+            refused = isinstance(err, ProviderRefusedError)
+            return {
+                "summary": summary,
+                "summary_failed_turns": failed_turns + (0 if refused else 1),
+            }
+        shorter = ""
+    if SUMMARY_COMPACT_MIN_CHARS <= len(shorter) < len(summary):
+        summary = shorter
+    else:
+        LOGGER.warning(
+            "The summarization model did not shorten the conversation summary "
+            "(%d characters in, %d out); dropping its oldest part instead.",
+            len(summary),
+            len(shorter),
+        )
+    return {
+        "summary": _newest_notes(summary, SUMMARY_COMPACT_ABOVE_CHARS),
+        "summary_failed_turns": 0,
+    }
+
+
 async def _summarize_and_remove_messages(
     state: State, config: RunnableConfig
 ) -> dict[str, Any]:
@@ -4620,7 +4638,12 @@ async def _summarize_and_remove_messages(
     if len(summary) > SUMMARY_COMPACT_ABOVE_CHARS:
         # One request per turn (#1132): this one shortens the notes, and any
         # trimmed messages stay for the next turn to trim again and summarize.
-        return {"summary": await _compact_summary(config, summary)}
+        return await _compact_summary(
+            config,
+            summary,
+            len(msgs_to_remove),
+            state.get("summary_failed_turns", 0),
+        )
     if not msgs_to_remove:
         # Nothing waits from a failed request either: its messages would be
         # trimmed again.
