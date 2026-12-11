@@ -670,7 +670,7 @@
     },
     "retired_openai_stt_model": {
       "title": "某个语音转文字提供方使用了 OpenAI 即将停用的模型",
-      "description": "从所示日期起，OpenAI 将拒绝对这些转写模型的所有请求：\n\n{features}\n\n每一行列出 STT 提供方、其保存的模型、替代模型以及 OpenAI 的停用日期。从该日期的前一天起，Home Generative Agent 会改用替代模型转写，因此语音输入仍可正常工作。替代模型的计费方式不同，且不能翻译：如果使用 whisper-1 的提供方开启了**翻译为英文**，其语音届时将按所说语言转写。使用 whisper 模型的 Local 提供方仍可翻译。\n\n如需现在切换，请打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每个 STT 提供方，并选择箭头后所示的模型。当不再有调用 OpenAI 的 STT 提供方保存这些模型时，此问题会自动清除。"
+      "description": "从所示日期起，OpenAI 将拒绝对这些转写模型的所有请求：\n\n{features}\n\n每一行列出 STT 提供方、其保存的模型、替代模型以及 OpenAI 的停用日期。从该日期的前一天起，Home Generative Agent 会改用替代模型转写，因此语音输入仍可正常工作。替代模型的计费方式不同，且不能翻译：如果使用 whisper-1 的提供方开启了**翻译为英文**，其语音届时将按所说语言转写。使用 whisper 模型的 Local 提供方仍可翻译。\n\n如需现在切换，请打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每个 STT 提供方，并选择箭头后所示的模型。如果之前开启了**翻译为英文**，请将其关闭，并将**语言**设为所说的语言或留空。当不再有调用 OpenAI 的 STT 提供方保存这些模型时，此问题会自动清除。"
     },
     "sentinel_discovery_failing_timeout": {
       "title": "Sentinel 的新自动提议持续超时",

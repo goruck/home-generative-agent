@@ -634,17 +634,22 @@ async def test_openai_is_sent_a_language_without_its_region(
 
 @pytest.mark.usefixtures("patched_client")
 @pytest.mark.parametrize(
-    ("saved", "sent"), [("whisper-1", None), ("gpt-4o-transcribe", "de")]
+    ("saved", "translate", "sent"),
+    [
+        ("whisper-1", True, None),
+        ("whisper-1", False, "de"),
+        ("gpt-4o-transcribe", True, "de"),
+    ],
 )
 async def test_the_switch_drops_a_language_translation_never_sent(
-    saved: str, sent: str | None, monkeypatch: pytest.MonkeyPatch
+    saved: str, translate: bool, sent: str | None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Translating ignored the saved language, so it may not be the one spoken."""
     monkeypatch.setattr(hga_stt, "_today", lambda: SWITCH_DAY)
     entity, _ = _make_entity(
         model={
             CONF_STT_MODEL_NAME: saved,
-            CONF_STT_TRANSLATE: True,
+            CONF_STT_TRANSLATE: translate,
             CONF_STT_LANGUAGE: "de-DE",
         }
     )
