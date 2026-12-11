@@ -329,6 +329,10 @@ class SentinelHealthSensor(SensorEntity):
             self._attrs.update(self._sentinel.autonomy_status())
             # Change alerts still owed, by kind (#802).
             self._attrs.update(self._sentinel.owed_status())
+            # Whether triage still decides anything: it fails open, so a
+            # model that stopped answering only shows as more alerts (#1188).
+            for key, val in self._sentinel.triage_health().items():
+                self._attrs[f"triage_{key}"] = val
 
         # Merge trigger scheduler statistics.
         scheduler_stats: dict[str, Any] = run_stats.get("scheduler", {})

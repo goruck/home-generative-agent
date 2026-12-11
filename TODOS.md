@@ -1625,6 +1625,18 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 **Priority:** P3
 **Depends on:** None
 
+### The notice that triage keeps failing outlives a switch to autonomy level 0
+
+**What:** Triage's Repairs notice (#1188, `core/discovery_guard.py`) clears after a run in which the model decides on a finding, or at setup when triage or Sentinel is off. Triage runs only at autonomy level 1 or higher, and the level can be lowered at runtime (**Set sentinel autonomy level**, or an override) without a reload. A notice raised before that stays up, saying triage keeps failing while triage is not running at all. The count also starts over when Home Assistant restarts, as discovery's does, and a quiet home makes few runs with a triage call.
+
+**Why:** Found writing #1188 (2026-12-11). Not reproduced; the notice is accurate when it was raised, and the user who lowered the level knows triage is off.
+
+**How to apply:** Clear triage's notice (`async_clear_triage_issue`) where the engine applies a level below 1, and leave the record so a raised level picks the count up again.
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ---
 
 ### About a fifth of discovery cycles are thrown away as "not valid JSON", and the log hides why

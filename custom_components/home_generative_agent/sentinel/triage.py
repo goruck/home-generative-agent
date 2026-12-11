@@ -64,9 +64,12 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from homeassistant.util import dt as dt_util
 from langchain_core.messages import HumanMessage, SystemMessage
 
 from custom_components.home_generative_agent.const import (
@@ -74,6 +77,16 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_TRIAGE_MAX_PER_RUN,
     SENTINEL_TRIAGE_BATTERY_FLOOR_PCT,
     SENTINEL_TRIAGE_CALL_GAP_S,
+)
+from custom_components.home_generative_agent.core.discovery_guard import (
+    OUTCOME_DEFERRED,
+    OUTCOME_INVALID_OUTPUT,
+    OUTCOME_NO_MODEL,
+    OUTCOME_OK,
+    async_sync_triage_issue,
+    failed_call_outcome,
+    resolved_model_name,
+    triage_health,
 )
 from custom_components.home_generative_agent.core.utils import (
     SENTINEL_ADMISSION_TIMEOUT_S,
@@ -104,6 +117,8 @@ from custom_components.home_generative_agent.sentinel.redaction import (
 )
 
 if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
     from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
     from custom_components.home_generative_agent.snapshot.schema import (
         FullStateSnapshot,
@@ -212,6 +227,9 @@ Security alert to triage:
 
 Decision (JSON only):"""
 
+# What the health sensor shows of triage's record, prefixed "triage_" (#1188).
+TRIAGE_HEALTH_KEYS = ("last_outcome", "last_success", "consecutive_failures")
+
 
 @dataclass(frozen=True)
 class TriageDecision:
@@ -240,6 +258,9 @@ class SentinelTriageService:
         health_stats: dict[str, Any] | None = None,
         max_per_run: int = RECOMMENDED_SENTINEL_TRIAGE_MAX_PER_RUN,
         call_gap_s: float = SENTINEL_TRIAGE_CALL_GAP_S,
+        hass: HomeAssistant | None = None,
+        entry_id: str | None = None,
+        model_key: str = "",
     ) -> None:
         """Initialise with a LangChain-compatible model."""
         self._model = model
@@ -253,6 +274,19 @@ class SentinelTriageService:
         self._run_calls = 0
         self._run_skipped = 0
         self._run_deferred = False
+        # How this run's model calls ended (#1188), and the record they go to
+        # at its end: per entry, across reloads. None keeps no record.
+        self._run_outcomes: list[str] = []
+        # The model that wrote this run's last reply: a fallback, when the
+        # primary did not answer.
+        self._run_answered_by: str | None = None
+        self._hass = hass
+        self._entry_id = entry_id
+        self._health = (
+            triage_health(hass, entry_id, model_key)
+            if hass is not None and entry_id is not None
+            else None
+        )
 
     def begin_run(self) -> None:
         """
@@ -263,9 +297,54 @@ class SentinelTriageService:
         self._run_calls = 0
         self._run_skipped = 0
         self._run_deferred = False
+        self._run_outcomes = []
+        self._run_answered_by = None
         if self._health_stats is not None:
             self._health_stats["triage_calls_last_run"] = 0
             self._health_stats["triage_passed_through_last_run"] = 0
+
+    def end_run(self) -> None:
+        """
+        Record how the run's triage went, and raise or clear the issue (#1188).
+
+        The engine calls this when a run finishes. A run with a decision is
+        fine, one whose every call failed is a failure, named after its most
+        common cause; a run that asked the model nothing leaves the record be.
+        """
+        outcomes, self._run_outcomes = self._run_outcomes, []
+        if self._health is None or self._hass is None or self._entry_id is None:
+            return
+        if not outcomes:
+            return
+        if OUTCOME_OK in outcomes:
+            self._health.note_success(dt_util.utcnow().isoformat())
+        else:
+            counts = Counter(outcomes)
+            latest = outcomes[-1]
+            outcome = max(counts, key=lambda o: (counts[o], o == latest))
+            self._health.note_failure(
+                outcome, self._run_answered_by or resolved_model_name(self._model)
+            )
+        async_sync_triage_issue(self._hass, self._entry_id, self._health)
+
+    def health(self) -> dict[str, Any]:
+        """Return how triage's runs have been ending, for the health sensor."""
+        if self._health is None:
+            return dict.fromkeys(TRIAGE_HEALTH_KEYS)
+        return {
+            "last_outcome": self._health.last_outcome,
+            "last_success": self._health.last_success,
+            "consecutive_failures": self._health.failures,
+        }
+
+    def _noted(self, decision: TriageDecision) -> TriageDecision:
+        """Record a parsed reply: a decision, or one triage could not use."""
+        self._run_outcomes.append(
+            OUTCOME_INVALID_OUTPUT
+            if decision.reason_code == TRIAGE_REASON_ERROR
+            else OUTCOME_OK
+        )
+        return decision
 
     def _pass_through(self, reason_code: str, summary: str) -> TriageDecision:
         """Return the decision of a finding this run did not send to the model."""
@@ -303,6 +382,22 @@ class SentinelTriageService:
                 reason_code=TRIAGE_REASON_BATTERY_FLOOR,
                 triage_confidence=None,
                 summary="Battery at or below the floor; not triaged.",
+            )
+        if getattr(self._model, "is_null_model", False) is True:
+            # The placeholder setup puts in for a provider that did not answer
+            # then: its reply would read as unusable output (#1188). Notified,
+            # and not a pass-through: no slot of the run's limit was used.
+            self._log_limiter.warning(
+                "null_model",
+                "Triage skipped: the model's provider was unavailable when "
+                "Home Generative Agent loaded; failing open to notify.",
+            )
+            self._run_outcomes.append(OUTCOME_NO_MODEL)
+            return TriageDecision(
+                decision=TRIAGE_NOTIFY,
+                reason_code=TRIAGE_REASON_ERROR,
+                triage_confidence=None,
+                summary="Triage has no model; defaulting to notify.",
             )
         return None
 
@@ -356,6 +451,7 @@ class SentinelTriageService:
                 if self._health_stats is not None:
                     self._health_stats["triage_calls_last_run"] = self._run_calls
             self._run_deferred = True
+            self._run_outcomes.append(OUTCOME_DEFERRED)
             return self._pass_through(
                 TRIAGE_REASON_DEFERRED, "Triage deferred; chat was active."
             )
@@ -394,12 +490,17 @@ class SentinelTriageService:
             # into _run_loop -- none of which catch -- ending the engine task.
             # SentinelEngine.start() then refuses to replace a non-None task,
             # so Sentinel stayed dead until the config entry was reloaded.
-            return _parse_response(result, elapsed_ms)
+            metadata = getattr(result, "response_metadata", None)
+            if isinstance(metadata, Mapping):
+                name = metadata.get("model") or metadata.get("model_name")
+                self._run_answered_by = str(name) if name else None
+            return self._noted(_parse_response(result, elapsed_ms))
         except SentinelLLMDeferredError:
             # triage() turns this into a pass-through and stops the run's
             # triage (#866); the fail-open handler below must not eat it.
             raise
-        except TimeoutError:
+        except TimeoutError as err:
+            self._run_outcomes.append(failed_call_outcome(err))
             elapsed_ms = int((time.monotonic() - start) * 1000)
             self._log_limiter.warning(
                 "llm_call",
@@ -417,6 +518,7 @@ class SentinelTriageService:
             # as ollama.ResponseError (un-pulled model) or httpx transport
             # failures do not subclass the families above, and an escaped
             # error here would abort finding processing (issue #465).
+            self._run_outcomes.append(failed_call_outcome(err))
             self._log_limiter.warning(
                 "llm_call",
                 "Triage LLM call failed: %s; failing open to notify.",
