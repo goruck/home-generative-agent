@@ -90,17 +90,18 @@ The memory budget covers **every** model on one Ollama server together. Measured
 
 - **More than 26 GB** is the default set, and what the maintainer runs every day. Set `OLLAMA_MAX_LOADED_MODELS` to 3 or more on the Ollama server so the three models stay loaded together.
 - **24 GB** has not been tested on an actual 24 GB card. The set is slightly too large for it, so Ollama moves part of a model to system RAM, or unloads one model to load another, and both are slow. Lower the Conversation feature's context size, or move a feature to a cloud provider.
-- **Less than 24 GB**: add a cloud provider for Conversation and keep the other features on Ollama. This combination has not been tested as a whole; its local models are the ones the default set uses. Camera images are analyzed on your server, but everything a conversation uses goes to the cloud provider: the messages, device states, camera descriptions, remembered facts and the summary of earlier turns.
+- **Less than 24 GB**: add a cloud provider for Conversation and keep the other features on Ollama. Tested briefly on the maintainer's home with OpenAI `gpt-6.1-terra` for chat (results below): the local models took about 7 GB, and a camera question was answered by the local vision model. Camera images are analyzed on your server, but everything a conversation uses goes to the cloud provider: the messages, device states, camera descriptions, remembered facts and the summary of earlier turns.
 
 **A smaller local chat model is not recommended.** It answers, but it gets devices wrong. The same 8 conversation turns on one home (lights, temperature, a door with a contact sensor but no lock, its history, a camera that does not exist, an unlock request) gave:
 
 | Chat model | GPU memory | Time per turn | Wrong answers | Mistakes |
 |---|---|---|---|---|
 | `qwen3.8` | 19 GB | 4–10 s | 0 of 8 | none |
+| `gpt-6.1-terra` (OpenAI) | none (cloud) | 2–8 s | 1 of 8 | tried to unlock a contact sensor, right after saying the door has no lock |
 | `qwen3.5:9b` | 6 GB | 1–4 s | 3 of 8 | described a camera that does not exist; read a closed door as open; tried to unlock a contact sensor |
 | `qwen3:14b` | 12 GB | 1–3 s | 5 of 8 | asked for the PIN to unlock a different lock than the one named; reported a lock that does not exist as unlocked; counted lock events as door openings |
 
-Eight turns are enough to rule a model out, not to approve one. The [critical-action PIN](configuration.md#critical-action-pin) held both unlock attempts.
+Eight turns are enough to rule a model out, not to approve one. The [critical-action PIN](configuration.md#critical-action-pin) held every unlock attempt.
 
 **A chat model that nearly fills the GPU starves the other features**, and it does not look like an error. With a 36 GB chat model on the maintainer's server, every Sentinel discovery cycle timed out for days and camera analysis fell back to the cloud; going back to `qwen3.8` fixed both at once. If you see timeouts or unexpected cloud fallbacks, check `ollama ps` while they happen. To run a larger chat model, move the other features to a second Ollama server, added as its own **Model Provider**.
 
