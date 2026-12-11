@@ -394,6 +394,7 @@ from .core.subentry_resolver import (
     resolve_model_provider_configs,
     resolve_runtime_options,
     split_embedding_chain,
+    unnamed_ollama_categories,
     with_implied_capabilities,
 )
 from .core.utils import (
@@ -404,6 +405,7 @@ from .core.utils import (
     builds_differ,
     cancel_and_wait,
     configured_ollama_urls,
+    default_ollama_model,
     dispatch_on_loop,
     ensure_http_url,
     gate_server_for_url,
@@ -2871,6 +2873,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     await async_load_ollama_thinking(
         hass, [url for url, healthy in ollama_health.items() if healthy]
     )
+    # With no model name saved the default runs; keep the earlier default on a
+    # server that has only that one (#1107).
+    unnamed_ollama = unnamed_ollama_categories(entry)
+    for category, model_key, url in (
+        ("chat", CONF_OLLAMA_CHAT_MODEL, ollama_chat_url),
+        ("vlm", CONF_OLLAMA_VLM, ollama_vlm_url),
+        ("summarization", CONF_OLLAMA_SUMMARIZATION_MODEL, ollama_sum_url),
+        ("sentinel", CONF_OLLAMA_SENTINEL_MODEL, ollama_sentinel_url),
+    ):
+        if category in unnamed_ollama:
+            options[model_key] = default_ollama_model(category, url)
 
     # One client per credential (#970). The type's client is built from the
     # flat option key, which holds whichever provider of that type the
@@ -4324,10 +4337,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     def _fallback_model_name(provider: ModelProviderConfig, category: str) -> Any:
         """Return the model name to use for a fallback provider/category."""
         settings = provider.data.get("settings", {})
+        if stored := settings.get(f"{category}_model"):
+            return stored
+        if provider.provider_type == "ollama":
+            return default_ollama_model(category, _ollama_provider_url(provider))
         spec = MODEL_CATEGORY_SPECS.get(category, {})
-        return settings.get(f"{category}_model") or spec.get(
-            "recommended_models", {}
-        ).get(provider.provider_type)
+        return spec.get("recommended_models", {}).get(provider.provider_type)
 
     def _category_top_p(category: str) -> float | None:
         """Return the top-p value for chat-like categories."""

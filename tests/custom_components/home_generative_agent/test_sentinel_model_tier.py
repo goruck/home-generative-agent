@@ -49,6 +49,7 @@ from custom_components.home_generative_agent.core.subentry_resolver import (
     resolve_fallback_chains,
     resolve_model_provider_configs,
     resolve_runtime_options,
+    unnamed_ollama_categories,
     with_implied_capabilities,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
@@ -203,6 +204,34 @@ def test_the_feature_defaults_to_the_recommended_small_model() -> None:
     entry = _entry_with(_ollama_provider(["chat"]), feature)
     options = resolve_runtime_options(entry)  # type: ignore[arg-type]
     assert options[CONF_OLLAMA_SENTINEL_MODEL] == RECOMMENDED_OLLAMA_SENTINEL_MODEL
+
+
+def test_unnamed_ollama_categories_are_those_with_no_saved_model() -> None:
+    """Only a category running on an Ollama default is listed (#1107)."""
+
+    def _feature(feature_type: str, model: dict[str, Any]) -> DummySubentry:
+        return DummySubentry(
+            feature_type,
+            SUBENTRY_TYPE_FEATURE,
+            feature_type,
+            {
+                "feature_type": feature_type,
+                "model_provider_id": "prov1",
+                CONF_FEATURE_MODEL: model,
+            },
+        )
+
+    entry = _entry_with(
+        _ollama_provider(["chat", "vlm", "summarization"]),
+        _feature("conversation", {CONF_FEATURE_MODEL_NAME: "gpt-oss"}),
+        _feature("sentinel_model", {}),
+    )
+    # The camera and summary features are off, but their models still run.
+    assert unnamed_ollama_categories(entry) == {  # type: ignore[arg-type]
+        "vlm",
+        "summarization",
+        "sentinel",
+    }
 
 
 # ---------------------------------------------------------------------------

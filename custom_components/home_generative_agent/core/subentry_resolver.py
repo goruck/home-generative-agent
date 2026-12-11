@@ -1361,6 +1361,35 @@ def resolved_feature_models(
     return paired
 
 
+def unnamed_ollama_categories(entry: ConfigEntry) -> set[str]:
+    """
+    Return the categories that run an Ollama default for want of a saved name.
+
+    A feature saved with no model name, one whose name was dropped because it
+    moved to another provider, or a category with no feature at all (#1107).
+    """
+    options = _options_for(entry)
+    providers = resolve_model_provider_configs(entry, options)
+    features = resolve_feature_configs(entry, providers, options)
+    unnamed = {
+        cat
+        for cat, provider in _resolve_category_providers(
+            features, dict(providers)
+        ).items()
+        if provider.provider_type == "ollama"
+    }
+    featured: set[str] = set()
+    for _feature, cat, _provider, model in resolved_feature_models(features, providers):
+        featured.add(cat)
+        if model:
+            unnamed.discard(cat)
+    return {
+        cat
+        for cat in unnamed
+        if cat in featured or not options.get(_model_key_for(cat, "ollama") or "")
+    }
+
+
 def configured_sentinel_model(entry: ConfigEntry) -> str:
     """
     Return what identifies the model Sentinel is set to run on (#1173).

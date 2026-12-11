@@ -1695,3 +1695,57 @@ async def test_probe_logs_never_show_a_base_urls_login(
     assert "OpenAI-compatible" in caplog.text
     assert "s3cret" not in caplog.text
     assert "face-api:8000" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_default_ollama_model_keeps_the_former_default_a_server_has(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    An update must not run a default nobody pulled (#1107).
+
+    Only a server known to hold just the earlier default keeps it; one with
+    the new default, with neither, or that did not answer gets the new one.
+    """
+    old, both, neither, down = (f"http://{n}:11434" for n in ("a", "b", "c", "d"))
+    monkeypatch.setattr(
+        utils_mod,
+        "get_async_client",
+        lambda _hass: _tags_client(
+            {
+                old: {
+                    "models": [
+                        _tag("gpt-oss:latest", "completion", "thinking"),
+                        _tag("qwen3-vl:8b", "completion", "vision"),
+                        # Listed without capabilities: still installed.
+                        {"name": "qwen3:8b"},
+                        _tag("qwen3:4b", "completion"),
+                    ]
+                },
+                both: {
+                    "models": [
+                        _tag("gpt-oss:latest", "completion"),
+                        _tag("qwen3.8:latest", "completion"),
+                    ]
+                },
+                neither: {"models": [_tag("llama3:8b", "completion")]},
+                down: None,
+            }
+        ),
+    )
+    await utils_mod.async_load_ollama_thinking(hass, [old, both, neither, down])
+
+    default = utils_mod.default_ollama_model
+    assert default("chat", old) == "gpt-oss"
+    assert default("chat", "a:11434") == "gpt-oss"
+    assert default("vlm", old) == "qwen3-vl:8b"
+    assert default("summarization", old) == "qwen3:8b"
+    assert default("sentinel", old) == "qwen3:4b"
+    assert default("embedding", old) == "mxbai-embed-large"
+    for url in (both, neither, down):
+        assert default("chat", url) == "qwen3.8"
+    assert default("vlm", neither) == "qwen3.5:9b"
+
+    # The next setup replaces what this one learned.
+    await utils_mod.async_load_ollama_thinking(hass, [])
+    assert default("chat", old) == "qwen3.8"
