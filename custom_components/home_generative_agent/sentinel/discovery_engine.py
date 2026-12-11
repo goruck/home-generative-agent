@@ -18,6 +18,20 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_DISCOVERY_INTERVAL_SECONDS,
     SENTINEL_TRIAGE_CALL_GAP_S,
 )
+from custom_components.home_generative_agent.core.discovery_guard import (
+    OUTCOME_DEFERRED,
+    OUTCOME_EMPTY_OUTPUT,
+    OUTCOME_ERROR,
+    OUTCOME_INVALID_OUTPUT,
+    OUTCOME_LLM_ERROR,
+    OUTCOME_NO_MODEL,
+    OUTCOME_OK,
+    OUTCOME_SNAPSHOT_ERROR,
+    OUTCOME_TIMEOUT,
+    async_clear_discovery_issue,
+    async_note_discovery_failure,
+    discovery_failure_cause,
+)
 from custom_components.home_generative_agent.core.stop_latch import StopLatch
 from custom_components.home_generative_agent.core.utils import (
     SENTINEL_ADMISSION_TIMEOUT_S,
@@ -77,6 +91,8 @@ LOGGER = logging.getLogger(__name__)
 _DISCOVERY_LLM_TIMEOUT_S: float = 60.0
 # How much of an unparseable discovery reply the debug log shows (#1114).
 _INVALID_OUTPUT_LOG_CHARS = 500
+# When the cycle behind a stored record finished, on Home Assistant's clock.
+_COMPLETED_AT_KEY = "completed_at"
 # Max semantic keys sent in the discovery prompt. The post-hoc filter catches
 # any duplicates that slip through, so a generous cap is safe.
 _MAX_SEMANTIC_KEYS_IN_PROMPT: int = 60
@@ -422,6 +438,7 @@ class SentinelDiscoveryEngine:
         baseline_updater: SentinelBaselineUpdater | None = None,
         deployment: str = "edge",
         health_stats: dict[str, Any] | None = None,
+        entry_id: str | None = None,
     ) -> None:
         """Initialize advisory discovery dependencies and runtime state."""
         self._hass = hass
@@ -437,6 +454,14 @@ class SentinelDiscoveryEngine:
         self._stop_event = asyncio.Event()
         self._run_lock = asyncio.Lock()
         self._discovery_cycle_stats: dict[str, int] = {}
+        # Whose repair issue a run of failed cycles raises; None raises none.
+        self._entry_id = entry_id
+        # How the cycles have been ending (#1173).
+        self._last_outcome: str | None = None
+        self._last_success: str | None = None
+        self._consecutive_failures = 0
+        self._failure_cause: str | None = None
+        self._cause_failures = 0
         self._log_limiter = RepeatingLogLimiter(LOGGER)
         # One-way latch set by stop(). An engine belongs to exactly one
         # config-entry setup, so once it has been stopped it must never run
@@ -568,15 +593,71 @@ class SentinelDiscoveryEngine:
         async with self._run_lock:
             if self._stopped:
                 return False
-            await self._run_once()
+            try:
+                outcome = await self._run_once()
+            except Exception:
+                # A cancel the model library turned into an error is a stop,
+                # not a failed cycle (#985).
+                if not cancel_requested():
+                    self._note_outcome(OUTCOME_ERROR)
+                raise
+            self._note_outcome(outcome)
         return True
+
+    def _note_outcome(self, outcome: str) -> None:
+        """Record how a cycle ended, and raise or clear the repair issue."""
+        if self._stopped:
+            # A cycle that outlived the stop: the reloaded entry's engine, or
+            # the cleanup of a removed one, owns the issue now.
+            return
+        self._last_outcome = outcome
+        if outcome == OUTCOME_OK:
+            self._last_success = dt_util.utcnow().isoformat()
+            self._consecutive_failures = 0
+            self._failure_cause = None
+            self._cause_failures = 0
+            if self._entry_id is not None:
+                async_clear_discovery_issue(self._hass, self._entry_id)
+            return
+        cause = discovery_failure_cause(outcome)
+        self._consecutive_failures += 1
+        self._cause_failures = (
+            self._cause_failures + 1 if cause == self._failure_cause else 1
+        )
+        self._failure_cause = cause
+        if self._entry_id is not None:
+            async_note_discovery_failure(
+                self._hass,
+                self._entry_id,
+                cause=cause,
+                model=_resolved_model_name(self._model),
+                failures=self._consecutive_failures,
+                cause_failures=self._cause_failures,
+            )
 
     @property
     def discovery_cycle_stats(self) -> dict[str, int]:
         """Return stats from the most recent discovery cycle."""
         return dict(self._discovery_cycle_stats)
 
-    async def _run_once(self) -> None:  # noqa: PLR0911, PLR0912, PLR0915
+    async def async_health(self) -> dict[str, Any]:
+        """Return how the discovery cycles have been ending (#1173)."""
+        last_success = self._last_success
+        if last_success is None:
+            # Nothing since this engine was built: the newest stored record
+            # says when a cycle last succeeded before the restart or reload.
+            # Not its generated_at, which the model writes.
+            for record in await self._store.async_get_latest(1):
+                stored = record.get(_COMPLETED_AT_KEY)
+                last_success = stored if isinstance(stored, str) else None
+        return {
+            "last_outcome": self._last_outcome,
+            "last_success": last_success,
+            "consecutive_failures": self._consecutive_failures,
+        }
+
+    async def _run_once(self) -> str:  # noqa: PLR0911, PLR0912, PLR0915
+        """Run one discovery cycle and return its outcome."""
         self._discovery_cycle_stats = {
             "candidates_generated": 0,
             "candidates_novel": 0,
@@ -585,7 +666,7 @@ class SentinelDiscoveryEngine:
         }
         if self._model is None:
             LOGGER.warning("Discovery skipped: no model configured.")
-            return
+            return OUTCOME_NO_MODEL
 
         try:
             snapshot = await async_build_full_state_snapshot(self._hass)
@@ -594,7 +675,7 @@ class SentinelDiscoveryEngine:
                 "snapshot_build",
                 "Failed to build snapshot for discovery.",
             )
-            return
+            return OUTCOME_SNAPSHOT_ERROR
         self._log_limiter.recovered(
             "snapshot_build",
             "Discovery snapshot build recovered after %d failed cycle(s).",
@@ -698,6 +779,15 @@ class SentinelDiscoveryEngine:
             len(unmonitored),
             unmonitored,
         )
+        if getattr(self._model, "is_null_model", False) is True:
+            # The placeholder setup puts in for a provider that did not answer
+            # then: its reply reads as an empty one.
+            self._log_limiter.warning(
+                "null_model",
+                "Discovery skipped: the model's provider was unavailable when "
+                "Home Generative Agent loaded.",
+            )
+            return OUTCOME_NO_MODEL
         unmonitored_json = json.dumps(unmonitored, separators=(",", ":"))
 
         now = dt_util.utcnow().isoformat()
@@ -730,14 +820,14 @@ class SentinelDiscoveryEngine:
             )
         except SentinelLLMDeferredError as err:
             LOGGER.info("Discovery LLM call deferred: %s", err)
-            return
+            return OUTCOME_DEFERRED
         except TimeoutError:
             self._log_limiter.warning(
                 "llm_call",
                 "Discovery LLM call timed out after %.0fs; skipping cycle.",
                 _DISCOVERY_LLM_TIMEOUT_S,
             )
-            return
+            return OUTCOME_TIMEOUT
         except Exception as err:  # noqa: BLE001
             # Provider errors (e.g. ollama.ResponseError for an un-pulled
             # model, httpx transport failures) do not subclass the usual
@@ -748,7 +838,7 @@ class SentinelDiscoveryEngine:
                 "Discovery LLM call failed: %s",
                 err,
             )
-            return
+            return OUTCOME_LLM_ERROR
         self._log_limiter.recovered(
             "llm_call",
             "Discovery LLM call recovered after %d failed cycle(s).",
@@ -756,8 +846,14 @@ class SentinelDiscoveryEngine:
 
         content = extract_final(getattr(result, "content", None) or "")
         if not content:
-            LOGGER.debug("Discovery LLM returned empty content.")
-            return
+            self._log_limiter.warning(
+                "empty_output", "Discovery LLM returned an empty reply."
+            )
+            return OUTCOME_EMPTY_OUTPUT
+        self._log_limiter.recovered(
+            "empty_output",
+            "Discovery LLM reply recovered after %d empty response(s).",
+        )
 
         try:
             # Claude and Gemini often fence the JSON (#1114); any text around
@@ -765,7 +861,7 @@ class SentinelDiscoveryEngine:
             payload = loads_model_json_object(content)
         except ValueError:
             self._log_invalid_output(content, "was not a single JSON object")
-            return
+            return OUTCOME_INVALID_OUTPUT
 
         payload.setdefault("schema_version", DISCOVERY_SCHEMA_VERSION)
         payload.setdefault("generated_at", now)
@@ -775,7 +871,7 @@ class SentinelDiscoveryEngine:
             validated = cast("dict[str, Any]", DISCOVERY_OUTPUT_SCHEMA(payload))
         except vol.Invalid:
             self._log_invalid_output(content, "failed schema validation")
-            return
+            return OUTCOME_INVALID_OUTPUT
         self._log_limiter.recovered(
             "invalid_output",
             "Discovery output recovered after %d invalid response(s).",
@@ -787,7 +883,7 @@ class SentinelDiscoveryEngine:
                 "invalid_candidates",
                 "Discovery output candidates were not a list.",
             )
-            return
+            return OUTCOME_INVALID_OUTPUT
         self._log_limiter.recovered(
             "invalid_candidates",
             "Discovery candidates recovered after %d invalid response(s).",
@@ -814,6 +910,7 @@ class SentinelDiscoveryEngine:
         )
         validated["candidates"] = filtered
         validated["filtered_candidates"] = filtered_candidates
+        validated[_COMPLETED_AT_KEY] = dt_util.utcnow().isoformat()
         await self._store.async_append(validated)
         LOGGER.info(
             "Discovery cycle complete: %d generated, %d novel, %d deduplicated.",
@@ -821,6 +918,7 @@ class SentinelDiscoveryEngine:
             len(filtered),
             len(filtered_candidates),
         )
+        return OUTCOME_OK
 
     def _log_invalid_output(self, content: str, problem: str) -> None:
         """Warn about an unusable discovery reply; debug logging shows its start."""

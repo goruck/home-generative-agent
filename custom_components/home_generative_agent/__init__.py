@@ -302,6 +302,7 @@ from .core.database_guard import (
     is_setup_retryable,
 )
 from .core.db_utils import db_client_keepalives, parse_postgres_uri
+from .core.discovery_guard import async_clear_discovery_issue
 from .core.embedding_model_guard import (
     async_clear_ollama_embedding_model_issue,
     async_sync_ollama_embedding_model_issue,
@@ -1918,6 +1919,10 @@ _ACCOUNT_MODEL_PREFIXES = ("ft:", "tunedModels/")
 
 class NullChat:
     """Non-throwing fallback implementing common chat model methods."""
+
+    # Sentinel discovery reads this: a placeholder never proposes anything,
+    # and its reply must not read as a model's empty one (#1173).
+    is_null_model = True
 
     async def ainvoke(self, _input: Any, _config: Any = None, **_kw: Any) -> str:
         """Return a placeholder response."""
@@ -4989,6 +4994,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         baseline_updater=baseline_updater,
         deployment=sentinel_deployment,
         health_stats=sentinel_run_stats,
+        entry_id=entry.entry_id,
     )
 
     face_recognition = options.get(CONF_FACE_RECOGNITION, RECOMMENDED_FACE_RECOGNITION)
@@ -5092,6 +5098,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             discovery_engine.start()
         else:
             defer_start_until_hass_started(hass, entry, discovery_engine.start)
+    else:
+        # Off now: no cycle is left to clear a notice that it kept failing.
+        async_clear_discovery_issue(hass, entry.entry_id)
 
     if baseline_updater is not None:
         if hass.is_running:
@@ -6095,6 +6104,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # longer applies.
     if entry.disabled_by is not None:
         async_clear_unknown_person_issue(hass, entry.entry_id)
+        async_clear_discovery_issue(hass, entry.entry_id)
     return True
 
 
@@ -6117,6 +6127,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     async_clear_embedding_model_changed_issue(hass, entry.entry_id)
     async_clear_pin_pipeline_issue(hass, entry.entry_id)
     async_clear_unknown_person_issue(hass, entry.entry_id)
+    async_clear_discovery_issue(hass, entry.entry_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:  # noqa: C901, PLR0912, PLR0915

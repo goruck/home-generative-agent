@@ -340,12 +340,18 @@ class SentinelHealthSensor(SensorEntity):
             disc_stats = self._discovery_engine.discovery_cycle_stats
             for key, val in disc_stats.items():
                 self._attrs[f"discovery_{key}"] = val
+            # How the cycles end: a failed one also reads 0/0/0 above (#1173).
+            for key, val in (await self._discovery_engine.async_health()).items():
+                self._attrs[f"discovery_{key}"] = val
         else:
             for key in (
                 "candidates_generated",
                 "candidates_novel",
                 "candidates_deduplicated",
                 "unsupported_ttl_expired",
+                "last_outcome",
+                "last_success",
+                "consecutive_failures",
             ):
                 self._attrs[f"discovery_{key}"] = None
 
