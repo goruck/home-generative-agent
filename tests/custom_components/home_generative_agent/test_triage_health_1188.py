@@ -257,6 +257,30 @@ async def test_the_notice_names_the_model(hass: HomeAssistant) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_notice_names_the_fallback_that_sent_the_bad_reply(
+    hass: HomeAssistant,
+) -> None:
+    """The primary was down and a fallback answered: name the one that did."""
+    service = _service(hass)
+    reply = SimpleNamespace(
+        content="not json", response_metadata={"model_name": "cloud-fallback"}
+    )
+    for _ in range(LIMIT):
+        _Clock.now += 7200
+        service.begin_run()
+        with patch.object(
+            triage_mod, "run_sentinel_model_call", AsyncMock(return_value=reply)
+        ):
+            await service.triage(_finding(), SNAPSHOT)
+        service.end_run()
+    issue = ir.async_get(hass).async_get_issue(
+        DOMAIN, f"sentinel_triage_failing_invalid_output_{ENTRY_ID}"
+    )
+    assert issue is not None
+    assert issue.translation_placeholders == {"model": "cloud-fallback"}
+
+
+@pytest.mark.asyncio
 async def test_record_survives_a_reload_and_restarts_for_a_new_model(
     hass: HomeAssistant,
 ) -> None:
@@ -355,7 +379,7 @@ def _engine(hass: HomeAssistant, triage: Any) -> SentinelEngine:
 
 
 @pytest.mark.asyncio
-async def test_engine_ends_the_triage_run_unless_it_failed_or_was_stopped(
+async def test_engine_ends_the_triage_run_unless_it_was_stopped(
     hass: HomeAssistant,
 ) -> None:
     triage = MagicMock()
@@ -364,13 +388,16 @@ async def test_engine_ends_the_triage_run_unless_it_failed_or_was_stopped(
         await engine._timed_run()
     triage.end_run.assert_called_once()
 
+    # A run that raised still counts the calls it made.
     triage.reset_mock()
     with (
         patch.object(engine, "_run_once", AsyncMock(side_effect=RuntimeError)),
         pytest.raises(RuntimeError),
     ):
         await engine._timed_run()
-    triage.end_run.assert_not_called()
+    triage.end_run.assert_called_once()
+
+    triage.reset_mock()
 
     async def _cancelled(_source: str) -> None:
         task = asyncio.current_task()
@@ -383,6 +410,75 @@ async def test_engine_ends_the_triage_run_unless_it_failed_or_was_stopped(
     with patch.object(engine, "_run_once", AsyncMock(side_effect=_cancelled)):
         await engine._timed_run()
     triage.end_run.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_failing_health_record_never_ends_the_sentinel_run(
+    hass: HomeAssistant,
+) -> None:
+    """Bookkeeping that raises is logged; the run loop must not die of it."""
+    triage = MagicMock()
+    triage.end_run.side_effect = RuntimeError("registry")
+    engine = _engine(hass, triage)
+    with patch.object(engine, "_run_once", AsyncMock()):
+        await engine._timed_run()
+    triage.end_run.assert_called_once()
+    assert engine.run_stats["last_run_end"]
+
+
+@pytest.mark.asyncio
+async def test_a_floor_battery_with_a_placeholder_model_stays_a_floor_battery(
+    hass: HomeAssistant,
+) -> None:
+    """Never sent to a model anyway: no model failure, its own reason code."""
+    null = SimpleNamespace(is_null_model=True, model="placeholder")
+    service = _service(hass, model=null)
+    service.begin_run()
+    with patch.object(triage_mod, "battery_at_floor", return_value=True):
+        decision = await service.triage(_finding(), SNAPSHOT)
+    service.end_run()
+    assert decision.reason_code == triage_mod.TRIAGE_REASON_BATTERY_FLOOR
+    assert service.health()["last_outcome"] is None
+
+
+@pytest.mark.parametrize(
+    "discovery_outcome", ["snapshot_error", "error", "invalid_output", "deferred"]
+)
+@pytest.mark.asyncio
+async def test_a_notice_about_another_cause_holds_nothing_back(
+    hass: HomeAssistant, discovery_outcome: str
+) -> None:
+    """Discovery's notice names a different fix: triage's timeout still shows."""
+    health = guard.discovery_health(hass, ENTRY_ID, "")
+    for _ in range(guard.DISCOVERY_FAILURES_BEFORE_ISSUE):
+        _Clock.now += 3600
+        health.note_failure(discovery_outcome, "qwen-test")
+    guard.async_sync_discovery_issue(hass, ENTRY_ID, health)
+    assert _issues(hass, guard.ISSUE_DISCOVERY_FAILING)
+
+    service = _service(hass)
+    for _ in range(LIMIT):
+        await _run(service, TimeoutError())
+    assert _issues(hass) == {TIMEOUT_ISSUE}
+
+
+@pytest.mark.asyncio
+async def test_a_notice_turning_to_a_cause_already_shown_is_dropped(
+    hass: HomeAssistant,
+) -> None:
+    """Triage's llm_error notice, then timeouts that discovery's notice names."""
+    service = _service(hass)
+    for _ in range(LIMIT):
+        await _run(service, ConnectionError("refused"))
+    assert _issues(hass) == {"sentinel_triage_failing_llm_error"}
+    await _fail_discovery(hass)
+    assert _issues(hass, guard.ISSUE_DISCOVERY_FAILING) == {
+        "sentinel_discovery_failing_timeout"
+    }
+
+    for _ in range(LIMIT):
+        await _run(service, TimeoutError())
+    assert not _issues(hass)
 
 
 @pytest.mark.parametrize("with_triage", [True, False])

@@ -65,6 +65,7 @@ import logging
 import math
 import time
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -276,6 +277,9 @@ class SentinelTriageService:
         # How this run's model calls ended (#1188), and the record they go to
         # at its end: per entry, across reloads. None keeps no record.
         self._run_outcomes: list[str] = []
+        # The model that wrote this run's last reply: a fallback, when the
+        # primary did not answer.
+        self._run_answered_by: str | None = None
         self._hass = hass
         self._entry_id = entry_id
         self._health = (
@@ -294,6 +298,7 @@ class SentinelTriageService:
         self._run_skipped = 0
         self._run_deferred = False
         self._run_outcomes = []
+        self._run_answered_by = None
         if self._health_stats is not None:
             self._health_stats["triage_calls_last_run"] = 0
             self._health_stats["triage_passed_through_last_run"] = 0
@@ -317,7 +322,9 @@ class SentinelTriageService:
             counts = Counter(outcomes)
             latest = outcomes[-1]
             outcome = max(counts, key=lambda o: (counts[o], o == latest))
-            self._health.note_failure(outcome, resolved_model_name(self._model))
+            self._health.note_failure(
+                outcome, self._run_answered_by or resolved_model_name(self._model)
+            )
         async_sync_triage_issue(self._hass, self._entry_id, self._health)
 
     def health(self) -> dict[str, Any]:
@@ -360,22 +367,6 @@ class SentinelTriageService:
                 triage_confidence=None,
                 summary="Triage disabled.",
             )
-        if getattr(self._model, "is_null_model", False) is True:
-            # The placeholder setup puts in for a provider that did not answer
-            # then: its reply would read as unusable output (#1188). Notified,
-            # and not a pass-through: no slot of the run's limit was used.
-            self._log_limiter.warning(
-                "null_model",
-                "Triage skipped: the model's provider was unavailable when "
-                "Home Generative Agent loaded; failing open to notify.",
-            )
-            self._run_outcomes.append(OUTCOME_NO_MODEL)
-            return TriageDecision(
-                decision=TRIAGE_NOTIFY,
-                reason_code=TRIAGE_REASON_ERROR,
-                triage_confidence=None,
-                summary="Triage has no model; defaulting to notify.",
-            )
         if self._run_deferred:
             # Chat took the model earlier this run; do not start a call its
             # next turn would cancel (#866). A floor battery passes through
@@ -391,6 +382,22 @@ class SentinelTriageService:
                 reason_code=TRIAGE_REASON_BATTERY_FLOOR,
                 triage_confidence=None,
                 summary="Battery at or below the floor; not triaged.",
+            )
+        if getattr(self._model, "is_null_model", False) is True:
+            # The placeholder setup puts in for a provider that did not answer
+            # then: its reply would read as unusable output (#1188). Notified,
+            # and not a pass-through: no slot of the run's limit was used.
+            self._log_limiter.warning(
+                "null_model",
+                "Triage skipped: the model's provider was unavailable when "
+                "Home Generative Agent loaded; failing open to notify.",
+            )
+            self._run_outcomes.append(OUTCOME_NO_MODEL)
+            return TriageDecision(
+                decision=TRIAGE_NOTIFY,
+                reason_code=TRIAGE_REASON_ERROR,
+                triage_confidence=None,
+                summary="Triage has no model; defaulting to notify.",
             )
         return None
 
@@ -483,6 +490,10 @@ class SentinelTriageService:
             # into _run_loop -- none of which catch -- ending the engine task.
             # SentinelEngine.start() then refuses to replace a non-None task,
             # so Sentinel stayed dead until the config entry was reloaded.
+            metadata = getattr(result, "response_metadata", None)
+            if isinstance(metadata, Mapping):
+                name = metadata.get("model") or metadata.get("model_name")
+                self._run_answered_by = str(name) if name else None
             return self._noted(_parse_response(result, elapsed_ms))
         except SentinelLLMDeferredError:
             # triage() turns this into a pass-through and stops the run's

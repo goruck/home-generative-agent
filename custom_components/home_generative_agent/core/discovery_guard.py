@@ -3,9 +3,10 @@ Raise a repair issue when Sentinel discovery or triage keeps failing.
 
 Discovery (#1173) and triage (#1188) run on the same model. Each keeps its own
 record of how its model calls have been ending, and raises its own issue, but
-only one of the two is up at a time: an outage of the shared model would
-otherwise raise two notices with the same fix. The one raised first holds; the
-other waits until it clears.
+two notices about the same cause are not up at once: an outage of the shared
+model would otherwise raise both with the same fix. The one raised first holds;
+the other waits until it clears. Notices about different causes name different
+fixes, so both show.
 
 Triage fails open, so no alert is lost while it fails: the user only sees
 alerts it would have held back. Its record is kept per Sentinel run, not per
@@ -111,6 +112,7 @@ def _causes(issue: str) -> dict[str, str]:
 class _Guard:
     """What sets one feature's issue apart from the other's."""
 
+    issue: str
     data_key: str
     causes: dict[str, str]
     failures_before_issue: int
@@ -118,12 +120,14 @@ class _Guard:
 
 
 _DISCOVERY = _Guard(
+    issue=ISSUE_DISCOVERY_FAILING,
     data_key="discovery_health",
     causes=_causes(ISSUE_DISCOVERY_FAILING),
     failures_before_issue=DISCOVERY_FAILURES_BEFORE_ISSUE,
     failing_before_issue_s=DISCOVERY_FAILING_BEFORE_ISSUE_S,
 )
 _TRIAGE = _Guard(
+    issue=ISSUE_TRIAGE_FAILING,
     data_key="triage_health",
     # Triage never builds a snapshot, and fails open on anything else.
     causes={
@@ -279,11 +283,10 @@ def _sync_issue(
     cause = _cause_to_show(health, standing, guard)
     if cause is None:
         return
-    if not standing and any(
-        _standing_causes(hass, entry_id, other) for other in _GUARDS if other != guard
-    ):
-        # The other feature's issue is up, ignored or not, about the same
-        # model: it already says what this one would (#1188).
+    if cause not in standing and _said_by_another(hass, entry_id, guard, cause):
+        # Said already, and this feature's own notice, if up, names a cause
+        # its latest failures no longer have.
+        _delete_issues(hass, entry_id, standing)
         return
     _delete_issues(hass, entry_id, standing - {cause})
     ir.async_create_issue(
@@ -294,6 +297,37 @@ def _sync_issue(
         severity=ir.IssueSeverity.WARNING,
         translation_key=cause,
         translation_placeholders={"model": health.last_model[cause]},
+    )
+
+
+def _kind(cause: str, guard: _Guard) -> str:
+    """Return what a cause's notice is about, without whose it is."""
+    return cause.removeprefix(f"{guard.issue}_")
+
+
+# Not about the model: a notice of this kind says nothing of the other feature.
+_KIND_NOT_MODEL = "error"
+
+
+@callback
+def _said_by_another(
+    hass: HomeAssistant, entry_id: str, guard: _Guard, cause: str
+) -> bool:
+    """
+    Return True when the other feature's notice says what this one would.
+
+    Discovery and triage run on the same model (#1188): its outage would raise
+    both notices with the same fix. Up counts, ignored or not. A notice about
+    another cause names another fix, so it holds nothing back.
+    """
+    kind = _kind(cause, guard)
+    if kind == _KIND_NOT_MODEL:
+        return False
+    return any(
+        _kind(other_cause, other) == kind
+        for other in _GUARDS
+        if other != guard
+        for other_cause in _standing_causes(hass, entry_id, other)
     )
 
 

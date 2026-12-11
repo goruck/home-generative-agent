@@ -1037,6 +1037,16 @@ class SentinelEngine:
             ),
         }
 
+    def _end_triage_run(self) -> None:
+        """Record the run's triage outcome; never let that end the run loop."""
+        if self._triage_service is None:
+            return
+        try:
+            self._triage_service.end_run()
+        except Exception:
+            # Only bookkeeping: alerts went out either way (#1188).
+            LOGGER.exception("Could not record how this run's triage went.")
+
     def triage_health(self) -> dict[str, Any]:
         """Return how triage's runs have been ending (#1188), None when off."""
         if self._triage_service is None:
@@ -2545,13 +2555,12 @@ class SentinelEngine:
         self.run_stats["last_run_start"] = _start.isoformat()
         try:
             await self._run_once(trigger_source)
-            if self._triage_service is not None and not cancel_requested():
-                # Before the run-complete signal, so the health sensor shows
-                # it (#1188). A run that raised or was stopped leaves no
-                # record: a cancel a library turned into an error is no
-                # failure of the model.
-                self._triage_service.end_run()
         finally:
+            if not cancel_requested():
+                # Before the run-complete signal, so the health sensor shows
+                # it (#1188). A stopped run leaves no record: a cancel a
+                # library turned into an error is no failure of the model.
+                self._end_triage_run()
             _end = dt_util.utcnow()
             self.run_stats["last_run_end"] = _end.isoformat()
             self.run_stats["run_duration_ms"] = int(
