@@ -872,6 +872,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
                     "title": "Arm Alarm",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
         elif not acted:
@@ -879,6 +882,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
                     "title": "Execute",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
         elif finding.actions and all(
@@ -889,6 +895,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}{ACT_UNDO}_{finding.anomaly_id}",
                     "title": "Undo",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
 

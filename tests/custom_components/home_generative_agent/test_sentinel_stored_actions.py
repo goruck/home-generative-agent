@@ -178,7 +178,9 @@ async def test_a_failed_check_blocks_the_action(
 
 async def _automation(hass: HomeAssistant, **automation: Any) -> None:
     assert await async_setup_component(
-        hass, "automation", {"automation": [{"id": "reactor", **automation}]}
+        hass,
+        "automation",
+        {"automation": [{"id": "reactor", "alias": "Kettle reactor", **automation}]},
     )
     await hass.async_block_till_done()
 
@@ -206,7 +208,7 @@ async def kettle(hass: HomeAssistant) -> HomeAssistant:
     ],
 )
 async def test_an_unreadable_step_in_a_started_automation_holds_the_action(
-    kettle: HomeAssistant, step: dict[str, Any]
+    kettle: HomeAssistant, step: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
     """Sentinel reads what the plug starts strictly: no one is there to ask."""
     await _automation(kettle, triggers=_kettle_trigger(), actions=[step])
@@ -215,7 +217,10 @@ async def test_an_unreadable_step_in_a_started_automation_holds_the_action(
         ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
     )
 
-    assert result.block_reason == "critical_action"
+    # Its own reason, and a warning naming the automation: the user would
+    # otherwise never learn why the plug is not switched off.
+    assert result.block_reason == "started_step_unreadable"
+    assert "Kettle reactor" in caplog.text
 
 
 async def test_the_pin_gate_still_reads_a_started_automation_leniently(
@@ -331,3 +336,119 @@ async def test_a_call_service_automation_for_another_domain_does_not_hold_it(
     )
 
     assert result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        # A `scene:` step is opened as `scene.turn_on`, as written out.
+        {"scene": "scene.evening"},
+        # `automation.trigger` runs steps the check reads.
+        {"action": "automation.trigger", "target": {"entity_id": "automation.lights"}},
+        # The other automation services run no steps.
+        {"action": "automation.turn_off", "target": {"entity_id": "automation.lights"}},
+    ],
+)
+async def test_a_step_the_strict_check_can_open_does_not_hold_the_action(
+    kettle: HomeAssistant, step: dict[str, Any]
+) -> None:
+    """Strict holds only what cannot be read, not what it can open (#831)."""
+    kettle.states.async_set("light.porch", "off")
+    assert await async_setup_component(
+        kettle,
+        "scene",
+        {"scene": [{"name": "Evening", "entities": {"light.porch": "on"}}]},
+    )
+    assert await async_setup_component(
+        kettle,
+        "automation",
+        {
+            "automation": [
+                {"id": "reactor", "triggers": _kettle_trigger(), "actions": [step]},
+                {
+                    "id": "lights",
+                    "alias": "Lights",
+                    "triggers": [{"trigger": "event", "event_type": "never_fired"}],
+                    "actions": [
+                        {
+                            "action": "light.turn_on",
+                            "target": {"entity_id": "light.porch"},
+                        }
+                    ],
+                },
+            ]
+        },
+    )
+    await kettle.async_block_till_done()
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+
+
+async def test_a_triggered_automation_that_unlocks_still_holds_the_action(
+    kettle: HomeAssistant,
+) -> None:
+    """Opening `automation.trigger` reads its steps: an unlock is critical."""
+    assert await async_setup_component(
+        kettle,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": "reactor",
+                    "triggers": _kettle_trigger(),
+                    "actions": [
+                        {
+                            "action": "automation.trigger",
+                            "target": {"entity_id": "automation.unlocker"},
+                        }
+                    ],
+                },
+                {
+                    "id": "unlocker",
+                    "alias": "Unlocker",
+                    "triggers": [{"trigger": "event", "event_type": "never_fired"}],
+                    "actions": [
+                        {"action": "lock.unlock", "target": {"entity_id": "lock.shed"}}
+                    ],
+                },
+            ]
+        },
+    )
+    await kettle.async_block_till_done()
+
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=kettle
+    )
+
+    assert result.block_reason == "critical_action"
+
+
+# ---------------------------------------------------------------------------
+# An Undo's reverse call (#831 review)
+# ---------------------------------------------------------------------------
+
+
+async def test_turning_off_a_template_opener_runs_but_its_undo_needs_a_person(
+    garage: HomeAssistant,
+) -> None:
+    """Its `turn_off` does nothing; its `turn_on`, which an Undo calls, opens."""
+    svc = SentinelExecutionService(
+        {**_ACTING, CONF_SENTINEL_AUTO_EXECUTE_ALLOWED_SERVICES: ["switch"]},
+        hass=garage,
+    )
+
+    off = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.opener"], hass=garage
+    )
+
+    assert off.action_policy_path == ACTION_POLICY_AUTO_EXECUTE
+    assert (
+        svc.reverse_calls_block_reason({"switch.turn_on": ["switch.opener"]})
+        == "critical_action"
+    )
+    assert svc.reverse_calls_block_reason({"switch.turn_on": ["switch.porch"]}) is None
+    assert svc.reverse_calls_block_reason({"switch.turn_on": []}) == "malformed_action"

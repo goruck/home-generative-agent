@@ -4966,6 +4966,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     def _undo_allowed(away_since: str | None) -> bool:
         return sentinel.undo_allowed(away_since)
 
+    def _undo_block_reason(calls: dict[str, list[str]]) -> str | None:
+        return sentinel.undo_block_reason(calls)
+
     # An Execute tap on a finding with actions makes its stored calls (#789).
     async def _run_on_tap(
         finding: AnomalyFinding, user_id: str | None
@@ -4974,6 +4977,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     action_handler.on_undo = _leave_on
     action_handler.undo_allowed = _undo_allowed
+    action_handler.undo_block_reason = _undo_block_reason
     action_handler.run_on_tap = _run_on_tap
     discovery_engine = SentinelDiscoveryEngine(
         hass=hass,

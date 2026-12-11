@@ -102,6 +102,11 @@ class ActionHandler:
         self.on_undo: Callable[[list[str]], None] | None = None
         # Set by setup: False for an action of an earlier trip, by its start.
         self.undo_allowed: Callable[[str | None], bool] | None = None
+        # Set by setup: why the reverse calls need a person, as for an
+        # Execute tap (#831), or None.
+        self.undo_block_reason: Callable[[dict[str, list[str]]], str | None] | None = (
+            None
+        )
         # Set by setup: makes a finding's stored calls for an Execute tap.
         self.run_on_tap: (
             Callable[[AnomalyFinding, str | None], Awaitable[dict[str, Any]]] | None
@@ -291,6 +296,9 @@ class ActionHandler:
             LOGGER.info("Undo ignored for %s: %s.", anomaly_id, reason)
             await self._answer_undo(anomaly_id, "undo_refused", [])
             return
+        if (blocked := self._undo_blocked(record)) is not None:
+            await self._answer_undo_blocked(anomaly_id, blocked)
+            return
         # Claimed before anything is awaited: a tap on a second phone finds it.
         self._undone.add(execution_id)
         done = False
@@ -323,6 +331,55 @@ class ActionHandler:
             )
         except Exception:
             # What the Undo did is on record; only the push saying so is not.
+            LOGGER.warning(
+                "Could not send the answer to an Undo for %s.",
+                anomaly_id,
+                exc_info=True,
+            )
+
+    def _undo_blocked(self, record: dict[str, Any]) -> dict[str, list[str]] | None:
+        """
+        Return the reverse calls the floor refuses, or None (#831).
+
+        Turning a plug back on can start what turning it off did not: a
+        template switch's ``turn_on`` script, an automation waiting for it to
+        come on. It is read as an Execute tap is; a check that cannot run
+        refuses, as the floor does.
+        """
+        if self.undo_block_reason is None:
+            return None
+        calls, _already = self._undo_targets(record)
+        if not calls:
+            return None
+        try:
+            reason = self.undo_block_reason(calls)
+        except Exception:
+            LOGGER.exception("Undo refused: could not check what it would start.")
+            reason = "critical_action"
+        if reason is None:
+            return None
+        LOGGER.info(
+            "Undo refused for %s: %s needs a person (%s).",
+            record.get("anomaly_id") or "an alert",
+            "; ".join(f"{s} on {', '.join(e)}" for s, e in calls.items()),
+            reason,
+        )
+        return calls
+
+    async def _answer_undo_blocked(
+        self, anomaly_id: str, calls: dict[str, list[str]]
+    ) -> None:
+        """Send the push that says an Undo needs the user; a failure is logged."""
+        try:
+            await self._async_send_agent_reply(
+                notif_msg(
+                    self._hass,
+                    "execute_needs_you",
+                    actions=", ".join(calls),
+                    targets=self._names([e for ids in calls.values() for e in ids]),
+                )
+            )
+        except Exception:
             LOGGER.warning(
                 "Could not send the answer to an Undo for %s.",
                 anomaly_id,
@@ -746,7 +803,9 @@ class ActionHandler:
 
 # Why a tap was refused that only a person can get past: the PIN gate in the
 # conversation, or the user in Home Assistant.
-_NEEDS_A_PERSON = frozenset({"critical_action", "relay_map_unreadable"})
+_NEEDS_A_PERSON = frozenset(
+    {"critical_action", "relay_map_unreadable", "started_step_unreadable"}
+)
 
 
 def _tap_record(outcome: dict[str, Any]) -> dict[str, Any]:

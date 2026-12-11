@@ -150,6 +150,13 @@ _STARTED: ContextVar[list[str] | None] = ContextVar("hga_pin_started", default=N
 # What a template entity's actions run is opened rather than held when it is
 # one of these (#780); anything else that runs stored config is held.
 _OPENED_DOMAINS = frozenset({SCRIPT_DOMAIN, SCENE_DOMAIN, "button", "input_button"})
+# A strict check (Sentinel, #831) also opens automation calls rather than
+# holding them: `automation.trigger` runs steps it can read, and the other
+# automation services run none.
+_STRICT_OPENED_DOMAINS = _OPENED_DOMAINS | {"automation"}
+# A `scene:` step, which the screen reports by its action type, runs
+# `scene.turn_on` on the scene it names (see `iter_service_calls`).
+_SCENE_STEP = "scene"
 # The service a stored state reproduces on a template switch, for choosing
 # the action script it runs; any other state may run any of them.
 _INLINE_STATE_SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -1007,20 +1014,25 @@ class StoredActionCheck:
         found = find_critical_automation_calls({"actions": sequence}, self.rules)
         if lenient:
             found = [call for call in found if not call.unverifiable]
-        if any(
-            "." not in call.service
-            or call.service.split(".", 1)[0] not in _OPENED_DOMAINS
-            for call in found
-        ):
+        opened = _STRICT_OPENED_DOMAINS if self.strict else _OPENED_DOMAINS
+        if any(self._held_unopened(call, opened) for call in found):
             return True
         if found and not lenient:
             for domain, service, step in iter_service_calls(sequence):
                 if (
-                    domain in _OPENED_DOMAINS
+                    domain in opened
                     and (call_targets(self.hass, domain, service, step)[1])
                 ):
                     return True  # which script, scene or button is unknown
         return any(self.calls(sequence, lenient=lenient))
+
+    def _held_unopened(
+        self, call: CriticalAutomationCall, opened: frozenset[str]
+    ) -> bool:
+        """Return True for a found call the check cannot open and read on."""
+        if self.strict and call.service == _SCENE_STEP:
+            return False  # a `scene:` step, opened as `scene.turn_on`
+        return "." not in call.service or call.service.split(".", 1)[0] not in opened
 
     def calls(
         self, sequence: Any, *, lenient: bool = False
