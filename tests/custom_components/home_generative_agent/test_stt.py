@@ -642,7 +642,10 @@ async def test_openai_is_sent_a_language_without_its_region(
     ],
 )
 async def test_the_switch_drops_a_language_translation_never_sent(
-    saved: str, translate: bool, sent: str | None, monkeypatch: pytest.MonkeyPatch
+    saved: str,
+    translate: bool,  # noqa: FBT001
+    sent: str | None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Translating ignored the saved language, so it may not be the one spoken."""
     monkeypatch.setattr(hga_stt, "_today", lambda: SWITCH_DAY)
