@@ -784,6 +784,12 @@ class StoredActionCheck:
     with nobody there to answer for what the user's automations do, so its
     gate reads them this way (#831); the PIN gate, with a person asking,
     reads them leniently.
+
+    Strict is not stricter everywhere on its own: it opens a `scene:` step
+    and `automation.trigger` and reads on, where the default holds them in
+    what it already reads strictly (a template entity's own actions, a
+    press). A caller that needs both, as Sentinel's gate does, falls back
+    to the default reading when the strict one finds nothing.
     """
 
     def __init__(

@@ -518,4 +518,82 @@ async def test_switching_an_automation_on_or_off_still_holds_the_action(
         ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=hass
     )
 
-    assert result.block_reason in {"critical_action", "started_step_unreadable"}
+    # A reacting automation is read leniently by the PIN gate, which skips
+    # the switch-on; the plug's own template script is read strictly by both.
+    assert result.block_reason == (
+        "started_step_unreadable" if where == "reactor" else "critical_action"
+    )
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"scene": "scene.evening"},
+        {"action": "automation.trigger", "target": {"entity_id": "automation.lights"}},
+    ],
+)
+async def test_the_strict_reading_is_never_weaker_than_the_pin_gates(
+    hass: HomeAssistant, step: dict[str, Any]
+) -> None:
+    """
+    A plug's own template script is read strictly by the PIN gate too.
+
+    There it holds a `scene:` step or `automation.trigger` it does not open;
+    the strict check opens them and finds nothing. The gate falls back to the
+    PIN gate's result, so the action is still held (#831 review).
+    """
+    hass.states.async_set("light.porch", "off")
+    assert await async_setup_component(
+        hass,
+        "scene",
+        {"scene": [{"name": "Evening", "entities": {"light.porch": "on"}}]},
+    )
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": "lights",
+                    "alias": "Lights",
+                    "triggers": [{"trigger": "event", "event_type": "never_fired"}],
+                    "actions": [
+                        {
+                            "action": "light.turn_on",
+                            "target": {"entity_id": "light.porch"},
+                        }
+                    ],
+                }
+            ]
+        },
+    )
+    assert await async_setup_component(
+        hass,
+        "template",
+        {
+            "template": [
+                {
+                    "switch": [
+                        {
+                            "name": "Kettle",
+                            "unique_id": "kettle",
+                            "turn_on": [],
+                            "turn_off": [step],
+                        }
+                    ]
+                }
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+    steps = [{"action": "switch.turn_off", "target": {"entity_id": "switch.kettle"}}]
+    rules = [{"domain": "lock", "service": "unlock"}]
+
+    # The two readings differ here: strict alone would be weaker.
+    assert indirect_pin.stored_action_calls(hass, steps, rules)
+    assert not indirect_pin.stored_action_calls(hass, steps, rules, strict=True)
+    result = _evaluate(
+        ["switch.turn_off"], ["switch"], entities=["switch.kettle"], hass=hass
+    )
+
+    assert result.block_reason == "critical_action"
