@@ -1361,6 +1361,25 @@ def resolved_feature_models(
     return paired
 
 
+def configured_sentinel_model(entry: ConfigEntry) -> str:
+    """
+    Return what identifies the model Sentinel is set to run on (#1173).
+
+    The Sentinel Model feature's provider and model, else Conversation's. From
+    the saved settings alone, so a provider being down does not change it.
+    """
+    options = _options_for(entry)
+    providers = resolve_model_provider_configs(entry, options)
+    features = resolve_feature_configs(entry, providers, options)
+    configured = {
+        cat: f"{provider.entry_id}|{model or ''}"
+        for _feature, cat, provider, model in resolved_feature_models(
+            features, providers
+        )
+    }
+    return configured.get("sentinel") or configured.get("chat") or ""
+
+
 def resolve_runtime_options(entry: ConfigEntry) -> dict[str, Any]:
     """
     Return effective options merging subentries with legacy values.

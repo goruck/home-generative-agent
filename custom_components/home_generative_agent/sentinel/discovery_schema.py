@@ -40,6 +40,9 @@ DISCOVERY_OUTPUT_SCHEMA = vol.Schema(
                 vol.Optional("evidence_device_classes"): {str: str},
             }
         ],
+        # Written by the discovery engine when the cycle finished; declared so
+        # a stored payload round-trips, as the candidate fields above are.
+        vol.Optional("completed_at"): str,
         vol.Optional("filtered_candidates"): [
             {
                 vol.Required("candidate_id"): str,

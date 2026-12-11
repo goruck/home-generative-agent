@@ -577,6 +577,7 @@ Discovery records include:
 - `dedupe_reason` — `novel`, `existing_semantic_key`, `existing_identity_hash`, or `batch_duplicate`
 - `filtered_candidates` — candidates removed before or during dedupe with their reason, including `derived_only_paths` (every evidence path is `derived.*` context with no concrete entity, so the candidate can never be promoted) and `entity_text_mismatch` (candidate prose names known entities that its evidence paths do not cite)
 - `environmental_context_stripped` — `true` on an environmental statistical candidate whose occupancy/night decoration was removed by the deterministic sanitizer described above; absent otherwise
+- `completed_at` — when the cycle finished (Home Assistant's clock; `generated_at` is written by the model)
 - `evidence_backfilled` — `true` on a low-battery candidate whose battery sensor the engine resolved from the device address it named (see **Battery evidence backfill** above); absent otherwise
 
 ### Structured occupancy and night context
@@ -675,7 +676,7 @@ Discovery and baseline both require `sentinel_enabled` to be `true`. Discovery, 
 | Service | Description |
 |---|---|
 | `home_generative_agent.get_discovery_records` | Fetch discovery records |
-| `home_generative_agent.trigger_sentinel_discovery` | Run one discovery cycle immediately |
+| `home_generative_agent.trigger_sentinel_discovery` | Run one discovery cycle immediately. Returns `status` (`ok`: it ran, `busy` or `unavailable`) and, when it ran, `outcome` (the same values as `discovery_last_outcome`) |
 | `home_generative_agent.promote_discovery_candidate` | Promote a candidate to a proposal draft |
 | `home_generative_agent.get_proposal_drafts` | Fetch proposal drafts |
 | `home_generative_agent.preview_rule_proposal` | Dry-run evaluate a proposal against current snapshot |
@@ -735,6 +736,9 @@ Sentinel registers `sensor.sentinel_health`, updated after every detection run.
 | `discovery_candidates_generated` | Total candidates returned by LLM in the most recent cycle |
 | `discovery_candidates_novel` | Candidates that passed deduplication |
 | `discovery_candidates_deduplicated` | Candidates dropped as duplicates |
+| `discovery_last_outcome` | How the most recent discovery cycle ended: `ok`, `timeout` (no answer within 60 s, or a provider skipped because it stopped answering), `llm_error` (the request failed), `empty_output` or `invalid_output` (a reply discovery cannot use, or none before the model's output length ran out), `deferred` (chat or camera analysis held the model), `no_model` (no model set up, or its provider was down when the integration loaded), `snapshot_error` or `error`. `null` until a cycle has ended since Home Assistant started or Sentinel's model was changed |
+| `discovery_last_success` | UTC ISO 8601 timestamp of the last cycle that finished, kept across restarts; `null` if none is on record |
+| `discovery_consecutive_failures` | Cycles in a row that ended in anything but `ok` since Home Assistant started or Sentinel's model was changed. After 6, spanning at least 3 hours, a notice in **Settings → System → Repairs** names the cause |
 | `discovery_proposals_approved_24h` | Proposals approved by the operator in the past 24 hours |
 | `discovery_unsupported_ttl_expired` | Unsupported proposals whose TTL expired |
 | `triggers_coalesced` | Cumulative events merged into an existing queued trigger |
@@ -822,6 +826,7 @@ title: Sentinel Proposals
 
 - **Card UI looks unchanged after update** — you are likely serving cached JS. Bump the query string on the Lovelace resource URL.
 - **Similar candidates keep reappearing** — inspect `dedupe_reason` and `filtered_candidates` in discovery records. After upgrading to v3.25.0, a previously seen candidate may be re-proposed once while its stored dedup key migrates to the structured evidence form (see [Structured occupancy and night context](#structured-occupancy-and-night-context)); it dedups normally afterwards.
+- **No new proposals for a long time** — look at `discovery_last_outcome` and `discovery_last_success` on `sensor.sentinel_health`. `ok` with 0 candidates means discovery works and found nothing new. Anything else is a failed cycle; after 6 in a row over at least 3 hours a notice in **Settings → System → Repairs** names the cause and what to change, and the first cycle that finishes clears it. Run `home_generative_agent.trigger_sentinel_discovery` to try one at once: `outcome` in its response says how it ended.
 - **Proposal appears duplicate** — check logs for `Rule registry ignored duplicate rule ...` or `... covered_by_existing_rule ...`.
 - **Existing stored proposal drafts** — statuses update when proposals are re-processed; they are not auto-migrated.
 - **llama-server embeddings** — OpenAI-compatible base URLs are normalized to include `/v1`, so embedding requests reach llama-server's OpenAI-format `/v1/embeddings` endpoint (start that instance with `--embeddings`). Assign the embedding provider explicitly via the **Embeddings** feature in **+ Setup** — chat and embedding providers can be different, e.g. llama-server for chat and a dedicated llama-server or Ollama (`mxbai-embed-large`) for embeddings. If you see `Memory semantic search failed — embedding endpoint returned an incompatible response` in the logs, the agent has fallen back to recency-based memory retrieval; check the embedding server's response format.
