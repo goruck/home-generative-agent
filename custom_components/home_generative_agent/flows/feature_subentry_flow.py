@@ -55,6 +55,7 @@ from ..const import (  # noqa: TID252
     EMBEDDING_MODEL_DIMS,
     FEATURE_CATEGORY_MAP,
     FEATURE_DEFS,
+    FORMER_OLLAMA_MODELS,
     KEEPALIVE_MAX_SECONDS,
     KEEPALIVE_SENTINEL,
     MODEL_CATEGORY_SPECS,
@@ -86,6 +87,7 @@ from ..core.utils import (  # noqa: TID252
     CannotConnectError,
     InvalidAuthError,
     db_uri_is_well_formed,
+    default_ollama_model,
     fetch_ollama_models,
     format_embedding_dims,
     list_ollama_models,
@@ -754,39 +756,6 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
         self._basic_mode = False
         return await self.async_step_feature_enable(None)
 
-    async def _async_ollama_models(self, url: str) -> list[str]:
-        """Return the models an Ollama server lists, asked once per flow."""
-        cached = self._ollama_model_cache.get(url)
-        if cached is None:
-            cached = await list_ollama_models(self.hass, url)
-            self._ollama_model_cache[url] = cached
-        return cached
-
-    async def _async_basic_ollama_models(
-        self, entry: ConfigEntry
-    ) -> dict[str, list[str]]:
-        """Return what each Ollama provider Basic setup may pick has, by ID."""
-        urls = {
-            s.subentry_id: url
-            for s in entry.subentries.values()
-            if s.subentry_type == SUBENTRY_TYPE_MODEL_PROVIDER
-            and s.data.get("provider_type") == "ollama"
-            and (
-                url := normalized_ollama_url(
-                    (s.data.get("settings") or {}).get("base_url")
-                )
-            )
-        }
-        unique = list(dict.fromkeys(urls.values()))
-        listed = dict(
-            zip(
-                unique,
-                await asyncio.gather(*(self._async_ollama_models(u) for u in unique)),
-                strict=True,
-            )
-        )
-        return {provider_id: listed[url] for provider_id, url in urls.items()}
-
     async def _async_step_basic_setup(self) -> SubentryFlowResult:
         """Auto-create feature subentries with the first compatible provider."""
         entry = self._get_entry()
@@ -801,11 +770,7 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
         # the dialog was closed while it ran: closing does not stop a step
         # in progress (#765).
         tested_db = _database_subentry(entry)
-        # The default Ollama model depends on what each server has (#1107).
-        db_data, basic_ollama_models = await asyncio.gather(
-            self._async_basic_database_check(entry),
-            self._async_basic_ollama_models(entry),
-        )
+        db_data = await self._async_basic_database_check(entry)
         if not self._flow_still_open():
             return self.async_abort(reason="setup_complete")
 
@@ -825,10 +790,9 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             provider_id = provider_opts[0]["value"]
             provider_type = _provider_type_for_id(entry, provider_id)
             model_data = _default_model_data(category, provider_type)
-            if provider_type == "ollama":
-                model_data[CONF_FEATURE_MODEL_NAME] = pick_ollama_default(
-                    category, basic_ollama_models.get(provider_id, [])
-                )
+            if provider_type == "ollama" and category in FORMER_OLLAMA_MODELS:
+                # Left unsaved: setup picks the default the server has (#1107).
+                model_data.pop(CONF_FEATURE_MODEL_NAME, None)
             payload = self._feature_payload(feature_type, provider_id, model_data, {})
             existing = _feature_subentry(entry, feature_type)
             if existing is None:
@@ -1253,12 +1217,18 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
             # up in the dropdown when the form re-renders with its error.
             ollama_url = normalized_ollama_url(settings.get("base_url"))
             if ollama_url:
-                cached = await self._async_ollama_models(ollama_url)
+                cached = self._ollama_model_cache.get(ollama_url)
+                if cached is None:
+                    cached = await list_ollama_models(self.hass, ollama_url)
+                    self._ollama_model_cache[ollama_url] = cached
                 if cached:
                     model_options = cached
-                    defaults[CONF_FEATURE_MODEL_NAME] = pick_ollama_default(
-                        category or "", cached
-                    )
+                # With no answer now, what setup last saw there decides (#1107).
+                defaults[CONF_FEATURE_MODEL_NAME] = (
+                    pick_ollama_default(category or "", cached)
+                    if cached
+                    else default_ollama_model(category or "", ollama_url)
+                )
         fallback_opts = _fallback_provider_options(entry, category or "", provider_id)
         fallback_defaults = [
             fid

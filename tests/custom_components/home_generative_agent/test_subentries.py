@@ -25,6 +25,7 @@ from homeassistant.helpers.selector import EntitySelector
 from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.home_generative_agent as hga_component
+import custom_components.home_generative_agent.core.utils as utils_mod
 from custom_components.home_generative_agent.config_flow import (
     HomeGenerativeAgentConfigFlow,
 )
@@ -7065,11 +7066,30 @@ async def test_feature_form_offers_a_default_the_server_has(
 
 
 @pytest.mark.asyncio
-async def test_basic_setup_saves_defaults_the_server_has(
+async def test_feature_form_falls_back_to_what_setup_saw_on_a_silent_server(
     hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Basic setup, run again on an older install, keeps models it has (#1107)."""
-    _serve_ollama(monkeypatch, {"http://ollama:11434": _FORMER_ONLY})
+    """Opening the form while Ollama restarts keeps the model that runs (#1107)."""
+    _serve_ollama(monkeypatch, {"http://ollama:11434": None})
+    monkeypatch.setitem(
+        utils_mod._OLLAMA_INSTALLED, "http://ollama:11434", frozenset(_FORMER_ONLY)
+    )
+    entry, feature = _ollama_embedding_entry("conversation")
+    flow = _thinking_flow(hass, entry, feature)
+
+    await flow.async_step_user()
+    result = await flow.async_step_conversation({"model_provider_id": "prov1"})
+
+    schema = cast("Any", result.get("data_schema")).schema
+    field = next(key for key in schema if key == CONF_FEATURE_MODEL_NAME)
+    assert cast("Any", field).default() == "gpt-oss"
+
+
+@pytest.mark.asyncio
+async def test_basic_setup_leaves_the_ollama_default_unsaved(
+    hass: HomeAssistant,
+) -> None:
+    """Basic setup names no Ollama model, so setup picks one (#1107)."""
     entry = DummyEntry()
     provider = _ollama_provider("prov1", "http://ollama:11434")
     provider.data["capabilities"] = ["chat", "vlm", "summarization"]
@@ -7084,9 +7104,11 @@ async def test_basic_setup_saves_defaults_the_server_has(
         for s in entry.subentries.values()
         if s.subentry_type == SUBENTRY_TYPE_FEATURE
     }
-    assert saved["conversation"] == "gpt-oss"
-    assert saved["camera_image_analysis"] == "qwen3-vl:8b"
-    assert saved["conversation_summary"] == "qwen3:8b"
+    assert saved == {
+        "conversation": None,
+        "camera_image_analysis": None,
+        "conversation_summary": None,
+    }
 
 
 @pytest.mark.asyncio
