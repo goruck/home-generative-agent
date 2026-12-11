@@ -233,6 +233,7 @@ from .suppression import (
     should_suppress,
 )
 from .triage import (
+    TRIAGE_HEALTH_KEYS,
     TRIAGE_REASON_CAP,
     TRIAGE_REASON_DEFERRED,
     TRIAGE_SUPPRESS,
@@ -1035,6 +1036,12 @@ class SentinelEngine:
                 and not self._suppression.is_read_only
             ),
         }
+
+    def triage_health(self) -> dict[str, Any]:
+        """Return how triage's runs have been ending (#1188), None when off."""
+        if self._triage_service is None:
+            return dict.fromkeys(TRIAGE_HEALTH_KEYS)
+        return self._triage_service.health()
 
     def owed_status(self) -> dict[str, Any]:
         """
@@ -2538,6 +2545,12 @@ class SentinelEngine:
         self.run_stats["last_run_start"] = _start.isoformat()
         try:
             await self._run_once(trigger_source)
+            if self._triage_service is not None and not cancel_requested():
+                # Before the run-complete signal, so the health sensor shows
+                # it (#1188). A run that raised or was stopped leaves no
+                # record: a cancel a library turned into an error is no
+                # failure of the model.
+                self._triage_service.end_run()
         finally:
             _end = dt_util.utcnow()
             self.run_stats["last_run_end"] = _end.isoformat()

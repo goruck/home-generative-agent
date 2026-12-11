@@ -33,12 +33,8 @@ from custom_components.home_generative_agent.core.discovery_guard import (
     DiscoveryHealth,
     async_sync_discovery_issue,
     discovery_health,
-)
-from custom_components.home_generative_agent.core.fallback import (
-    ProviderStalledError,
-    is_empty_content_error,
-    is_timeout_error,
-    never_connected,
+    failed_call_outcome,
+    resolved_model_name,
 )
 from custom_components.home_generative_agent.core.stop_latch import StopLatch
 from custom_components.home_generative_agent.core.utils import (
@@ -626,7 +622,7 @@ class SentinelDiscoveryEngine:
             self._health.note_success(dt_util.utcnow().isoformat())
         else:
             self._health.note_failure(
-                outcome, self._answered_by or _resolved_model_name(self._model)
+                outcome, self._answered_by or resolved_model_name(self._model)
             )
         if self._entry_id is None:
             return
@@ -846,7 +842,7 @@ class SentinelDiscoveryEngine:
             # model, httpx transport failures) do not subclass the usual
             # ValueError/RuntimeError families; a narrow catch here let them
             # escape and kill the discovery loop (issue #465).
-            outcome = _failed_call_outcome(err)
+            outcome = failed_call_outcome(err)
             # A limiter key each: the notice for one kind names its log line,
             # which a run of the other must not have used up.
             if type(err) is TimeoutError:
@@ -889,7 +885,7 @@ class SentinelDiscoveryEngine:
 
         payload.setdefault("schema_version", DISCOVERY_SCHEMA_VERSION)
         payload.setdefault("generated_at", now)
-        payload.setdefault("model", _resolved_model_name(self._model))
+        payload.setdefault("model", resolved_model_name(self._model))
 
         try:
             validated = cast("dict[str, Any]", DISCOVERY_OUTPUT_SCHEMA(payload))
@@ -1387,49 +1383,6 @@ def _singularize_token(token: str) -> str:
     if len(token) > _MIN_PLURAL_TOKEN_LENGTH and token.endswith("s"):
         return token[:-1]
     return token
-
-
-def _failed_call_outcome(err: Exception) -> str:
-    """Return the outcome of a cycle whose model call raised *err*."""
-    if is_empty_content_error(err):
-        return OUTCOME_EMPTY_OUTPUT
-    # A stalled provider is one that timed out several times: refused at once
-    # now, but for the user it is still the server that does not answer.
-    if isinstance(err, ProviderStalledError):
-        return OUTCOME_TIMEOUT
-    # A server that is off can also show as a (connect) timeout.
-    if is_timeout_error(err) and not never_connected(err):
-        return OUTCOME_TIMEOUT
-    return OUTCOME_LLM_ERROR
-
-
-def _resolved_model_name(model: Any) -> str:
-    """
-    Best-effort name of the model a runnable will actually invoke.
-
-    Models arrive here as bound runnables (``.with_config(...)``) whose
-    effective model lives in the binding's configurable section; fallback
-    wrappers (``FallbackChatModel``) carry an empty wrapper config and expose
-    the bound per-provider models via ``chain``, whose first member is the
-    primary selected at setup; raw chat models expose a ``model`` attribute.
-    Recording the resolved name in discovery payloads makes model
-    misconfiguration diagnosable from the audit trail (issue #465).
-    """
-    config = getattr(model, "config", None)
-    if isinstance(config, Mapping):
-        configurable = config.get("configurable")
-        if isinstance(configurable, Mapping):
-            for key in ("model", "model_name"):
-                name = configurable.get(key)
-                if name:
-                    return str(name)
-    chain = getattr(model, "chain", None)
-    if isinstance(chain, list) and chain:
-        first = chain[0]
-        if isinstance(first, tuple) and first:
-            return _resolved_model_name(first[0])
-    name = getattr(model, "model", None)
-    return str(name) if name else "unknown"
 
 
 def _coerce_int(value: object | None, default: int) -> int:

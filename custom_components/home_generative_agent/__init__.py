@@ -303,7 +303,10 @@ from .core.database_guard import (
     is_setup_retryable,
 )
 from .core.db_utils import db_client_keepalives, parse_postgres_uri
-from .core.discovery_guard import async_clear_discovery_issue
+from .core.discovery_guard import (
+    async_clear_discovery_issue,
+    async_clear_triage_issue,
+)
 from .core.embedding_model_guard import (
     async_clear_ollama_embedding_model_issue,
     async_sync_ollama_embedding_model_issue,
@@ -4938,6 +4941,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Issue #262: optional LLM triage service.
     triage_service: SentinelTriageService | None = None
+    # What discovery's and triage's failure records are kept for (#1173,
+    # #1188): a new model starts them over.
+    sentinel_model_key = configured_sentinel_model(entry)
     if options.get(CONF_SENTINEL_TRIAGE_ENABLED, RECOMMENDED_SENTINEL_TRIAGE_ENABLED):
         triage_timeout = int(
             options.get(
@@ -4957,12 +4963,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             deployment=sentinel_deployment,
             health_stats=sentinel_run_stats,
             max_per_run=triage_max_per_run,
+            hass=hass,
+            entry_id=entry.entry_id,
+            model_key=sentinel_model_key,
         )
         LOGGER.info(
             "Sentinel LLM triage enabled (timeout=%ds, at most %d call(s) per run).",
             triage_timeout,
             triage_max_per_run,
         )
+    if triage_service is None or not options.get(
+        CONF_SENTINEL_ENABLED, RECOMMENDED_SENTINEL_ENABLED
+    ):
+        # Off now: no run is left to clear a notice that it kept failing.
+        async_clear_triage_issue(hass, entry.entry_id)
     # Issue #265: optional baseline updater (requires PostgreSQL pool).
     # Baseline collection is gated on sentinel_enabled acting as master switch.
     baseline_updater: SentinelBaselineUpdater | None = None
@@ -5030,7 +5044,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         deployment=sentinel_deployment,
         health_stats=sentinel_run_stats,
         entry_id=entry.entry_id if discovery_enabled else None,
-        model_key=configured_sentinel_model(entry),
+        model_key=sentinel_model_key,
     )
 
     face_recognition = options.get(CONF_FACE_RECOGNITION, RECOMMENDED_FACE_RECOGNITION)
@@ -6138,6 +6152,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     if entry.disabled_by is not None:
         async_clear_unknown_person_issue(hass, entry.entry_id)
         async_clear_discovery_issue(hass, entry.entry_id)
+        async_clear_triage_issue(hass, entry.entry_id)
     return True
 
 
@@ -6161,6 +6176,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     async_clear_pin_pipeline_issue(hass, entry.entry_id)
     async_clear_unknown_person_issue(hass, entry.entry_id)
     async_clear_discovery_issue(hass, entry.entry_id)
+    async_clear_triage_issue(hass, entry.entry_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:  # noqa: C901, PLR0912, PLR0915

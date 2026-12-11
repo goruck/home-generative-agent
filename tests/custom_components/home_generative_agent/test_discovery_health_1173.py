@@ -456,7 +456,7 @@ def test_a_failed_call_is_sorted_by_what_went_wrong(
     err: Exception, outcome: str
 ) -> None:
     """Client timeouts and chain errors get the notice that fits them."""
-    assert de._failed_call_outcome(err) == outcome
+    assert guard.failed_call_outcome(err) == outcome
 
 
 @pytest.mark.asyncio
