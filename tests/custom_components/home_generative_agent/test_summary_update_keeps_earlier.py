@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from homeassistant.exceptions import HomeAssistantError
@@ -31,6 +32,9 @@ from custom_components.home_generative_agent.core.fallback import (
     ModelChainTimeoutError,
     ProviderStalledError,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 FIRST_SUMMARY = "The user asked about the lights. All lights are off."
 
@@ -340,6 +344,50 @@ async def test_notes_that_grow_too_long_wait_for_the_next_turn(
 
     _, after = await _run(monkeypatch, [], result["summary"], SHORTER)
     assert after["summary"] == SHORTER.strip()
+
+
+@pytest.mark.asyncio
+async def test_notes_waiting_to_be_shortened_do_not_crowd_the_prompt(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model sees the newest of them, as much as shortened notes may take."""
+    sent: list[Any] = []
+
+    async def _answer(_model: Any, messages: Any, *_a: Any, **_k: Any) -> AIMessage:
+        sent.extend(messages)
+        return AIMessage(content="No.")
+
+    monkeypatch.setattr(agent_graph, "_invoke_model", _answer)
+    store = MagicMock()
+    store.asearch = AsyncMock(return_value=[])
+    state: Any = {
+        "messages": [HumanMessage(content="Is the alarm armed?", id="h2")],
+        "selected_tools": [],
+        "summary": _long_notes(),
+        "tool_routing_map": {},
+        "messages_to_remove": [],
+        "chat_model_usage_metadata": {},
+    }
+    config: Any = {
+        "configurable": {
+            "chat_model": MagicMock(),
+            "user_id": "user-test",
+            "hass": hass,
+            "options": {},
+            "chat_model_options": {},
+            "prompt": "BASE",
+            "langchain_tools": {},
+            "ha_llm_api": None,
+            "pending_actions": {},
+        }
+    }
+
+    await agent_graph._call_model(state, config, store=store)
+
+    prompt = str(sent[0].content)
+    assert "Note 299: the hall light is off." in prompt
+    assert "Note 0:" not in prompt
+    assert len(prompt) < SUMMARY_COMPACT_ABOVE_CHARS + 500
 
 
 @pytest.mark.asyncio
