@@ -561,3 +561,12 @@ def test_the_gates_reason_is_recorded_only_for_a_finding_with_an_action() -> Non
     )
     assert _block_reason(plain, result) is None
     assert _block_reason(_finding(), result) == "autonomy_level_below_2"
+
+
+def test_buttons_that_act_ask_an_iphone_to_unlock_first() -> None:
+    """Execute and Undo act on the home: not from a locked phone (#831 review)."""
+    for acted, title in ((False, "Execute"), (True, "Undo")):
+        buttons = {a["title"]: a for a in _build_actions(_finding(), acted=acted)}
+        assert buttons[title]["authenticationRequired"] is True
+        # Dismissing or snoozing for a day changes nothing in the home.
+        assert "authenticationRequired" not in buttons["False Alarm"]

@@ -3572,6 +3572,8 @@ def test_build_actions_trust_device_is_primary_for_new_radio_devices() -> None:
     assert actions[0] == {
         "action": f"{ACTION_PREFIX}trust_nd1",
         "title": "Trust device",
+        # It mutes the device's alerts for good: iOS asks for Face ID first.
+        "authenticationRequired": True,
     }
     assert all("handoff" not in a["action"] for a in actions)
     assert len(actions) == 4
@@ -3601,7 +3603,11 @@ def test_trust_button_only_when_one_device_is_named(finding_type: str) -> None:
         )
 
     one = _build_actions(trust_finding(["router:a"]))
-    assert one[0] == {"action": f"{ACTION_PREFIX}trust_t1", "title": "Trust device"}
+    assert one[0] == {
+        "action": f"{ACTION_PREFIX}trust_t1",
+        "title": "Trust device",
+        "authenticationRequired": True,
+    }
     assert len(one) == 4
     # Several devices: no primary button at all. Ask Agent cannot trust
     # anything, so falling back to it would only mislead.

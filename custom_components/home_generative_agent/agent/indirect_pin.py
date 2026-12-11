@@ -150,6 +150,15 @@ _STARTED: ContextVar[list[str] | None] = ContextVar("hga_pin_started", default=N
 # What a template entity's actions run is opened rather than held when it is
 # one of these (#780); anything else that runs stored config is held.
 _OPENED_DOMAINS = frozenset({SCRIPT_DOMAIN, SCENE_DOMAIN, "button", "input_button"})
+# Calls a strict check (Sentinel, #831) opens rather than holds: a `scene:`
+# step, which the screen reports by its action type and which runs
+# `scene.turn_on` on the scene it names (see `iter_service_calls`), and
+# `automation.trigger`, whose steps it reads. Not the other automation
+# services: turning an automation on or off reads nothing, yet may enable
+# one that unlocks, so they stay held as the PIN gate holds them.
+_SCENE_STEP = "scene"
+_AUTOMATION_TRIGGER = "automation.trigger"
+_STRICT_OPENED_CALLS = frozenset({_SCENE_STEP, _AUTOMATION_TRIGGER})
 # The service a stored state reproduces on a template switch, for choosing
 # the action script it runs; any other state may run any of them.
 _INLINE_STATE_SERVICES = {"on": "turn_on", "off": "turn_off"}
@@ -768,12 +777,32 @@ class StoredActionCheck:
     An entity reached again is answered from its first result; one reached
     while it is still being read (a cycle) adds nothing, since the reading
     higher up decides.
+
+    ``strict`` reads every step list strictly, the automations a change
+    starts included: a step that cannot be read ahead (a templated service,
+    an event it fires) holds the change. Sentinel's automatic actions run
+    with nobody there to answer for what the user's automations do, so its
+    gate reads them this way (#831); the PIN gate, with a person asking,
+    reads them leniently.
+
+    Strict is not stricter everywhere on its own: it opens a `scene:` step
+    and `automation.trigger` and reads on, where the default holds them in
+    what it already reads strictly (a template entity's own actions, a
+    press). A caller that needs both, as Sentinel's gate does, falls back
+    to the default reading when the strict one finds nothing.
     """
 
-    def __init__(self, hass: HomeAssistant, rules: Sequence[Mapping[str, str]]) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        rules: Sequence[Mapping[str, str]],
+        *,
+        strict: bool = False,
+    ) -> None:
         """Start a check of stored actions against ``rules``."""
         self.hass = hass
         self.rules = rules
+        self.strict = strict
         self.reader = StoredActionReader(hass)
         self._entities: dict[tuple[str, str | None, bool], bool | None] = {}
         self._steps: dict[tuple[int, bool], bool] = {}
@@ -982,6 +1011,7 @@ class StoredActionCheck:
         runs `script.tv_on` asks for the PIN only if that script does
         something that would be held.
         """
+        lenient = lenient and not self.strict
         key = (id(sequence), lenient)
         if key not in self._steps:
             self._steps[key] = False  # a cycle back to these steps adds nothing
@@ -992,20 +1022,31 @@ class StoredActionCheck:
         found = find_critical_automation_calls({"actions": sequence}, self.rules)
         if lenient:
             found = [call for call in found if not call.unverifiable]
-        if any(
-            "." not in call.service
-            or call.service.split(".", 1)[0] not in _OPENED_DOMAINS
-            for call in found
-        ):
+        if any(self._held_unopened(call) for call in found):
             return True
         if found and not lenient:
             for domain, service, step in iter_service_calls(sequence):
                 if (
-                    domain in _OPENED_DOMAINS
+                    self._opened(domain, service)
                     and (call_targets(self.hass, domain, service, step)[1])
                 ):
                     return True  # which script, scene or button is unknown
         return any(self.calls(sequence, lenient=lenient))
+
+    def _opened(self, domain: str, service: str) -> bool:
+        """Return True for a call the check opens and reads on."""
+        return domain in _OPENED_DOMAINS or (
+            self.strict and f"{domain}.{service}" == _AUTOMATION_TRIGGER
+        )
+
+    def _held_unopened(self, call: CriticalAutomationCall) -> bool:
+        """Return True for a found call the check cannot open and read on."""
+        if self.strict and call.service in _STRICT_OPENED_CALLS:
+            return False
+        if "." not in call.service:
+            return True
+        domain, service = call.service.split(".", 1)
+        return not self._opened(domain, service)
 
     def calls(
         self, sequence: Any, *, lenient: bool = False
@@ -1080,16 +1121,19 @@ def stored_action_calls(
     hass: HomeAssistant | None,
     sequence: Any,
     rules: Sequence[Mapping[str, str]],
+    *,
+    strict: bool = False,
 ) -> list[CriticalAutomationCall]:
     """
     Return the calls in the steps whose target runs critical stored actions.
 
     For an automation the agent writes: a step turning on a template switch
-    that opens the garage door (#780).
+    that opens the garage door (#780). ``strict``: see ``StoredActionCheck``.
     """
     if not _has_entities(hass):
         return []
-    return list(StoredActionCheck(cast("HomeAssistant", hass), rules).calls(sequence))
+    check = StoredActionCheck(cast("HomeAssistant", hass), rules, strict=strict)
+    return list(check.calls(sequence))
 
 
 def _stored_call(call: str, entity_id: str) -> CriticalAutomationCall:

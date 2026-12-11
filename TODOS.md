@@ -1328,6 +1328,25 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 **How to apply:** Keep the list with the suppression state (it is saved already and loaded at setup), keyed by the trip's start, and drop it when the trip ends. For the gaps: build the Undo button from the targets that changed, pass the alert's notify target to the handler with the finding, and read the state in `_confirm` against `last_changed`.
 
+### Sentinel's stored-action check misses some things an automatic action starts (#831 follow-ups)
+
+**What:** Gaps the #831 review (2026-12-10) left open in `StoredActionCheck` (`agent/indirect_pin.py`) as Sentinel's gate uses it:
+
+- **Power sensors of the same plug.** Automations triggered by the plug's own power or energy sensor (`sensor.dryer_power`, "dryer finished") are not reached: `started_by` follows groups, template-derived entities and device triggers, not a sibling sensor of the same device. Turning the plug off drops the reading, so whatever those automations do is not read, strictly or leniently.
+- **Implicit events past the first hop.** The action itself is always targeted, so `call_service` triggers on its domain are reached. A targetless call inside a started automation (`notify.*`, `persistent_notification.create`, `logbook.log`) fires `call_service` (or `logbook_entry`, `system_log_event`) that an automation filtered to that domain or event listens for; `calls()` looks up nothing for it. `automation_triggered` / `script_started` listeners are matched only when the trigger text names the entity.
+- **One verdict for every call.** The gate is read once per finding, before any call; automations the first call starts may change state or reload before the next call runs. A plug finding usually has one action.
+- **The gate reads twice.** `_rules_reason` runs the strict and the lenient check, each with a fresh `StoredActionReader`, on every automatic action that passes: about 120 ms each with 1500 automations, on the event loop. Share one reader, or open `scene:`/`automation.trigger` only where the reading was lenient so strict contains lenient by construction and the second read goes.
+- **A refused Undo exempts the plugs for the trip.** Nothing was turned on, but `on_undo` still runs, so a plug a schedule or timer turns on later is not reported; with `trip_start` unset (after a reload) the exemption can carry into the next trip. The docs do not mention the exemption.
+- **The unreadable-step warning is once per run.** `_unreadable_started_logged` is never cleared: an automation fixed and broken again is not named a second time until Home Assistant restarts.
+- **A template plug's own unreadable step gets no warning.** A plug that is a template switch whose own `turn_off` script fires an event or uses a templated action is held by both readings, so it is recorded as `critical_action` and `_warn_unreadable_started` never names it.
+- **Test gaps.** No strict-read test at a second hop (automation → entity → its automation) or through the MQTT, `device_tracker.see` and script paths; no engine-level test of the `started_step_unreadable` audit reason on a dry run.
+
+**Why:** Review of the #831 PR. The first three would let an action run that should be held; latent while automatic actions are forced off.
+
+**How to apply:** Follow device-sibling sensors for a plug with a power reading (or name this limit in the docs' best-effort paragraph); in `calls()`, for a call that resolves to no entities, read the `always` reactors plus those filtered to its domain; re-run `_critical_reason` before each call after the first.
+
+**Effort:** M. **Priority:** P2 (before automatic actions launch).
+
 ### A reload during an Execute tap can drop the tap's audit record
 
 **What:** An Execute tap on a plug alert (`ActionHandler._outcome_for_tap`, `SentinelEngine.async_run_on_tap`) makes its calls, waits up to 3 s for the plug to show the change (`_confirm`), sends the answer push, and only then writes the outcome with `AuditStore.async_update_response`. A reload or stop in those seconds closes the store, which refuses the late write (`_refuses("user response")`): the plug is off and the record says nothing about the tap. The tap task is not awaited by the engine's stop. Undo (`ActionHandler._undo`) and the old agent path have the same order.

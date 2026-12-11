@@ -818,7 +818,12 @@ class SentinelNotifier:
             ),
             "data": {
                 "actions": [
-                    {"action": confirm_action, "title": "Confirm"},
+                    {
+                        "action": confirm_action,
+                        "title": "Confirm",
+                        # It mutes the alert for good: as Execute.
+                        "authenticationRequired": True,
+                    },
                     {"action": cancel_action, "title": "Cancel"},
                 ],
                 "tag": f"hga_sentinel_snooze_{finding.anomaly_id[:32]}",
@@ -854,6 +859,8 @@ def _build_actions(
             {
                 "action": f"{ACTION_PREFIX}{ACT_TRUST}_{finding.anomaly_id}",
                 "title": "Trust device",
+                # It mutes alerts about the device for good: as Execute.
+                "authenticationRequired": True,
             }
         )
     elif finding.suggested_actions and finding.type not in _TRUST_DEVICE_TYPES:
@@ -872,6 +879,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
                     "title": "Arm Alarm",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
         elif not acted:
@@ -879,6 +889,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
                     "title": "Execute",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
         elif finding.actions and all(
@@ -889,6 +902,9 @@ def _build_actions(
                 {
                     "action": f"{ACTION_PREFIX}{ACT_UNDO}_{finding.anomaly_id}",
                     "title": "Undo",
+                    # iOS asks for Face ID or the passcode first: the tap
+                    # acts, so a locked phone must not do it (#831 review).
+                    "authenticationRequired": True,
                 }
             )
 

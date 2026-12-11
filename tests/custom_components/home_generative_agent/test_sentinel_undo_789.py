@@ -665,3 +665,51 @@ async def test_a_grouped_alerts_undo_reads_the_trip_of_the_part_shown() -> None:
 
     assert asked == ["trip-1"]
     assert home.turned_on() == [[_PLUG]]
+
+
+# ---------------------------------------------------------------------------
+# What turning back on starts (#831 review)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_an_undo_the_floor_refuses_makes_no_call_and_says_why() -> None:
+    """Turning back on may start what turning off did not: the user decides."""
+    home = _Home(**{_PLUG: "off"})
+    handler, store, left_on = await _handler(home)
+    asked: list[dict[str, list[str]]] = []
+
+    def _blocked(calls: dict[str, list[str]]) -> str | None:
+        asked.append(calls)
+        return "critical_action"
+
+    handler.undo_block_reason = _blocked
+    await handler.handle_action(_UNDO, {})
+
+    assert asked == [{"switch.turn_on": [_PLUG]}]
+    assert home.calls == []
+    # The user still wants it on: the rule leaves it alone if they turn it
+    # on in Home Assistant.
+    assert left_on == [[_PLUG]]
+    assert "undo_outcome" not in store._records[-1]
+    assert "needs you" in home.pushes[-1]["message"]
+    # Nothing was done, so the tap may be tried again.
+    handler.undo_block_reason = lambda _calls: None
+    await handler.handle_action(_UNDO, {})
+    assert home.turned_on() == [[_PLUG]]
+
+
+@pytest.mark.asyncio
+async def test_an_undo_whose_check_fails_is_refused() -> None:
+    home = _Home(**{_PLUG: "off"})
+    handler, _store, _left_on = await _handler(home)
+
+    def _broken(_calls: dict[str, list[str]]) -> str | None:
+        msg = "registry unreadable"
+        raise RuntimeError(msg)
+
+    handler.undo_block_reason = _broken
+    await handler.handle_action(_UNDO, {})
+
+    assert home.calls == []
+    assert "needs you" in home.pushes[-1]["message"]

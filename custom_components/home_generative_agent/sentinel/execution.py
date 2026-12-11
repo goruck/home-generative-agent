@@ -77,7 +77,7 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.snapshot.schema import entity_last_heard
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
     from datetime import datetime
 
     from homeassistant.core import HomeAssistant
@@ -242,6 +242,7 @@ class SentinelExecutionService:
         self._states = state if state is not None else ExecutionState()
         # What could not be read of the guarded relays, as last logged.
         self._unread_relays_logged: tuple[str, ...] = ()
+        self._unreadable_started_logged: set[tuple[str, ...]] = set()
         # True while automatic actions are stopped (set by the engine): the
         # gate then leaves every action to the user, at any level.
         self.is_stopped: Callable[[], bool] = _never_stopped
@@ -535,10 +536,41 @@ class SentinelExecutionService:
         """
         if not executable_actions(finding):
             return "no_executable_action"
-        return self._actions_block_reason(finding, allowlist=False)
+        return self._actions_block_reason(finding, allowlist=False, strict=False)
+
+    def reverse_calls_block_reason(
+        self, calls: Mapping[str, Sequence[str]]
+    ) -> str | None:
+        """
+        Return why an Undo may not make *calls*, or None (#831).
+
+        Read as an Execute tap is (``tap_block_reason``): the user's own
+        decision, so only the floor applies, and what the calls start is read
+        as the PIN gate reads it. An automatic ``switch.turn_off`` was checked
+        for what turning off starts, not for what turning back on does: a
+        template switch's ``turn_on`` script, or an automation waiting for it
+        to come on, may open the garage.
+        """
+        from custom_components.home_generative_agent.sentinel.models import (  # noqa: PLC0415
+            FindingAction,
+        )
+
+        actions = [
+            FindingAction(service, tuple(entity_ids))
+            for service, entity_ids in calls.items()
+        ]
+        if not all(is_callable_action(action) for action in actions):
+            return "malformed_action"
+        if not actions:
+            return None
+        return self._critical_reason(actions, strict=False)
 
     def _actions_block_reason(
-        self, finding: AnomalyFinding, *, allowlist: bool = True
+        self,
+        finding: AnomalyFinding,
+        *,
+        allowlist: bool = True,
+        strict: bool = True,
     ) -> str | None:
         """
         Return why *finding*'s actions cannot run on their own, or None.
@@ -553,7 +585,9 @@ class SentinelExecutionService:
         ``relay_map_unreadable``. An empty allowlist permits nothing. A
         critical action never runs without a person, whatever the allowlist
         says (see ``_critical_reason``). Without *allowlist* the list is not
-        read (an Execute tap, see ``tap_block_reason``).
+        read (an Execute tap, see ``tap_block_reason``). Without *strict* what
+        the actions start is read the way the PIN gate reads it for a person
+        asking (see ``StoredActionCheck``).
         """
         actions = executable_actions(finding)
         if not all(is_callable_action(action) for action in actions):
@@ -564,7 +598,7 @@ class SentinelExecutionService:
             return "target_unavailable"
         if allowlist and (reason := self._allowlist_reason(actions)) is not None:
             return reason
-        return self._critical_reason(actions)
+        return self._critical_reason(actions, strict=strict)
 
     def _allowlist_reason(self, actions: list[FindingAction]) -> str | None:
         """Return ``service_not_allowlisted`` if any of *actions* is not allowed."""
@@ -599,7 +633,9 @@ class SentinelExecutionService:
                     return entity_id
         return None
 
-    def _critical_reason(self, actions: list[FindingAction]) -> str | None:
+    def _critical_reason(
+        self, actions: list[FindingAction], *, strict: bool = True
+    ) -> str | None:
         """
         Return why *actions* need a person, or None.
 
@@ -632,7 +668,7 @@ class SentinelExecutionService:
                 return "critical_action"
             if (reason := self._relay_reason(actions)) is not None:
                 return reason
-            return "critical_action" if self._rules_bar(actions) else None
+            return self._rules_reason(actions, strict=strict)
         except Exception:
             LOGGER.exception(
                 "Auto-execute blocked: could not check whether %s needs a person.",
@@ -683,8 +719,19 @@ class SentinelExecutionService:
             return "critical_action"
         return None
 
-    def _rules_bar(self, actions: list[FindingAction]) -> bool:
-        """Return True if a PIN rule covers *actions* or what they start."""
+    def _rules_reason(
+        self, actions: list[FindingAction], *, strict: bool = True
+    ) -> str | None:
+        """
+        Return why a PIN rule or the floor holds *actions* or what they start.
+
+        ``critical_action``, or ``started_step_unreadable`` when only the
+        strict reading holds them (``strict``, for an automatic action: see
+        ``StoredActionCheck``): an automation they start has a step that
+        cannot be read ahead, and nothing it can read is critical. That one
+        is logged once per set of automations, naming them, since nothing
+        else tells the user why a plug is never switched off.
+        """
         from custom_components.home_generative_agent.agent.automation_pin import (  # noqa: PLC0415
             find_critical_automation_calls,
         )
@@ -692,6 +739,7 @@ class SentinelExecutionService:
             resolve_critical_action_policy,
         )
         from custom_components.home_generative_agent.agent.indirect_pin import (  # noqa: PLC0415
+            collect_started_automations,
             stored_action_calls,
         )
         from custom_components.home_generative_agent.agent.rule_entities import (  # noqa: PLC0415
@@ -715,16 +763,64 @@ class SentinelExecutionService:
         ]
         # What the call starts runs too: a template switch's actions, a
         # button's or an automation it triggers, which can open the garage.
-        # The PIN gate follows them, and so does Sentinel (#831).
-        found = find_critical_automation_calls(
-            {"actions": steps}, rules
-        ) or stored_action_calls(self._hass, steps, rules)
-        if found:
+        # The PIN gate follows them, and so does Sentinel (#831). An
+        # automatic action reads them strictly: a step in a started
+        # automation that cannot be read ahead (a templated service, an event
+        # it fires) holds it, since no one is there to answer for it. An
+        # Execute tap has a person asking, and is read as the PIN gate reads.
+        # A call with no target, which could start a `call_service`
+        # automation the check cannot reach from its targets, never gets
+        # here: ``is_callable_action`` refuses it.
+        if found := find_critical_automation_calls({"actions": steps}, rules):
             LOGGER.debug(
                 "Auto-execute blocked: critical action %s.",
                 "; ".join(call.describe() for call in found),
             )
-        return bool(found)
+            return "critical_action"
+        with collect_started_automations() as started:
+            found = stored_action_calls(self._hass, steps, rules, strict=strict)
+        if not found and strict:
+            # The strict reading is never weaker than the PIN gate's: a call
+            # it opens and the lenient one holds is held (#831 review).
+            found = stored_action_calls(self._hass, steps, rules)
+            if found:
+                LOGGER.debug(
+                    "Auto-execute blocked: what it starts, %s.",
+                    "; ".join(call.describe() for call in found),
+                )
+                return "critical_action"
+        if not found:
+            return None
+        LOGGER.debug(
+            "Auto-execute blocked: what it starts, %s.",
+            "; ".join(call.describe() for call in found),
+        )
+        if strict and not stored_action_calls(self._hass, steps, rules):
+            self._warn_unreadable_started(actions, started)
+            return "started_step_unreadable"
+        return "critical_action"
+
+    def _warn_unreadable_started(
+        self, actions: list[FindingAction], started: list[str]
+    ) -> None:
+        """
+        Log, once per set, the automations whose steps hold *actions*.
+
+        Once per set of services and automations while Home Assistant runs;
+        the check stops at the first automation that holds, so a second one
+        is named once the first is fixed.
+        """
+        names = tuple(sorted(set(started))) or ("an automation it starts",)
+        key = (*sorted({a.service for a in actions}), *names)
+        if key in self._unreadable_started_logged:
+            return
+        self._unreadable_started_logged.add(key)
+        LOGGER.warning(
+            "Sentinel runs no automatic %s while a step it would start cannot "
+            "be read ahead (a templated action, an event it fires) in: %s.",
+            ", ".join(sorted({a.service for a in actions})),
+            "; ".join(names),
+        )
 
     # ---------------------------------------------------------------------- #
     # Idempotency

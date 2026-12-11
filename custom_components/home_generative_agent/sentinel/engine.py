@@ -1606,6 +1606,10 @@ class SentinelEngine:
         started = self._plug_rule.trip_start
         return started is None or started.isoformat() == away_since
 
+    def undo_block_reason(self, calls: dict[str, list[str]]) -> str | None:
+        """Return why an Undo may not make *calls*, or None (#831)."""
+        return self._execution_service.reverse_calls_block_reason(calls)
+
     async def async_run_on_tap(
         self, finding: AnomalyFinding, user_id: str | None = None
     ) -> dict[str, Any]:
