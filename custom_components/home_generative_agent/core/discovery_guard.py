@@ -86,10 +86,12 @@ class DiscoveryHealth:
     # setup changes the latter between reloads.
     model_key: str = ""
     # The current run of failed cycles: its length, when it began, when each
-    # cause was last seen, and the causes of the latest ones.
+    # cause was last seen and on which model (a fallback's replies are not the
+    # primary's), and the causes of the latest ones.
     failures: int = 0
     failing_since: float = 0.0
     last_seen: dict[str, float] = field(default_factory=dict)
+    last_model: dict[str, str] = field(default_factory=dict)
     recent: deque[str] = field(
         default_factory=lambda: deque(maxlen=DISCOVERY_FAILURES_BEFORE_ISSUE)
     )
@@ -100,16 +102,18 @@ class DiscoveryHealth:
         self.last_success = at
         self.failures = 0
         self.last_seen.clear()
+        self.last_model.clear()
         self.recent.clear()
 
-    def note_failure(self, outcome: str) -> None:
-        """Record a failed cycle."""
+    def note_failure(self, outcome: str, model: str) -> None:
+        """Record a cycle that failed on *model*."""
         cause = _CAUSES.get(outcome, _CAUSES[OUTCOME_ERROR])
         self.last_outcome = outcome
         if self.failures == 0:
             self.failing_since = _now()
         self.failures += 1
         self.last_seen[cause] = _now()
+        self.last_model[cause] = model
         self.recent.append(cause)
 
 
@@ -174,7 +178,7 @@ def _cause_to_show(health: DiscoveryHealth, standing: set[str]) -> str | None:
 
 @callback
 def async_sync_discovery_issue(
-    hass: HomeAssistant, entry_id: str, health: DiscoveryHealth, model: str
+    hass: HomeAssistant, entry_id: str, health: DiscoveryHealth
 ) -> None:
     """Raise, refresh, replace or clear the issue after a cycle."""
     if health.failures == 0:
@@ -192,7 +196,7 @@ def async_sync_discovery_issue(
         is_fixable=False,
         severity=ir.IssueSeverity.WARNING,
         translation_key=cause,
-        translation_placeholders={"model": model},
+        translation_placeholders={"model": health.last_model[cause]},
     )
 
 

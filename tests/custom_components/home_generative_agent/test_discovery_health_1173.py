@@ -368,6 +368,20 @@ async def test_the_notice_names_the_model_that_answered(hass: HomeAssistant) -> 
 
 
 @pytest.mark.asyncio
+async def test_the_notice_names_the_model_its_cause_was_seen_on(
+    hass: HomeAssistant,
+) -> None:
+    """A fallback's one bad reply does not make it the model that timed out."""
+    engine = _engine(hass)
+    await _cycle(engine, TimeoutError(), LIMIT - 1)
+    reply = SimpleNamespace(content="no", response_metadata={"model": "fallback"})
+    with patch.object(de, "run_sentinel_model_call", AsyncMock(return_value=reply)):
+        await _run(engine)
+    issue = _issues(hass)[TIMEOUT_ISSUE]
+    assert issue.translation_placeholders == {"model": "qwen-test"}
+
+
+@pytest.mark.asyncio
 async def test_a_cancelled_cycle_leaves_the_counts(hass: HomeAssistant) -> None:
     """It has no outcome, so the last cycle's counts and outcome both stay."""
     engine = _engine(hass)
@@ -587,9 +601,9 @@ async def test_setup_with_discovery_off_and_a_disable_clear_the_notice(
             hass, ENTRY_ID, configured_sentinel_model(entry)
         )
         for _ in range(LIMIT):
-            health.note_failure("timeout")
+            health.note_failure("timeout", "qwen-test")
             _Clock.now += 3600
-        guard.async_sync_discovery_issue(hass, ENTRY_ID, health, "qwen-test")
+        guard.async_sync_discovery_issue(hass, ENTRY_ID, health)
         assert _issues(hass)
 
     data = _fallback_setup_data()

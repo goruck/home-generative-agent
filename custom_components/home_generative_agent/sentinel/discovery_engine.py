@@ -625,15 +625,12 @@ class SentinelDiscoveryEngine:
         if outcome == OUTCOME_OK:
             self._health.note_success(dt_util.utcnow().isoformat())
         else:
-            self._health.note_failure(outcome)
+            self._health.note_failure(
+                outcome, self._answered_by or _resolved_model_name(self._model)
+            )
         if self._entry_id is None:
             return
-        async_sync_discovery_issue(
-            self._hass,
-            self._entry_id,
-            self._health,
-            self._answered_by or _resolved_model_name(self._model),
-        )
+        async_sync_discovery_issue(self._hass, self._entry_id, self._health)
         # The health sensor otherwise shows this only after the next Sentinel
         # run.
         async_dispatcher_send(self._hass, SIGNAL_SENTINEL_RUN_COMPLETE)
