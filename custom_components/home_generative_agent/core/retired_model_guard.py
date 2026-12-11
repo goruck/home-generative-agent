@@ -39,15 +39,17 @@ its replacement runs only on the Realtime API. From that date the TTS platform
 speaks a retired saved model with the replacement (tts.py), so a TTS issue is
 a warning before and after the date, with no error phase: it asks for the
 switch to be made in the provider, and never claims speech has stopped.
+Speech-to-text providers are handled the same way: OpenAI's transcription
+models end on 2027-02-26, and the STT platform moves to gpt-transcribe itself.
 Home Assistant reloads nothing when a subentry is deleted, so features, model
-providers and TTS providers are read again from the entry on every sync, and
+providers and TTS and STT providers are read again from the entry on every sync, and
 a change to the entry that moves any reported line syncs at once: a deleted
-OpenAI account or TTS provider must not keep its warning, or turn into a false
+OpenAI account or speech provider must not keep its warning, or turn into a false
 "failing" error on the shutdown day.
 
 OpenAI is reached in more ways than its own provider type (#1113). A
 fine-tune ("ft:gpt-5-nano:org::id") shuts down with its base model, as OpenAI's
-deprecations page says. An OpenAI-compatible provider, or a TTS provider of
+deprecations page says. An OpenAI-compatible provider, or a TTS or STT provider of
 type Local, whose URL is OpenAI's own API is OpenAI too. A compatible model
 provider there gets issues of its own: it calls Chat Completions only, so the
 GPT-6 replacements need a provider of type OpenAI, and its fallbacks are
@@ -84,13 +86,16 @@ from homeassistant.helpers.event import async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
 from ..const import (  # noqa: TID252
+    CONF_STT_MODEL_NAME,
     CONF_TTS_MODEL_NAME,
     DOMAIN,
     FEATURE_CATEGORY_MAP,
     FEATURE_NAMES,
     MODEL_CATEGORY_SPECS,
     OPENAI_REALTIME_TTS_MODEL,
+    RECOMMENDED_OPENAI_STT_MODEL,
     RECOMMENDED_OPENAI_TTS_MODEL,
+    SUBENTRY_TYPE_STT_PROVIDER,
     SUBENTRY_TYPE_TTS_PROVIDER,
 )
 from .openai_endpoint import load_model_settings
@@ -104,7 +109,7 @@ from .subentry_resolver import (
 from .utils import ensure_http_url
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from homeassistant.config_entries import ConfigEntry
     from homeassistant.core import HomeAssistant
@@ -124,6 +129,7 @@ ISSUE_RETIRED_OPENAI_TTS_MODEL = "retired_openai_tts_model"
 # Raised by 3.46.1 and earlier on the shutdown date; no longer raised, still
 # recognized so a stale one is deleted.
 ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN = "retired_openai_tts_model_shut_down"
+ISSUE_RETIRED_OPENAI_STT_MODEL = "retired_openai_stt_model"
 # A compatible provider at OpenAI's API: the fix is a provider of type OpenAI.
 ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL = "retired_openai_compatible_model"
 ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL_SHUT_DOWN = (
@@ -164,6 +170,23 @@ RETIRED_OPENAI_TTS_MODELS: dict[str, Retirement] = {
     "tts-1-hd": Retirement(dt.date(2027, 1, 6), OPENAI_REALTIME_TTS_MODEL),
 }
 
+# Every other model /v1/audio/transcriptions serves (deprecations page read
+# 2026-12-11). gpt-transcribe answers on the same endpoint with the same
+# request, so the STT platform only swaps the name (stt.py).
+_STT_SHUTDOWN = dt.date(2027, 2, 26)
+RETIRED_OPENAI_STT_MODELS: dict[str, Retirement] = {
+    "gpt-4o-mini-transcribe": Retirement(_STT_SHUTDOWN, RECOMMENDED_OPENAI_STT_MODEL),
+    # This snapshot ends before its alias does.
+    "gpt-4o-mini-transcribe-2025-03-20": Retirement(
+        dt.date(2027, 1, 20), RECOMMENDED_OPENAI_STT_MODEL
+    ),
+    "gpt-4o-transcribe": Retirement(_STT_SHUTDOWN, RECOMMENDED_OPENAI_STT_MODEL),
+    "gpt-4o-transcribe-diarize": Retirement(
+        _STT_SHUTDOWN, RECOMMENDED_OPENAI_STT_MODEL
+    ),
+    "whisper-1": Retirement(_STT_SHUTDOWN, RECOMMENDED_OPENAI_STT_MODEL),
+}
+
 # Per kind of issue: the models it covers and its (warning, error) keys, in the
 # order _uses_per_kind returns each kind's uses. A kind with no error key keeps
 # its warning after the shutdown date.
@@ -175,6 +198,7 @@ _KINDS: tuple[tuple[Mapping[str, Retirement], str, str | None], ...] = (
     ),
     # No error: speech goes on with the replacement after the date.
     (RETIRED_OPENAI_TTS_MODELS, ISSUE_RETIRED_OPENAI_TTS_MODEL, None),
+    (RETIRED_OPENAI_STT_MODELS, ISSUE_RETIRED_OPENAI_STT_MODEL, None),
     (
         RETIRED_OPENAI_MODELS,
         ISSUE_RETIRED_OPENAI_COMPATIBLE_MODEL,
@@ -235,7 +259,7 @@ def retirement_for(
 
 
 def _settings_url(data: Mapping[str, Any]) -> object:
-    """Return the base URL a provider's or TTS provider's settings store."""
+    """Return the base URL a model, TTS or STT provider's settings store."""
     settings = data.get("settings")
     return settings.get("base_url") if isinstance(settings, Mapping) else None
 
@@ -400,30 +424,73 @@ def saved_tts_models(entry: ConfigEntry) -> list[tuple[str, str]]:
     A Local provider pointed at OpenAI's API is OpenAI too. One elsewhere is
     not: local servers alias "tts-1" to their own voices (openedai-speech).
     """
+    return _saved_audio_models(
+        entry,
+        SUBENTRY_TYPE_TTS_PROVIDER,
+        CONF_TTS_MODEL_NAME,
+        default_model=RECOMMENDED_OPENAI_TTS_MODEL,
+        default_title="TTS",
+    )
+
+
+def saved_stt_models(entry: ConfigEntry) -> list[tuple[str, str]]:
+    """
+    Return (title, model) for each STT provider that calls OpenAI itself.
+
+    Judged as for TTS: local servers alias "whisper-1" to their own model.
+    """
+    return _saved_audio_models(
+        entry,
+        SUBENTRY_TYPE_STT_PROVIDER,
+        CONF_STT_MODEL_NAME,
+        default_model=RECOMMENDED_OPENAI_STT_MODEL,
+        default_title="STT",
+    )
+
+
+def _saved_audio_models(
+    entry: ConfigEntry,
+    subentry_type: str,
+    model_key: str,
+    *,
+    default_model: str,
+    default_title: str,
+) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for subentry in entry.subentries.values():
-        if subentry.subentry_type != SUBENTRY_TYPE_TTS_PROVIDER:
+        if subentry.subentry_type != subentry_type:
             continue
-        # Same defaults the TTS entity applies (tts.py): no type means OpenAI.
+        # Same defaults the entities apply: no type means OpenAI.
         provider_type = subentry.data.get("provider_type") or "openai"
         if provider_type != "openai" and not (
             provider_type == "local" and is_openai_api_url(_settings_url(subentry.data))
         ):
             continue
-        model = load_model_settings(subentry.data).get(CONF_TTS_MODEL_NAME)
+        model = load_model_settings(subentry.data).get(model_key)
         if not isinstance(model, str) or not model:
             if provider_type != "openai":
                 continue  # the Local default is not an OpenAI model
-            model = RECOMMENDED_OPENAI_TTS_MODEL
-        found.append((subentry.title or "TTS", model))
+            model = default_model
+        found.append((subentry.title or default_title, model))
     return found
 
 
 def retired_tts_uses(tts_models: Iterable[tuple[str, str]]) -> list[RetiredUse]:
     """Return each TTS provider that runs a retired OpenAI speech model."""
+    return _audio_uses(tts_models, RETIRED_OPENAI_TTS_MODELS)
+
+
+def retired_stt_uses(stt_models: Iterable[tuple[str, str]]) -> list[RetiredUse]:
+    """Return each STT provider that runs a retired OpenAI transcription model."""
+    return _audio_uses(stt_models, RETIRED_OPENAI_STT_MODELS)
+
+
+def _audio_uses(
+    models: Iterable[tuple[str, str]], table: Mapping[str, Retirement]
+) -> list[RetiredUse]:
     uses: list[RetiredUse] = []
-    for title, model in tts_models:
-        retirement = retirement_for(model, RETIRED_OPENAI_TTS_MODELS)
+    for title, model in models:
+        retirement = retirement_for(model, table)
         if retirement is not None:
             uses.append(RetiredUse(title, model, retirement))
     return uses
@@ -435,16 +502,18 @@ class SavedInputs(NamedTuple):
     features: Mapping[str, FeatureConfig]
     providers: Mapping[str, ModelProviderConfig]
     tts_models: list[tuple[str, str]]
+    stt_models: Sequence[tuple[str, str]] = ()
 
 
 def saved_inputs(entry: ConfigEntry) -> SavedInputs:
-    """Resolve features, providers and TTS models as setup and runtime do."""
+    """Resolve features, providers and speech models as setup and runtime do."""
     options = {**entry.data, **entry.options}
     providers = resolve_model_provider_configs(entry, options)
     return SavedInputs(
         resolve_feature_configs(entry, providers, options),
         providers,
         saved_tts_models(entry),
+        saved_stt_models(entry),
     )
 
 
@@ -469,6 +538,7 @@ def _uses_per_kind(inputs: SavedInputs) -> list[list[RetiredUse]]:
     return [
         _uses(runs, _OPENAI),
         retired_tts_uses(inputs.tts_models),
+        retired_stt_uses(inputs.stt_models),
         _uses(runs, _COMPATIBLE_AT_OPENAI),
         _uses(runs, _PROXY),
     ]
@@ -532,15 +602,18 @@ def _line(use: RetiredUse) -> str:
 
 
 @callback
-def async_sync_retired_model_issue(
+def async_sync_retired_model_issue(  # noqa: PLR0913
     hass: HomeAssistant,
     entry_id: str,
     features: Mapping[str, FeatureConfig],
     providers: Mapping[str, ModelProviderConfig],
     tts_models: Iterable[tuple[str, str]] = (),
+    stt_models: Iterable[tuple[str, str]] = (),
 ) -> dt.date | None:
     """Raise or clear each date's issue; return the next shutdown date still ahead."""
-    uses_per_kind = _uses_per_kind(SavedInputs(features, providers, list(tts_models)))
+    uses_per_kind = _uses_per_kind(
+        SavedInputs(features, providers, list(tts_models), list(stt_models))
+    )
     by_date: dict[tuple[str, str | None, dt.date], list[RetiredUse]] = defaultdict(list)
     for (_table, warning_key, error_key), uses in zip(
         _KINDS, uses_per_kind, strict=True
@@ -597,6 +670,7 @@ def async_setup_retired_model_issue(
                 inputs.features,
                 inputs.providers,
                 inputs.tts_models,
+                inputs.stt_models,
             )
         except Exception:
             LOGGER.exception("Could not re-check features for retired OpenAI models")

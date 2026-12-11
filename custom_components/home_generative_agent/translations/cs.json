@@ -137,7 +137,7 @@
         },
         "model": {
           "title": "Model a pokročilé možnosti",
-          "description": "Vyberte model a volitelná pokročilá nastavení.",
+          "description": "Vyberte model a volitelná pokročilá nastavení.\n\nPouze poskytovatelé OpenAI: OpenAI vypíná 2027-02-26 své přepisovací modely gpt-4o-mini-transcribe, gpt-4o-transcribe a whisper-1. Poskytovatel, který má některý z nich stále uložený, přejde den předem na gpt-transcribe. Překlad do angličtiny končí spolu s whisper-1. Místních poskytovatelů se to netýká.",
           "data": {
             "model_name": "Model",
             "language": "Jazyk (volitelné)",
@@ -149,7 +149,10 @@
             "extra_body": "Další tělo požadavku (JSON, volitelné)"
           },
           "data_description": {
+            "language": "Jazyk řeči jako dvoupísmenný kód, například cs nebo en. OpenAI odmítá kód s oblastí, například en-US. Necháte-li pole prázdné, model jazyk rozpozná sám.",
             "prompt": "Nápověda ke slovní zásobě posílaná se zvukem, například jména, která model přepisuje špatně. Zda má nějaký účinek, záleží na serveru. OpenAI ji používá. Některé servery kompatibilní s OpenAI ji přijmou a ignorují (například OpenRouter) a formát požadavku JSON, nabízený u serverů kompatibilních s OpenAI, ji neodesílá. Když je ignorována, žádná chyba se nezobrazí.",
+            "translate": "U OpenAI umí překládat jen whisper-1, a to do 2027-02-26; ostatní modely OpenAI místo toho řeč přepíší v původním jazyce. Místní servery whisper překládají s libovolným modelem whisper.",
+            "response_format": "Téměř vždy vyhovuje text. U OpenAI má formáty verbose_json, srt a vtt jen whisper-1; ostatním modelům OpenAI se místo nich posílá text.",
             "request_format": "Jak se odesílá zvuk. Nahrání multipart je vlastní formát OpenAI a funguje všude. JSON se zvukem v base64 je nativní formát přepisu služby OpenRouter - zvolte jej jen tehdy, pokud jej váš server dokumentuje. Nemá koncový bod pro překlad a ignoruje pole Prompt výše.",
             "extra_body": "Objekt JSON vložený do těla požadavku pro pole, která HGA nenabízí. U služby OpenRouter sem patří volby poskytovatele, například upřednostnění klíčových slov, a ty vyžadují formát požadavku JSON. Ukázku najdete v části STT v dokumentaci. Pokud si nejste jisti, nechte prázdné."
           }
@@ -664,6 +667,10 @@
     "retired_openai_tts_model": {
       "title": "Poskytovatel převodu textu na řeč používá řečový model OpenAI, který OpenAI vypíná",
       "description": "Od uvedeného data OpenAI odmítá všechny požadavky na tyto řečové modely:\n\n{features}\n\nKaždý řádek uvádí poskytovatele TTS, jeho uložený model, model, který jej nahrazuje, a datum vypnutí u OpenAI. Od tohoto data Home Generative Agent mluví náhradním modelem, takže řeč dál funguje. Náhradní model má jiné ceny a nemá hlasy Fable, Nova ani Onyx: poskytovatel s jedním z nich mluví hlasem Marin.\n\nChcete-li přejít hned, nebo si hlas vybrat sami, otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, otevřete každého uvedeného poskytovatele TTS a vyberte model uvedený za šipkou. Tento problém zmizí, jakmile žádný poskytovatel TTS volající OpenAI nebude mít tyto modely uložené."
+    },
+    "retired_openai_stt_model": {
+      "title": "Poskytovatel převodu řeči na text používá model OpenAI, který OpenAI vypíná",
+      "description": "Od uvedeného data OpenAI odmítá všechny požadavky na tyto přepisovací modely:\n\n{features}\n\nKaždý řádek uvádí poskytovatele STT, jeho uložený model, model, který jej nahrazuje, a datum vypnutí u OpenAI. Den před tímto datem začne Home Generative Agent přepisovat náhradním modelem, takže hlasový vstup dál funguje. Náhradní model má jiné ceny. Neumí překládat: má-li poskytovatel s modelem whisper-1 zapnutou volbu **Přeložit do angličtiny**, řeč se pak přepíše v jazyce, kterým se mluví. Místní poskytovatel s modelem whisper překládat umí dál.\n\nChcete-li přejít hned, otevřete **Nastavení → Zařízení a služby → Home Generative Agent**, otevřete každého uvedeného poskytovatele STT a vyberte model uvedený za šipkou. Tento problém zmizí, jakmile žádný poskytovatel STT volající OpenAI nebude mít tyto modely uložené."
     },
     "sentinel_discovery_failing_timeout": {
       "title": "Zjišťování Sentinelu opakovaně překračuje časový limit",

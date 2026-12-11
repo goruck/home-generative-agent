@@ -544,7 +544,7 @@ The same rules screen two surfaces: direct tool calls from the conversation agen
 
 | Constant | Config key | Default | Purpose |
 |---|---|---|---|
-| `RECOMMENDED_OPENAI_STT_MODEL` | `model_name` | `gpt-4o-mini-transcribe` | Default OpenAI Whisper model for the STT provider. Supported values: `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`. |
+| `RECOMMENDED_OPENAI_STT_MODEL` | `model_name` | `gpt-transcribe` | Default OpenAI model for the STT provider. Also offered until OpenAI shuts them down on 2027-02-26: `gpt-4o-mini-transcribe`, `gpt-4o-transcribe`, `whisper-1`. |
 
 **Code-only:**
 

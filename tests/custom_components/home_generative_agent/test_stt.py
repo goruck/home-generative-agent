@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import datetime as dt
 import json
 import logging
 import ssl
@@ -107,6 +108,12 @@ def _metadata(
         sample_rate=ha_stt.AudioSampleRates.SAMPLERATE_16000,
         channel=ha_stt.AudioChannels.CHANNEL_MONO,
     )
+
+
+@pytest.fixture(autouse=True)
+def _before_the_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the date: tests that save whisper-1 would change on 2027-02-25."""
+    monkeypatch.setattr(hga_stt, "_today", lambda: dt.date(2026, 12, 11))
 
 
 def _make_entity(
@@ -499,6 +506,107 @@ async def test_translate_falls_back_to_transcription(
     assert len(seen["transcriptions"]) == 1
     assert not seen["translations"]
     assert "does not support translations" in caplog.text
+
+
+OPENAI_URL = "https://api.openai.com/v1"
+SWITCH_DAY = dt.date(2027, 2, 25)
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("saved", "day", "sent"),
+    [
+        ("gpt-4o-mini-transcribe", SWITCH_DAY - timedelta(days=1), None),
+        ("gpt-4o-mini-transcribe", SWITCH_DAY, "gpt-transcribe"),
+        ("gpt-4o-transcribe", SWITCH_DAY, "gpt-transcribe"),
+        ("whisper-1", dt.date(2028, 1, 1), "gpt-transcribe"),
+        ("gpt-transcribe", dt.date(2028, 1, 1), None),
+    ],
+)
+async def test_a_retired_openai_model_is_replaced_the_day_before(
+    saved: str,
+    day: dt.date,
+    sent: str | None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A provider nobody reconfigured keeps transcribing; logged once."""
+    monkeypatch.setattr(hga_stt, "_today", lambda: day)
+    entity, _ = _make_entity(model={CONF_STT_MODEL_NAME: saved, CONF_STT_PROMPT: "hi"})
+    for _ in range(2):
+        result, seen = await _run(entity, [SimpleNamespace(text="hello")])
+        assert result.result == ha_stt.SpeechResultState.SUCCESS
+        assert seen["transcriptions"][0]["model"] == (sent or saved)
+        assert seen["transcriptions"][0]["prompt"] == "hi"
+    assert caplog.text.count("OpenAI shuts down") == (1 if sent else 0)
+
+
+@pytest.mark.usefixtures("patched_client")
+async def test_a_replaced_whisper_transcribes_instead_of_translating(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The translations endpoint and the timed formats end with whisper-1."""
+    monkeypatch.setattr(hga_stt, "_today", lambda: SWITCH_DAY)
+    entity, _ = _make_entity(
+        model={
+            CONF_STT_MODEL_NAME: "whisper-1",
+            CONF_STT_TRANSLATE: True,
+            CONF_STT_LANGUAGE: "de",
+            CONF_STT_RESPONSE_FORMAT: "verbose_json",
+        }
+    )
+    result, seen = await _run(entity, [SimpleNamespace(text="hallo")])
+    assert result.text == "hallo"
+    assert not seen["translations"]
+    request = seen["transcriptions"][0]
+    assert request["model"] == "gpt-transcribe"
+    assert request["language"] == "de"
+    assert request["response_format"] == "text"
+    assert "does not support translations" in caplog.text
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("base_url", "sent_model", "sent_format"),
+    [
+        (OPENAI_URL, "gpt-transcribe", "text"),
+        ("http://speaches.local:8000/v1", "whisper-1", "srt"),
+    ],
+)
+async def test_a_local_provider_is_replaced_only_at_openai(
+    base_url: str, sent_model: str, sent_format: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Local servers alias "whisper-1" to a model of their own."""
+    monkeypatch.setattr(hga_stt, "_today", lambda: SWITCH_DAY)
+    entity, _ = _make_entity(
+        settings={"base_url": base_url, "api_key": "k"},
+        model={CONF_STT_MODEL_NAME: "whisper-1", CONF_STT_RESPONSE_FORMAT: "srt"},
+        provider_type="local",
+    )
+    _, seen = await _run(entity, [SimpleNamespace(text="hello")])
+    assert seen["transcriptions"][0]["model"] == sent_model
+    assert seen["transcriptions"][0]["response_format"] == sent_format
+
+
+@pytest.mark.usefixtures("patched_client")
+@pytest.mark.parametrize(
+    ("model", "saved", "sent"),
+    [
+        ("gpt-transcribe", "verbose_json", "text"),
+        ("gpt-4o-mini-transcribe", "vtt", "text"),
+        ("gpt-transcribe", "json", "json"),
+        ("whisper-1", "srt", "srt"),
+    ],
+)
+async def test_openai_is_sent_a_response_format_the_model_has(
+    model: str, saved: str, sent: str
+) -> None:
+    """OpenAI answers 400 to the timed formats on any model but whisper-1."""
+    entity, _ = _make_entity(
+        model={CONF_STT_MODEL_NAME: model, CONF_STT_RESPONSE_FORMAT: saved}
+    )
+    _, seen = await _run(entity, [SimpleNamespace(text="hello")])
+    assert seen["transcriptions"][0]["response_format"] == sent
 
 
 @pytest.mark.usefixtures("patched_client")

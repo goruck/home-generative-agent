@@ -29,6 +29,9 @@ from custom_components.home_generative_agent.const import (
     DOMAIN,
     MODEL_CATEGORY_SPECS,
     OPENAI_REALTIME_TTS_MODEL,
+    RECOMMENDED_OPENAI_STT_MODEL,
+    STT_MODEL_OPENAI_SUPPORTED,
+    SUBENTRY_TYPE_STT_PROVIDER,
     SUBENTRY_TYPE_TTS_PROVIDER,
     SUMMARIZATION_MODEL_OPENAI_SUPPORTED,
     TTS_MODEL_OPENAI_SUPPORTED,
@@ -43,9 +46,11 @@ from custom_components.home_generative_agent.core.retired_model_guard import (
     ISSUE_RETIRED_OPENAI_MODEL,
     ISSUE_RETIRED_OPENAI_MODEL_PROXY,
     ISSUE_RETIRED_OPENAI_MODEL_SHUT_DOWN,
+    ISSUE_RETIRED_OPENAI_STT_MODEL,
     ISSUE_RETIRED_OPENAI_TTS_MODEL,
     ISSUE_RETIRED_OPENAI_TTS_MODEL_SHUT_DOWN,
     RETIRED_OPENAI_MODELS,
+    RETIRED_OPENAI_STT_MODELS,
     RETIRED_OPENAI_TTS_MODELS,
     SavedInputs,
     async_clear_retired_model_issue,
@@ -59,6 +64,7 @@ from custom_components.home_generative_agent.core.retired_model_guard import (
     retired_proxy_uses,
     retired_tts_uses,
     retirement_for,
+    saved_stt_models,
     saved_tts_models,
 )
 from custom_components.home_generative_agent.core.subentry_types import (
@@ -80,6 +86,7 @@ GPT5 = dt.date(2026, 12, 11)
 O4 = dt.date(2026, 10, 23)
 GPT4O = dt.date(2027, 1, 14)
 TTS = dt.date(2027, 1, 6)
+STT = dt.date(2027, 2, 26)
 
 
 def _name(key: str, day: dt.date, entry_id: str) -> str:
@@ -369,6 +376,103 @@ def test_saved_tts_models_reads_only_openai_tts_providers() -> None:
         ("Picked", "tts-1"),
         ("Untyped", OPENAI_REALTIME_TTS_MODEL),
     ]
+
+
+def test_every_offered_stt_model_is_covered() -> None:
+    """Every transcription model but the default shuts down on one date."""
+    offered = set(get_args(STT_MODEL_OPENAI_SUPPORTED))
+    current = RECOMMENDED_OPENAI_STT_MODEL
+    assert retirement_for(current, RETIRED_OPENAI_STT_MODELS) is None
+    for model in offered - {current}:
+        assert retirement_for(model, RETIRED_OPENAI_STT_MODELS) == (STT, current)
+
+
+def test_a_dated_stt_snapshot_keeps_its_own_earlier_date() -> None:
+    early = retirement_for(
+        "gpt-4o-mini-transcribe-2025-03-20", RETIRED_OPENAI_STT_MODELS
+    )
+    late = retirement_for(
+        "gpt-4o-mini-transcribe-2025-12-15", RETIRED_OPENAI_STT_MODELS
+    )
+    assert early is not None
+    assert late is not None
+    assert (early.shutdown, late.shutdown) == (dt.date(2027, 1, 20), STT)
+
+
+def _stt_entry(hass: HomeAssistant) -> MockConfigEntry:
+    """Return an entry with STT providers on OpenAI and on a local server."""
+
+    def _stt(sub_id: str, title: str, data: dict[str, Any]) -> dict[str, Any]:
+        return {
+            **_tts_subentry(sub_id, title, data),
+            "subentry_type": SUBENTRY_TYPE_STT_PROVIDER,
+        }
+
+    whisper = {"model_name": "whisper-1"}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        subentries_data=cast(
+            "Any",
+            [
+                _stt("s1", "STT - OpenAI", {"provider_type": "openai"}),
+                _stt("s2", "Old", {"provider_type": "openai", "model": whisper}),
+                _stt(
+                    "s3",
+                    "Speaches",
+                    {
+                        "provider_type": "local",
+                        "settings": {"base_url": "http://speaches:8000/v1"},
+                        "model": whisper,
+                    },
+                ),
+                _stt(
+                    "s4",
+                    "Local at OpenAI",
+                    {
+                        "provider_type": "local",
+                        "settings": {"base_url": "https://api.openai.com/v1"},
+                        "model": whisper,
+                    },
+                ),
+            ],
+        ),
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_stt_providers_on_openai_get_a_warning_until_they_switch(
+    hass: HomeAssistant,
+) -> None:
+    """A warning before and after the date; deleting the providers clears it."""
+    entry = _stt_entry(hass)
+    assert sorted(saved_stt_models(entry)) == [
+        ("Local at OpenAI", "whisper-1"),
+        ("Old", "whisper-1"),
+        ("STT - OpenAI", RECOMMENDED_OPENAI_STT_MODEL),
+    ]
+    assert saved_tts_models(entry) == []
+    warning = _name(ISSUE_RETIRED_OPENAI_STT_MODEL, STT, ENTRY_ID)
+
+    for day in (dt.date(2026, 12, 11), dt.date(2027, 3, 1)):
+        with _at(day):
+            async_setup_retired_model_issue(hass, entry)
+        issue = _issue(hass, warning)
+        assert issue is not None
+        assert issue.severity == ir.IssueSeverity.WARNING
+        assert issue.translation_key == ISSUE_RETIRED_OPENAI_STT_MODEL
+        assert _placeholder(issue) == (
+            "- **Old**: `whisper-1` → `gpt-transcribe` (2027-02-26)\n"
+            "- **Local at OpenAI**: `whisper-1` → `gpt-transcribe` (2027-02-26)"
+        )
+
+    for sub_id in ("s2", "s4"):
+        hass.config_entries.async_remove_subentry(entry, sub_id)
+    await hass.async_block_till_done()
+    assert _issue(hass, warning) is None
+    await entry._async_process_on_unload(hass)
 
 
 def test_only_features_running_on_openai_are_reported() -> None:

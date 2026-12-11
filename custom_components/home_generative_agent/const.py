@@ -626,13 +626,21 @@ STT_REQUEST_FORMAT_MULTIPART = "multipart"
 STT_REQUEST_FORMAT_JSON = "json_base64"
 STT_REQUEST_FORMATS = (STT_REQUEST_FORMAT_MULTIPART, STT_REQUEST_FORMAT_JSON)
 
+# OpenAI shuts every model but gpt-transcribe down on 2027-02-26, and the
+# translations endpoint with them. The old ones stay offered until then; around
+# that date a provider that still saves one is moved to gpt-transcribe (stt.py).
 STT_MODEL_OPENAI_SUPPORTED = Literal[
-    "whisper-1",
-    "gpt-4o-transcribe",
+    "gpt-transcribe",
     "gpt-4o-mini-transcribe",
+    "gpt-4o-transcribe",
+    "whisper-1",
 ]
-RECOMMENDED_OPENAI_STT_MODEL: STT_MODEL_OPENAI_SUPPORTED = "gpt-4o-mini-transcribe"
+RECOMMENDED_OPENAI_STT_MODEL: STT_MODEL_OPENAI_SUPPORTED = "gpt-transcribe"
+# The only OpenAI model with a translations endpoint and the timed formats.
+OPENAI_WHISPER_STT_MODEL: STT_MODEL_OPENAI_SUPPORTED = "whisper-1"
 STT_RESPONSE_FORMATS = ("text", "json", "verbose_json", "srt", "vtt")
+# What OpenAI's other models accept; the rest is a 400 (checked 2026-12-11).
+OPENAI_STT_PLAIN_RESPONSE_FORMATS = frozenset({"text", "json"})
 
 # Local (OpenAI-compatible) STT provider, e.g. Speaches serving faster-whisper.
 # Speaches model ID; the flow accepts any custom value, this is only a default.
