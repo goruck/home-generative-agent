@@ -850,6 +850,29 @@ _THINK_CLOSE = "</think>"
 # after a character whose lowercase is longer (Turkish "İ" becomes two).
 _THINK_OPEN_RE = re.compile(re.escape(_THINK_OPEN), re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(re.escape(_THINK_CLOSE), re.IGNORECASE)
+# Models whose chat template opens <think> in the prompt, so a server with no
+# reasoning parser streams their reasoning, then a bare </think> (#1019):
+# hybrid Qwen3 and its thinking variants, QwQ, DeepSeek-R1. Qwen3's instruct
+# and coder variants do not think.
+_PROMPT_OPENED_REASONER_RE = re.compile(r"qwen3|qwq|deepseek-r1", re.IGNORECASE)
+_NON_REASONING_VARIANT_RE = re.compile(r"instruct|coder", re.IGNORECASE)
+
+
+def _holds_until_reasoning_ends(metadata: Mapping[str, Any]) -> bool:
+    """
+    Return whether a model turn's text is held until a bare ``</think>``.
+
+    Read from the model call's LangSmith metadata. Not for Ollama: HGA always
+    sets its thinking on or off, and Ollama then keeps any reasoning out of
+    the reply text, so holding would only delay speech.
+    """
+    model = metadata.get("ls_model_name")
+    return (
+        isinstance(model, str)
+        and metadata.get("ls_provider") != "ollama"
+        and _PROMPT_OPENED_REASONER_RE.search(model) is not None
+        and _NON_REASONING_VARIANT_RE.search(model) is None
+    )
 
 
 def _partial_tag_len(text: str, tag: str) -> int:
@@ -874,8 +897,11 @@ class _ThinkStreamFilter:
     A bare ``</think>`` before any ``<think>`` (the opening tag was in the
     prompt, as with Qwen3 templates) drops whatever text is still held before
     it. Text already sent cannot be taken back: a voice satellite may have
-    spoken it, and the cleaned final reply replaces it in the chat only on a
-    turn that ends in text.
+    spoken it. So for a model known to open its reasoning in the prompt (see
+    _holds_until_reasoning_ends) the turn's text is held until that tag, or
+    until the turn ends when the model wrote none (#1019): its reasoning is
+    then never spoken, at the cost of speech starting only once such a model
+    has finished a turn it did not reason in.
 
     Whitespace follows extract_final(collapse_whitespace=False): once a block
     has been removed, the reply's outer whitespace is stripped and nothing
@@ -887,8 +913,9 @@ class _ThinkStreamFilter:
     def __init__(self) -> None:
         self._reset()
 
-    def _reset(self) -> None:
-        """Start a new model turn."""
+    def _reset(self, *, hold: bool = False) -> None:
+        """Start a new model turn; ``hold`` text until a bare ``</think>``."""
+        self._hold = hold
         self._pending = ""
         self._inside = False
         self._removed = False
@@ -951,6 +978,9 @@ class _ThinkStreamFilter:
             keep = _partial_tag_len(self._pending, _THINK_OPEN)
             if self._bare_close_possible:
                 keep = max(keep, _partial_tag_len(self._pending, _THINK_CLOSE))
+                if self._hold:
+                    # Possibly reasoning: kept until its </think> drops it.
+                    keep = len(self._pending)
             out.append(self._visible(self._pending[: len(self._pending) - keep]))
             self._pending = self._pending[len(self._pending) - keep :]
             break
@@ -960,16 +990,19 @@ class _ThinkStreamFilter:
         self,
         event_type: Any,
         deltas: Iterable[AssistantContentDeltaDict | ToolResultContentDeltaDict],
+        metadata: Mapping[str, Any] | None = None,
     ) -> Iterator[AssistantContentDeltaDict | ToolResultContentDeltaDict]:
         """
         Yield one event's ``deltas`` with content filtered; drop emptied ones.
 
         Model-call boundaries end a turn: a start discards anything a failed
-        turn left held, an end releases text held as a possible tag ahead of
-        the turn's tool calls.
+        turn left held and, from the event's ``metadata``, says whether the
+        model's text is held until its reasoning ends; an end releases text
+        held as a possible tag ahead of the turn's tool calls.
         """
         if event_type == "on_chat_model_start":
             self.flush()
+            self._reset(hold=_holds_until_reasoning_ends(metadata or {}))
         elif event_type == "on_chat_model_end" and (tail := self.flush()):
             yield AssistantContentDeltaDict(content=tail)
         for delta in deltas:
@@ -1130,6 +1163,7 @@ async def _stream_langgraph_to_ha(
             for delta in think_filter.filter(
                 event_type,
                 _process_stream_event(event, pending_tool_map, unidentified_call_ids),
+                metadata,
             ):
                 new_role = delta.get("role")
                 if new_role == "assistant" and active_role == "assistant":

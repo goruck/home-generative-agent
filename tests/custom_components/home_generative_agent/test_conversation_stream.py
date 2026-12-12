@@ -963,11 +963,16 @@ async def test_nonstreaming_text_matches_graph_state_for_multiline_reply() -> No
 
 
 def _chunked_turn(
-    *chunks: str, tool_calls: list[dict[str, Any]] | None = None
+    *chunks: str,
+    tool_calls: list[dict[str, Any]] | None = None,
+    model: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """One streamed model turn: start, one stream event per chunk, end."""
+    start_metadata: dict[str, Any] = {"langgraph_node": "agent"}
+    if model is not None:
+        start_metadata["ls_provider"], start_metadata["ls_model_name"] = model
     events: list[dict[str, Any]] = [
-        {"event": "on_chat_model_start", "metadata": {"langgraph_node": "agent"}}
+        {"event": "on_chat_model_start", "metadata": start_metadata}
     ]
     events.extend(
         {
@@ -1047,6 +1052,91 @@ async def test_stream_cannot_recall_reasoning_sent_before_a_bare_close() -> None
 
     assert streamed == "Draft answer. Final answer."
     assert "</think>" not in streamed
+
+
+_QWEN3_VLLM = ("openai", "Qwen/Qwen3-8B")
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_opened_reasoner_is_held_until_its_bare_close() -> None:
+    """Reasoning before the bare </think> is never sent, so never spoken (#1019)."""
+    events = _chunked_turn(
+        "The user wants the light. That is a long enough thought to be spoken ",
+        "by the pipeline before the tag arrives.\n</think>",
+        "\n\nIt is on.",
+        model=_QWEN3_VLLM,
+    )
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert [d.get("content") for d in deltas if d.get("content")] == ["It is on."]
+
+
+@pytest.mark.asyncio
+async def test_a_held_turn_with_no_reasoning_is_sent_when_the_turn_ends() -> None:
+    """Thinking off: nothing is lost, it only arrives at the end of the turn."""
+    events = _chunked_turn("It is ", "on.", model=_QWEN3_VLLM)
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert [d.get("content") for d in deltas if d.get("content")] == ["It is on."]
+
+
+@pytest.mark.asyncio
+async def test_a_held_turn_keeps_its_reasoning_out_of_the_tool_call_entry() -> None:
+    """A turn that reasons, then calls a tool, sends no text at all (#1019)."""
+    events = _chunked_turn(
+        "I should check the light first.\n</think>\n\n",
+        tool_calls=[{"name": "get_state", "args": {}, "id": "call_1"}],
+        model=_QWEN3_VLLM,
+    )
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert not [d for d in deltas if d.get("content")]
+    assert any("tool_calls" in d for d in deltas)
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "held"),
+    [
+        ("openai", "Qwen/Qwen3-8B", True),
+        ("openai", "unsloth/Qwen3-30B-A3B-Thinking-2507-GGUF", True),
+        ("openai", "qwq-32b", True),
+        ("openai", "deepseek-r1-distill-llama-8b", True),
+        ("openai", "Qwen/Qwen3-30B-A3B-Instruct-2507", False),
+        ("openai", "qwen3-coder-30b", False),
+        ("openai", "llama-3.3-70b", False),
+        ("ollama", "qwen3:8b", False),
+        ("anthropic", "claude-sonnet-5-5", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_only_prompt_opened_reasoners_off_ollama_are_held(
+    provider: str,
+    model: str,
+    held: bool,  # noqa: FBT001
+) -> None:
+    """Every other model streams as before: its first words go out at once."""
+    events = _chunked_turn("It is ", "on.", model=(provider, model))[:2]
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert [d.get("content") for d in deltas if d.get("content")] == (
+        [] if held else ["It is "]
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_hold_is_decided_per_model_turn() -> None:
+    """A fallback to another model in the same request streams at once."""
+    events = [
+        *_chunked_turn(
+            "Thinking.</think>",
+            tool_calls=[{"name": "get_state", "args": {}, "id": "call_1"}],
+            model=_QWEN3_VLLM,
+        ),
+        *_chunked_turn("It is ", "on.", model=("openai", "gpt-6"))[:2],
+    ]
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert [d.get("content") for d in deltas if d.get("content")] == ["It is "]
 
 
 @pytest.mark.asyncio
