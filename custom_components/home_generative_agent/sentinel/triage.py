@@ -30,7 +30,8 @@ Design constraints (from sentinel_plan.md §6, §7)
   - Only for a threshold finding (#1157): ``sensor_kind`` (a fixed word,
     from the sensor's device class or entity ID), ``threshold_side``
     (``above``/``below``), the rule's ``threshold`` in four significant
-    figures, the ``sensor_value`` in two, and ``sensor_unit`` when it is one
+    figures, the ``sensor_value`` in two, rounded away from the threshold so
+    it never reads as not crossed, and ``sensor_unit`` when it is one
     of a fixed set of unit words. A rule compared in watts (#957) shows both
     figures in watts.
   - **Never** included: raw entity state values, attribute strings, area
@@ -73,6 +74,7 @@ import time
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.util import dt as dt_util
@@ -710,13 +712,19 @@ _THRESHOLD_UNIT_WORDS: Mapping[str, str] = {
 }
 
 
-def _significant(value: float, figures: int) -> str:
-    """Return *value* bounded and rounded to *figures* significant figures."""
+def _significant(value: float, figures: int, rounding: str = ROUND_HALF_EVEN) -> str:
+    """
+    Return *value* bounded and rounded to *figures* significant figures.
+
+    ``rounding`` is a ``decimal`` rounding mode. Decimal, not float: a float
+    floor of 0.3 in steps of 0.1 gives 0.2.
+    """
     bounded = max(-_THRESHOLD_FIGURE_MAX, min(_THRESHOLD_FIGURE_MAX, value))
     if bounded == 0:
         return "0"
-    rounded = round(bounded, figures - 1 - math.floor(math.log10(abs(bounded))))
-    return f"{rounded + 0.0:g}"
+    exact = Decimal(repr(bounded))
+    step = Decimal(1).scaleb(exact.adjusted() - figures + 1)
+    return f"{float(exact.quantize(step, rounding=rounding)) + 0.0:g}"
 
 
 def _threshold_reading(
@@ -759,7 +767,12 @@ def _threshold_reading(
     side = "below" if evidence.get("below") is True else "above"
     lines.append(f"threshold_side: {side}")
     lines.append(f"threshold: {_significant(threshold, _THRESHOLD_SIG_FIGS)}")
-    lines.append(f"sensor_value: {_significant(value, _READING_SIG_FIGS)}")
+    # The reading is rounded away from the threshold, never toward it: it is
+    # past the threshold or there is no finding, and 31.6 under a 32 freeze
+    # limit shown as 32 reads as not crossed, which invites a suppress that
+    # the memo then keeps (review of #1157).
+    toward_past = ROUND_FLOOR if side == "below" else ROUND_CEILING
+    lines.append(f"sensor_value: {_significant(value, _READING_SIG_FIGS, toward_past)}")
     if isinstance(unit, str) and unit in _THRESHOLD_UNIT_WORDS:
         lines.append(f"sensor_unit: {_THRESHOLD_UNIT_WORDS[unit]}")
     return lines

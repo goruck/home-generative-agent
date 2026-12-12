@@ -269,7 +269,7 @@ Both start and end must be set for quiet hours to take effect. Findings with sev
 
 When `sentinel_triage_enabled` is `true`, each finding passes through an LLM triage step before notification delivery (requires autonomy level ≥ 1). The one exception is reserved for automatic actions: a finding whose action Sentinel itself runs, or would have run in a [dry run](#dry-run-of-automatic-actions), is never sent to triage, so a model cannot cancel it. Triage can only suppress notification delivery — it cannot alter any finding field, and on timeout or error the decision is always `notify`.
 
-- The triage prompt uses a restricted input allowlist — only sanitized fields are sent: `type`, `severity`, `confidence`, `is_sensitive`, `entity_count`, `suggested_actions_count`, and a small set of optional derived evidence (`is_night`, `anyone_home`, `recognized_people_count`, `unknown_person_present`, `last_changed_age_seconds`), plus, for a finding of an approved low-battery rule only, `battery_level_pct` (the lowest low reading, rounded down to a step of 5, so a 1% drop does not ask triage again but a much lower one does) and `battery_threshold_pct`, and, for a `plug_on_while_away` finding only, `threshold_min` (the wait you set) and `away_min` (how long everyone has been away, rounded down to that wait times a power of two — 10, 20, 40 … for a 10-minute wait — so triage is asked again only as the time away doubles, never shown below the wait), and, for a `sensor_threshold_condition` finding only, `sensor_kind` (a fixed word such as `temperature`, `humidity` or `power`, from the sensor's device class or entity ID), `threshold_side` (`above` or `below`), the rule's `threshold`, the `sensor_value` rounded to two significant figures (so a reading that moves a little each poll does not ask triage again), and `sensor_unit` when it is one of a fixed set of unit words (°C becomes `C`; a rule compared in watts shows both figures in watts). `recognized_people_count` counts enrolled identities only — reserved labels like "Unknown Person" are surfaced via the separate `unknown_person_present` flag so triage cannot mistake a stranger for a recognized resident. Raw entity state values, attribute strings, area names, and free-form evidence text are never included.
+- The triage prompt uses a restricted input allowlist — only sanitized fields are sent: `type`, `severity`, `confidence`, `is_sensitive`, `entity_count`, `suggested_actions_count`, and a small set of optional derived evidence (`is_night`, `anyone_home`, `recognized_people_count`, `unknown_person_present`, `last_changed_age_seconds`), plus, for a finding of an approved low-battery rule only, `battery_level_pct` (the lowest low reading, rounded down to a step of 5, so a 1% drop does not ask triage again but a much lower one does) and `battery_threshold_pct`, and, for a `plug_on_while_away` finding only, `threshold_min` (the wait you set) and `away_min` (how long everyone has been away, rounded down to that wait times a power of two — 10, 20, 40 … for a 10-minute wait — so triage is asked again only as the time away doubles, never shown below the wait), and, for a `sensor_threshold_condition` finding only, `sensor_kind` (a fixed word such as `temperature`, `humidity` or `power`, from the sensor's device class or entity ID), `threshold_side` (`above` or `below`), the rule's `threshold`, the `sensor_value` rounded to two significant figures away from the threshold (so a reading that moves a little each poll does not ask triage again, and one just past the threshold never reads as not crossed: 31.6 under a 32 limit is shown as 31), and `sensor_unit` when it is one of a fixed set of unit words (°C becomes `C`; a rule compared in watts shows both figures in watts). `recognized_people_count` counts enrolled identities only — reserved labels like "Unknown Person" are surfaced via the separate `unknown_person_present` flag so triage cannot mistake a stranger for a recognized resident. Raw entity state values, attribute strings, area names, and free-form evidence text are never included.
 - Triage returns a `decision` (`notify` or `suppress`) and a `reason_code` for audit.
 - A finding of an approved low-battery rule whose lowest low reading is at or below 10% (`SENTINEL_TRIAGE_BATTERY_FLOOR_PCT`) is not sent to the model: it passes triage with `reason_code: triage_battery_floor`, so the model can never suppress a nearly empty battery, and an earlier suppression of the same battery just above 10% does not hold it either. Quiet hours, snooze and cooldowns still apply as to any alert. It uses no slot of the run's triage limit, gets its explanation, and is left out of `triage_suppress_rate`; once chat has taken the model in a run it passes through as `triage_deferred` instead (still notified, no explanation call). The built-in `phone_battery_low_at_night` rule is not covered.
 - `triage_confidence` is recorded in the audit log but does not gate execution.
@@ -417,6 +417,24 @@ sequence:
       message: >
         Suggested actions:
         {{ sentinel_event.suggested_actions | join(', ') if sentinel_event.suggested_actions else 'none' }}
+```
+
+**check_environment:**
+```yaml
+alias: HGA Check Environment Flow
+mode: queued
+fields:
+  sentinel_event:
+    description: Sentinel execute event payload
+sequence:
+  - action: notify.mobile_app_phone
+    data:
+      title: "HGA Environment Follow-up"
+      message: >
+        {{ sentinel_event.triggering_entities | join(', ') }} is
+        {{ 'below' if sentinel_event.evidence.below | default(false) else 'above' }}
+        {{ sentinel_event.evidence.threshold }}
+        (now {{ sentinel_event.evidence.sensor_value }}).
 ```
 
 **check_camera:**

@@ -10,6 +10,7 @@ quiet hours.
 
 from __future__ import annotations
 
+from decimal import ROUND_CEILING, ROUND_FLOOR
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -30,6 +31,7 @@ from custom_components.home_generative_agent.sentinel.proposal_templates import 
 )
 from custom_components.home_generative_agent.sentinel.triage import (
     _build_prompt,
+    _significant,
     triage_memo_key,
 )
 
@@ -277,7 +279,8 @@ def test_a_high_side_finding_says_above() -> None:
     lines = _evidence_lines(_build_prompt(finding, snapshot))
 
     assert "threshold_side: above" in lines
-    assert "sensor_value: 41" in lines
+    # Rounded up, away from the threshold.
+    assert "sensor_value: 42" in lines
 
 
 def test_a_reading_that_moves_a_little_keeps_the_triage_memo() -> None:
@@ -457,3 +460,154 @@ async def test_the_preview_carries_the_reading_and_severity(
     assert response["threshold_rule"]["threshold"] == 3.0
     assert response["threshold_rule"]["side"] == "below"
     assert response["threshold_rule"]["unit"] == "°C"
+
+
+# ---------------------------------------------------------------------------
+# Review of #1157
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("value", "rounding", "expected"),
+    [
+        (0.0, ROUND_FLOOR, "0"),
+        (2.44, ROUND_FLOOR, "2.4"),
+        (0.3, ROUND_FLOOR, "0.3"),  # a float floor gives 0.2
+        (-1.37, ROUND_FLOOR, "-1.4"),
+        (9.96, ROUND_CEILING, "10"),
+        (1040.0, ROUND_CEILING, "1100"),
+        (5e9, ROUND_CEILING, "1e+06"),
+        (-5e9, ROUND_FLOOR, "-1e+06"),
+    ],
+)
+def test_significant(value: float, rounding: str, expected: str) -> None:
+    assert _significant(value, 2, rounding) == expected
+
+
+@pytest.mark.parametrize(
+    ("reading", "params", "shown"),
+    [
+        # Rounded to the nearest, each of these read as not crossed.
+        ("31.6", {"threshold": 32.0, "below": True}, "31"),
+        ("1.96", {"threshold": 2.0, "below": True}, "1.9"),
+        ("104.4", {"threshold": 104.0}, "110"),
+        ("35.01", {"threshold": 35.0}, "36"),
+    ],
+)
+def test_a_just_crossed_reading_never_reads_as_not_crossed(
+    reading: str, params: dict[str, object], shown: str
+) -> None:
+    """Triage would be asked about an alert that looks like no alert."""
+    snapshot = _snapshot(reading)
+    finding = _finding(snapshot, _rule(params))
+
+    lines = _evidence_lines(_build_prompt(finding, snapshot))
+
+    assert f"sensor_value: {shown}" in lines
+
+
+def test_a_finding_without_figures_gets_no_threshold_lines() -> None:
+    snapshot = _snapshot("1.0")
+    finding = _finding(snapshot, _rule({"threshold": 3.0, "below": True}))
+    for broken in ({"sensor_value": float("nan")}, {"threshold": None}):
+        other = type(finding)(
+            anomaly_id=finding.anomaly_id,
+            type=finding.type,
+            severity=finding.severity,
+            confidence=finding.confidence,
+            triggering_entities=finding.triggering_entities,
+            evidence={**finding.evidence, **broken},
+            suggested_actions=finding.suggested_actions,
+            is_sensitive=finding.is_sensitive,
+        )
+
+        assert "threshold_side" not in _build_prompt(other, snapshot)
+
+
+def test_a_sensor_gone_from_the_snapshot_still_gives_the_figures() -> None:
+    snapshot = _snapshot("1.0")
+    finding = _finding(snapshot, _rule({"threshold": 3.0, "below": True}))
+    empty = cast("FullStateSnapshot", {**snapshot, "entities": []})
+
+    lines = _evidence_lines(_build_prompt(finding, empty))
+
+    assert "threshold_side: below" in lines
+    assert "sensor_value: 1" in lines
+    # No unit without the entity; the kind still comes from the entity ID.
+    assert not any(line.startswith("sensor_unit") for line in lines)
+    assert "sensor_kind: temperature" in lines
+
+
+def test_an_id_naming_two_kinds_does_not_fall_back_to_the_wording() -> None:
+    """The wording decides only for an ID that names no kind at all."""
+    assert (
+        threshold_sensor_kind("sensor.temp_humidity", None, "temperature below 5")
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reading_without_a_state_has_no_name_or_unit(
+    hass: HomeAssistant,
+) -> None:
+    pending = _record("draft", "Crawlspace temperature drops below 3 while away.")
+
+    reading = _hga._proposal_records_for_display(hass, [pending])[0]["threshold_rule"]
+
+    assert reading["sensor_name"] is None
+    assert reading["unit"] is None
+    assert reading["threshold"] == 3.0
+
+
+@pytest.mark.asyncio
+async def test_a_watts_rule_shows_its_threshold_unit(hass: HomeAssistant) -> None:
+    """A threshold written in a power unit is compared in it (#957)."""
+    hass.states.async_set("sensor.washer_power", "1.2", {"unit_of_measurement": "kW"})
+    candidate = _candidate("Washer power above 2000 W.", "sensor.washer_power")
+
+    shown = _hga._proposal_records_for_display(
+        hass, [{"candidate_id": "w", "candidate": candidate, "status": "draft"}]
+    )
+
+    assert shown[0]["threshold_rule"]["unit"] == "W"
+    assert shown[0]["threshold_rule"]["side"] == "above"
+
+
+@pytest.mark.asyncio
+async def test_only_drafts_awaiting_a_decision_get_a_reading(
+    hass: HomeAssistant,
+) -> None:
+    summary = "Crawlspace temperature drops below 3."
+    records = [
+        _record(status, summary)
+        for status in ("covered_by_existing_rule", "unsupported", "rejected")
+    ]
+    no_status = _record("draft", summary)
+    del no_status["status"]
+    empty = {"candidate_id": "e", "candidate": {}, "status": "draft"}
+
+    shown = _hga._proposal_records_for_display(hass, [*records, no_status, empty])
+
+    assert [("threshold_rule" in record) for record in shown] == [
+        False,
+        False,
+        False,
+        True,
+        False,
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_draft_the_normalizer_cannot_read_does_not_fail_the_list(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Before #1157 such a record failed only its own approval."""
+
+    def _boom(_candidate: object) -> object:
+        msg = "unreadable record"
+        raise TypeError(msg)
+
+    monkeypatch.setattr(_hga, "explain_normalize_candidate", _boom)
+    pending = _record("draft", "Crawlspace temperature drops below 3.")
+
+    assert _hga._proposal_records_for_display(hass, [pending]) == [pending]

@@ -1444,18 +1444,33 @@ def _threshold_rule_reading(
 def _pending_draft_threshold_reading(
     hass: HomeAssistant, record: Mapping[str, Any]
 ) -> dict[str, Any] | None:
-    """Return a pending draft's threshold reading, as approval would read it."""
-    if record.get("status") in {"approved", "rejected", "covered_by_existing_rule"}:
+    """
+    Return a pending draft's threshold reading, as approval would read it.
+
+    Only a draft awaiting a decision (the card shows a record with no status
+    as one). A stored record the normalizer cannot read gets no reading: it
+    must not take the whole list down with it, as before #1157 it could fail
+    only its own approval.
+    """
+    if record.get("status") not in {None, "draft"}:
         return None
     candidate = record.get("candidate")
     if not isinstance(candidate, dict) or not candidate:
         return None
-    # The same reading approval makes: sanitized, then normalized.
-    sanitized = sanitize_environmental_candidate(candidate)
-    normalized = explain_normalize_candidate(
-        sanitized if sanitized is not None else candidate
-    ).normalized
-    return None if normalized is None else _threshold_rule_reading(hass, normalized)
+    try:
+        # The same reading approval makes: sanitized, then normalized.
+        sanitized = sanitize_environmental_candidate(candidate)
+        normalized = explain_normalize_candidate(
+            sanitized if sanitized is not None else candidate
+        ).normalized
+        return None if normalized is None else _threshold_rule_reading(hass, normalized)
+    except Exception:
+        LOGGER.debug(
+            "No threshold reading for proposal %s",
+            record.get("candidate_id"),
+            exc_info=True,
+        )
+        return None
 
 
 def _proposal_records_for_display(

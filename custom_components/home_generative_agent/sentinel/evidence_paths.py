@@ -535,14 +535,13 @@ _SENSOR_KIND_BY_TOKEN: Final[dict[str, str]] = {
 _ID_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
 
 
-def _kind_from_words(text: str) -> str | None:
-    """Return the one sensor kind whole tokens of *text* name, or None."""
-    kinds = {
+def _kinds_named(text: str) -> set[str]:
+    """Return the sensor kinds whole tokens of *text* name."""
+    return {
         _SENSOR_KIND_BY_TOKEN[token]
         for token in _ID_TOKEN_SPLIT_RE.split(text.lower())
         if token in _SENSOR_KIND_BY_TOKEN
     }
-    return kinds.pop() if len(kinds) == 1 else None
 
 
 def threshold_sensor_kind(
@@ -552,12 +551,14 @@ def threshold_sensor_kind(
     Return what a threshold rule's sensor measures, or None when unclear.
 
     The device class decides, then the entity ID. ``prose`` is the proposal's
-    wording, for a sensor named in the home's language with no class
-    recorded: it counts only when it names one kind.
+    wording, for a sensor whose ID names no kind at all (one named in the
+    home's language, with no class recorded): it counts only when it names
+    one kind. An ID naming two kinds is unclear, whatever the wording says.
     """
     if isinstance(device_class, str) and device_class in _SENSOR_KIND_BY_CLASS:
         return _SENSOR_KIND_BY_CLASS[device_class]
-    return _kind_from_words(entity_id.split(".", 1)[-1]) or _kind_from_words(prose)
+    kinds = _kinds_named(entity_id.split(".", 1)[-1]) or _kinds_named(prose)
+    return kinds.pop() if len(kinds) == 1 else None
 
 
 # Inactivity proposals ("no motion for 24 hours while away") ask to alert on
