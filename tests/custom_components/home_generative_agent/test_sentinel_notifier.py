@@ -632,6 +632,42 @@ async def test_persistent_record_written_when_push_service_is_missing() -> None:
 
     assert [c["domain"] for c in hass.services.calls] == ["persistent_notification"]
     assert hass.services.calls[0]["data"]["message"] == _LONG_EXPLANATION
+    # The engine reads this to know the alert was still shown (#1194).
+    assert notifier.last_record_kept is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_record_or_no_record_is_not_reported_as_kept() -> None:
+    """last_record_kept is False when the record failed or was never made."""
+    options = {
+        CONF_NOTIFY_SERVICE: "notify.mobile_app_gone",
+        CONF_SENTINEL_PERSISTENT_RECORD: True,
+    }
+    notifier, hass, _suppression, _action_handler = _make_notifier(options)
+
+    async def _call(
+        domain: str, service: str, data: dict[str, Any] | None = None, **kwargs: Any
+    ) -> None:
+        del data, kwargs
+        raise ServiceNotFound(domain, service)
+
+    hass.services.async_call = _call  # type: ignore[method-assign]
+    notifier.last_record_kept = True  # left over from an earlier call
+
+    with pytest.raises(ServiceNotFound):
+        await notifier.async_notify(
+            _finding(anomaly_id="gone2"),
+            _minimal_snapshot(),  # type: ignore[arg-type]
+            _LONG_EXPLANATION,
+        )
+
+    assert notifier.last_record_kept is False
+
+    # Off by default: a later alert makes no record and says so.
+    plain, _hass, _s, _a = _make_notifier({CONF_NOTIFY_SERVICE: "notify.phone"})
+    plain.last_record_kept = True
+    await plain.async_notify(_finding(), _minimal_snapshot(), "Text.")  # type: ignore[arg-type]
+    assert plain.last_record_kept is False
 
 
 @pytest.mark.asyncio
@@ -1519,6 +1555,27 @@ async def test_a_push_saying_what_sentinel_did_is_sent_inside_the_repeat_window(
     assert second is True
     assert len(hass.services.calls) == 2
     assert "Sentinel ran switch.turn_off" in hass.services.calls[-1]["data"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_dry_run_line_is_sent_inside_the_repeat_window() -> None:
+    """Shown when live execution's line would be, not held for 30 min (#1194)."""
+    options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}
+    notifier, hass, _suppression, _action_handler = _make_notifier(options)
+    snapshot = _minimal_snapshot()
+
+    f = _finding_with_severity("medium", anomaly_id="plug_dry")
+    await notifier.async_notify(f, snapshot, "Dryer on, nobody home.")  # type: ignore[arg-type]
+    second = await notifier.async_notify(
+        f,
+        snapshot,  # type: ignore[arg-type]
+        "Dryer on, nobody home.",
+        canary_line="Dry run: Sentinel would have run switch.turn_off on Dryer.",
+    )
+
+    assert second is True
+    assert len(hass.services.calls) == 2
+    assert "Dry run" in hass.services.calls[-1]["data"]["message"]
 
 
 @pytest.mark.asyncio

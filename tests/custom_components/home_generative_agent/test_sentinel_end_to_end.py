@@ -40,6 +40,9 @@ from custom_components.home_generative_agent.sentinel.models import (
 from custom_components.home_generative_agent.sentinel.notifier import (
     MAX_ALSO_LINE_CHARS,
 )
+from custom_components.home_generative_agent.sentinel.rules.plug_on_while_away import (
+    PlugOnWhileAwayRule,
+)
 from custom_components.home_generative_agent.sentinel.suppression import (
     SUPPRESSION_REASON_TRIAGE_SUPPRESSED,
     SuppressionManager,
@@ -104,6 +107,7 @@ class DummyNotifier:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.last_record_kept = False
 
     async def async_notify(  # type: ignore[no-untyped-def]
         self,
@@ -719,12 +723,12 @@ async def test_stopped_actions_are_left_to_the_user(
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
+async def test_a_dry_run_line_shown_by_a_stopping_engine_still_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its counts are shared with the engine that replaced it."""
+    """Counted once shown: the engine that replaced it shares the counts (#1194)."""
     engine, _hass = _make_ae_engine(monkeypatch)
-    result = MagicMock(execution_id="exec-1")
+    result = MagicMock(execution_id="exec-1", idempotency_key="key-1")
     counts = cast("Any", engine)._execution_service._states.live
 
     cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=None)
@@ -732,10 +736,8 @@ async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
     assert counts.recent_action_times == []
     cast("Any", engine)._stopped = True
     cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
-    assert counts.recent_action_times == []
-    cast("Any", engine)._stopped = False
-    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
     assert len(counts.recent_action_times) == 1
+    assert set(counts.idempotency_seen) == {"key-1"}
 
 
 @pytest.mark.asyncio
@@ -756,6 +758,22 @@ async def test_a_dry_run_meets_the_hourly_limit_as_live_execution_would(
     audit = cast("DummyAudit", cast("Any", engine)._audit_store)
     assert [c["canary_would_execute"] for c in audit.calls] == [True, False]
     assert audit.calls[1]["action_block_reason"] == "rate_limit_exceeded"
+
+
+@pytest.mark.asyncio
+async def test_a_live_action_is_held_by_its_event_key_not_its_record_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The repeat guard holds the same event; each decision has its own id."""
+    engine, hass = _make_ae_engine(monkeypatch)
+
+    await engine._run_once()
+    await engine._run_once()
+
+    hass.services.async_call.assert_called_once()
+    audit = cast("DummyAudit", cast("Any", engine)._audit_store)
+    assert audit.calls[1]["action_block_reason"] == "idempotency_duplicate"
+    assert audit.calls[0]["execution_id"] != audit.calls[1]["execution_id"]
 
 
 @pytest.mark.asyncio
@@ -1181,6 +1199,248 @@ async def test_the_dispatch_tells_the_dry_run_what_went_out(
         await _dispatch_triaged(engine, finding, datetime.now(UTC))
 
     noted.assert_called_once_with(finding, would_execute=would_execute, sent=None)
+
+
+def _dry_run_engine(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
+    """Return an engine in a dry run, its notifier, and its audit (#1194)."""
+    engine, audit, _service = _triaged_engine(monkeypatch)
+    cast("Any", engine)._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
+    cast("Any", engine)._execution_service._options[
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE
+    ] = True
+    return engine, engine._notifier, audit
+
+
+def _dry_run_finding() -> AnomalyFinding:
+    return replace(
+        _standing_finding("drier", "appliance_power_duration"),
+        actions=(FindingAction("switch.turn_off", ("switch.drier",)),),
+    )
+
+
+def _would_run() -> ActionPolicyResult:
+    return replace(_acting_result(ACTION_POLICY_AUTO_EXECUTE), idempotency_key="key-1")
+
+
+def _dry_run_counts(engine: Any) -> Any:
+    return engine._execution_service._states.dry_run
+
+
+async def test_a_dry_run_is_not_judged_again_after_the_explanation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    The line says what live execution would have done when it decided.
+
+    Live execution switches the plug off before the explanation and announces
+    it whatever happens meanwhile; the dry run mirrors that, with no second
+    look once the explanation is done (#1194).
+    """
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+    state = {"ended": False, "stopped": False}
+
+    async def _ended_and_stopped_meanwhile(_outcome: object) -> None:
+        state["ended"] = state["stopped"] = True
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        patch.object(engine, "_ended", lambda _finding: state["ended"]),
+        patch.object(engine, "actions_stopped", lambda: state["stopped"]),
+        patch.object(engine, "_confirm", _ended_and_stopped_meanwhile),
+    ):
+        delivered = await _dispatch_triaged(
+            engine, _dry_run_finding(), datetime.now(UTC)
+        )
+
+    assert delivered is True
+    assert notifier.calls[0]["canary_line"]
+    assert len(_dry_run_counts(engine).recent_action_times) == 1
+
+
+async def test_a_dry_run_silenced_by_level_zero_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Level 0 set while the alert was prepared: no line, no count (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+    passive = {"on": False}
+
+    async def _level_zero_meanwhile(_outcome: object) -> None:
+        passive["on"] = True
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        patch.object(engine, "_confirm", _level_zero_meanwhile),
+        patch.object(engine, "_is_passive", lambda: passive["on"]),
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    assert notifier.calls == []
+    assert _dry_run_counts(engine).recent_action_times == []
+    assert _dry_run_counts(engine).idempotency_seen == {}
+
+
+async def test_a_dry_run_push_dropped_as_a_repeat_counts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody saw the line: no slot of the hourly limit is spent (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+    notifier.async_notify = AsyncMock(return_value=False)
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    assert _dry_run_counts(engine).recent_action_times == []
+    assert _dry_run_counts(engine).idempotency_seen == {}
+
+
+async def test_a_shown_dry_run_line_keeps_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The line went out: the dry run counts as live execution would."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    assert notifier.calls[0]["canary_line"]
+    assert len(_dry_run_counts(engine).recent_action_times) == 1
+    assert set(_dry_run_counts(engine).idempotency_seen) == {"key-1"}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "record_kept", "alerted"),
+    [(True, False, 1), (False, False, 0), ("raise", True, 1), ("raise", False, 0)],
+)
+async def test_a_plug_is_noted_as_alerted_only_when_its_alert_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: object,
+    record_kept: bool,  # noqa: FBT001
+    alerted: int,
+) -> None:
+    """A dropped alert leaves the plug owed; a kept record counts as shown."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _notify(*_args: Any, **_kwargs: Any) -> object:
+        notifier.last_record_kept = record_kept
+        if outcome == "raise":
+            msg = "notify.removed_phone not found"
+            raise RuntimeError(msg)
+        return outcome
+
+    notifier.async_notify = _notify
+    note_alerted = MagicMock()
+    finding = replace(_dry_run_finding(), type=PlugOnWhileAwayRule.rule_id)
+
+    send = engine._send_notice(
+        finding,
+        _make_snapshot(),
+        "Dryer on, nobody home.",
+        _would_run(),
+        datetime.now(UTC),
+        canary_would_execute=True,
+        action_outcome=None,
+    )
+    with (
+        patch.object(engine, "_note_dry_run_sent", MagicMock()),
+        patch.object(engine._plug_rule, "note_alerted", note_alerted),
+    ):
+        if outcome == "raise":
+            with pytest.raises(RuntimeError):
+                await send
+        else:
+            await send
+
+    assert note_alerted.call_count == alerted
+    assert len(_dry_run_counts(engine).recent_action_times) == alerted
+
+
+@pytest.mark.parametrize(
+    ("outcome", "record_kept", "counted"),
+    [(True, False, 1), (False, False, 0), ("raise", True, 1), ("raise", False, 0)],
+)
+async def test_a_grouped_dry_run_counts_only_what_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: object,
+    record_kept: bool,  # noqa: FBT001
+    counted: int,
+) -> None:
+    """The grouped path counts as a single finding does (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _notify(*_args: Any, **_kwargs: Any) -> object:
+        notifier.last_record_kept = record_kept
+        if outcome == "raise":
+            msg = "notify.removed_phone not found"
+            raise RuntimeError(msg)
+        return outcome
+
+    notifier.async_notify = _notify
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        dispatch = engine._dispatch_compound(
+            CompoundFinding.from_findings([_dry_run_finding()]),
+            _make_snapshot(),
+            datetime.now(UTC),
+            timedelta(0),
+            timedelta(0),
+            False,  # noqa: FBT003
+        )
+        if outcome == "raise":
+            with pytest.raises(RuntimeError):
+                await dispatch
+        else:
+            await dispatch
+
+    counts = _dry_run_counts(engine)
+    assert len(counts.recent_action_times) == counted
+    assert set(counts.idempotency_seen) == ({"key-1"} if counted else set())
+
+
+@pytest.mark.parametrize("record_kept", [True, False])
+async def test_a_notify_service_that_raises_settles_the_dry_run_by_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    record_kept: bool,  # noqa: FBT001
+) -> None:
+    """The full-text record is what was shown, when there is one (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> bool:
+        notifier.last_record_kept = record_kept
+        msg = "notify.removed_phone not found"
+        raise RuntimeError(msg)
+
+    notifier.async_notify = _raise
+    noted = MagicMock()
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        patch.object(engine, "_note_dry_run_sent", noted),
+        pytest.raises(RuntimeError),
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    counts = _dry_run_counts(engine)
+    if record_kept:
+        noted.assert_called_once()
+        assert noted.call_args.kwargs == {"would_execute": True, "sent": True}
+        assert len(counts.recent_action_times) == 1
+        assert set(counts.idempotency_seen) == {"key-1"}
+    else:
+        noted.assert_not_called()
+        assert counts.recent_action_times == []
+        assert counts.idempotency_seen == {}
 
 
 async def test_a_finding_whose_action_is_refused_is_triaged_like_any_other(

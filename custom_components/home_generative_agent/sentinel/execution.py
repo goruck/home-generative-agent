@@ -43,6 +43,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TYPE_CHECKING, Any
@@ -74,6 +75,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_REQUIRE_PIN_FOR_LEVEL_INCREASE,
     RECOMMENDED_SENTINEL_STALENESS_THRESHOLD_SECONDS,
 )
+from custom_components.home_generative_agent.sentinel.models import occurrence_key
 from custom_components.home_generative_agent.snapshot.schema import entity_last_heard
 
 if TYPE_CHECKING:
@@ -184,6 +186,11 @@ class ActionPolicyResult:
     data_quality_details: dict[str, Any]
     execution_id: str | None
     block_reason: str | None
+    # What the repeat guard knows this action by: the same for every
+    # decision on one event of one anomaly, under one policy. The execution
+    # id is unique to this decision, so records and Undo never mix up two
+    # actions on the same anomaly (#1194).
+    idempotency_key: str | None = None
 
 
 @dataclass
@@ -192,10 +199,10 @@ class ExecutionCounts:
 
     # UTC datetimes of recent actions that ran, or would have in a dry run.
     recent_action_times: list[datetime] = field(default_factory=list)
-    # Idempotency keys seen within the current time window.
-    idempotency_seen: set[str] = field(default_factory=set)
-    # Monotonic timestamp of last idempotency window reset.
-    idempotency_window_reset_at: float = field(default_factory=time.monotonic)
+    # Idempotency key -> monotonic time it was counted. A key repeats only
+    # within the window after its own count: a rolling window, not a clock
+    # bucket a repeat two minutes later could fall on the far side of (#1194).
+    idempotency_seen: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -216,6 +223,11 @@ class ExecutionState:
 
 def _never_stopped() -> bool:
     return False
+
+
+def _new_execution_id(idempotency_key: str) -> str:
+    """Return an id for one decision, unique even for the same key."""
+    return hashlib.sha256(f"{idempotency_key}:{uuid.uuid4().hex}".encode()).hexdigest()
 
 
 class SentinelExecutionService:
@@ -265,22 +277,14 @@ class SentinelExecutionService:
         self._state.recent_action_times = value
 
     @property
-    def _idempotency_seen(self) -> set[str]:
+    def _idempotency_seen(self) -> dict[str, float]:
         return self._state.idempotency_seen
-
-    @property
-    def _idempotency_window_reset_at(self) -> float:
-        return self._state.idempotency_window_reset_at
-
-    @_idempotency_window_reset_at.setter
-    def _idempotency_window_reset_at(self, value: float) -> None:
-        self._state.idempotency_window_reset_at = value
 
     # ---------------------------------------------------------------------- #
     # Public API
     # ---------------------------------------------------------------------- #
 
-    def commit_auto_execute(self, execution_id: str, now: datetime) -> None:
+    def commit_auto_execute(self, idempotency_key: str, now: datetime) -> None:
         """
         Record a live auto-execution after its service calls were made.
 
@@ -294,10 +298,12 @@ class SentinelExecutionService:
         self._recent_action_times = [
             t for t in self._recent_action_times if t > window_start
         ]
-        self._refresh_idempotency_window()
+        self._prune_idempotency_seen()
         self._recent_action_times.append(now)
-        self._idempotency_seen.add(execution_id)
-        LOGGER.info("Recorded auto-execute completion (execution_id=%s).", execution_id)
+        self._idempotency_seen[idempotency_key] = time.monotonic()
+        LOGGER.info(
+            "Recorded auto-execute completion (idempotency_key=%s).", idempotency_key
+        )
 
     def evaluate_canary(  # noqa: PLR0911
         self,
@@ -363,7 +369,10 @@ class SentinelExecutionService:
         dq, dq_details = self._compute_data_quality(finding, snapshot, now)
 
         def _result(
-            path: str, reason: str | None, execution_id: str | None = None
+            path: str,
+            reason: str | None,
+            execution_id: str | None = None,
+            idempotency_key: str | None = None,
         ) -> ActionPolicyResult:
             return ActionPolicyResult(
                 action_policy_path=path,
@@ -371,6 +380,7 @@ class SentinelExecutionService:
                 data_quality_details=dq_details,
                 execution_id=execution_id,
                 block_reason=reason,
+                idempotency_key=idempotency_key,
             )
 
         if dq != DATA_QUALITY_FRESH:
@@ -391,27 +401,34 @@ class SentinelExecutionService:
         if len(recent) >= max_per_hour:
             return _result(ACTION_POLICY_PROMPT_USER, "rate_limit_exceeded")
 
-        # 7. Idempotency gate.
-        execution_id = self._compute_execution_id(
-            finding.anomaly_id,
+        # 7. Idempotency gate. Keyed by the event, not only the anomaly: a
+        # plug switched on again on the same trip is a new event of the same
+        # anomaly, and its re-alert is not a repeat of the first (#1194).
+        idempotency_key = self._compute_idempotency_key(
+            occurrence_key(finding),
             ACTION_POLICY_AUTO_EXECUTE,
             self._compute_policy_version(autonomy_level),
         )
-        elapsed = time.monotonic() - self._idempotency_window_reset_at
+        execution_id = _new_execution_id(idempotency_key)
+        counted_at = self._idempotency_seen.get(idempotency_key)
         if (
-            elapsed < self._idempotency_window_seconds()
-            and execution_id in self._idempotency_seen
+            counted_at is not None
+            and time.monotonic() - counted_at < self._idempotency_window_seconds()
         ):
             LOGGER.debug(
-                "Auto-execute blocked for %s: idempotency duplicate (execution_id=%s).",
+                "Auto-execute blocked for %s: idempotency duplicate "
+                "(idempotency_key=%s).",
                 finding.anomaly_id,
-                execution_id,
+                idempotency_key,
             )
             return _result(
-                ACTION_POLICY_PROMPT_USER, "idempotency_duplicate", execution_id
+                ACTION_POLICY_PROMPT_USER,
+                "idempotency_duplicate",
+                execution_id,
+                idempotency_key,
             )
 
-        return _result(ACTION_POLICY_AUTO_EXECUTE, None, execution_id)
+        return _result(ACTION_POLICY_AUTO_EXECUTE, None, execution_id, idempotency_key)
 
     def _int_option(
         self, key: str, default: int, *, minimum: int, maximum: int | None = None
@@ -826,28 +843,25 @@ class SentinelExecutionService:
     # Idempotency
     # ---------------------------------------------------------------------- #
 
-    def _refresh_idempotency_window(self) -> None:
-        """Reset the seen-set when the current time bucket rolls over."""
-        now_monotonic = time.monotonic()
-        elapsed = now_monotonic - self._idempotency_window_reset_at
-        if elapsed >= self._idempotency_window_seconds():
-            self._idempotency_seen.clear()
-            self._idempotency_window_reset_at = now_monotonic
+    def _prune_idempotency_seen(self) -> None:
+        """Forget the keys whose window has passed, to bound memory."""
+        cutoff = time.monotonic() - self._idempotency_window_seconds()
+        for key in [k for k, at in self._idempotency_seen.items() if at <= cutoff]:
+            del self._idempotency_seen[key]
 
-    def _compute_execution_id(
-        self,
-        anomaly_id: str,
+    @staticmethod
+    def _compute_idempotency_key(
+        occurrence: str,
         action_policy_path: str,
         policy_version: str,
     ) -> str:
         """
-        Compute a stable idempotency key for an auto-execute decision.
+        Compute the repeat guard's key for an auto-execute decision.
 
-        ``sha256(anomaly_id + ":" + action_policy_path + ":" + policy_version
-                 + ":" + window_bucket)``
+        ``sha256(occurrence + ":" + action_policy_path + ":" + policy_version)``,
+        where *occurrence* is ``occurrence_key(finding)``.
         """
-        window_bucket = int(time.time() / self._idempotency_window_seconds())
-        raw = f"{anomaly_id}:{action_policy_path}:{policy_version}:{window_bucket}"
+        raw = f"{occurrence}:{action_policy_path}:{policy_version}"
         return hashlib.sha256(raw.encode()).hexdigest()
 
     def _compute_policy_version(self, autonomy_level: int) -> str:
