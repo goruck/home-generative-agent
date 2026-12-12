@@ -1212,10 +1212,6 @@ async def _stream_langgraph_to_ha(  # noqa: PLR0912
             node = metadata.get("langgraph_node") or event.get("name")
             event_type = event.get("event")
 
-            # Reset the per-turn flag at the start of each model call.
-            if node == "agent" and event_type == "on_chat_model_start":
-                text_streamed_in_turn = False
-
             if _reasoning_sent_apart(event) and (
                 held := think_filter.reasoning_separated()
             ):
@@ -1235,6 +1231,13 @@ async def _stream_langgraph_to_ha(  # noqa: PLR0912
                 if delta.get("content"):
                     text_streamed_in_turn = True
                 yield delta
+
+            # Reset the per-turn flag at the start of each model call, after
+            # the filter released what an abandoned call held (#1019): that
+            # text is the previous call's, and a non-streaming fallback's
+            # answer must still be sent below.
+            if node == "agent" and event_type == "on_chat_model_start":
+                text_streamed_in_turn = False
 
             # Non-streaming fallback: providers that don't emit on_chat_model_stream
             # only produce on_chat_model_start and on_chat_model_end — no chunks

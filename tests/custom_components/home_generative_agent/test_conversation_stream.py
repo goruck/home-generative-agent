@@ -1193,6 +1193,27 @@ async def test_a_failed_turn_releases_a_short_hold_and_drops_a_full_one() -> Non
 
 
 @pytest.mark.asyncio
+async def test_a_non_streaming_fallback_answers_after_an_abandoned_short_hold() -> None:
+    """The released text is the failed call's; the fallback's answer still goes out."""
+    events = _chunked_turn("Primary partial. ", model=_QWEN3_OLLAMA)[:-1]
+    events.extend(
+        [
+            {
+                "event": "on_chat_model_start",
+                "metadata": {"langgraph_node": "agent"},
+            },
+            {
+                "event": "on_chat_model_end",
+                "metadata": {"langgraph_node": "agent"},
+                "data": {"output": AIMessage(content="Fallback answer.")},
+            },
+        ]
+    )
+
+    assert await _contents(events) == ["Primary partial. ", "Fallback answer."]
+
+
+@pytest.mark.asyncio
 async def test_an_error_mid_turn_still_sends_a_short_holds_text() -> None:
     """The reply streamed before #1019 stays sent when the stream then fails."""
 
