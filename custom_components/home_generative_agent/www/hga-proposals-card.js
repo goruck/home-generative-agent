@@ -25,6 +25,11 @@ const HGA_PROPOSALS_I18N = {
     status: "Status",
     rule_id: "Rule ID",
     covered_rule: "Covered Rule",
+    threshold_rule_above: "Alerts when {sensor} is above {value}",
+    threshold_rule_below: "Alerts when {sensor} is below {value}",
+    threshold_only_night: "only at night",
+    threshold_only_away: "only when nobody is home",
+    threshold_only_home: "only when someone is home",
     rule_state: "Rule State",
     reason: "Reason",
     semantic_key: "Semantic Key",
@@ -109,6 +114,11 @@ const HGA_PROPOSALS_I18N = {
     status: "Stav",
     rule_id: "ID pravidla",
     covered_rule: "Pokryto pravidlem",
+    threshold_rule_above: "Upozorní, když {sensor} překročí {value}",
+    threshold_rule_below: "Upozorní, když {sensor} klesne pod {value}",
+    threshold_only_night: "jen v noci",
+    threshold_only_away: "jen když nikdo není doma",
+    threshold_only_home: "jen když je někdo doma",
     rule_state: "Stav pravidla",
     reason: "Důvod",
     semantic_key: "Sémantický klíč",
@@ -196,6 +206,11 @@ const HGA_PROPOSALS_I18N = {
     status: "状态",
     rule_id: "规则 ID",
     covered_rule: "已覆盖的规则",
+    threshold_rule_above: "当 {sensor} 高于 {value} 时提醒",
+    threshold_rule_below: "当 {sensor} 低于 {value} 时提醒",
+    threshold_only_night: "仅在夜间",
+    threshold_only_away: "仅在无人在家时",
+    threshold_only_home: "仅在有人在家时",
     rule_state: "规则状态",
     reason: "原因",
     semantic_key: "语义键",
@@ -374,6 +389,7 @@ class HgaProposalsCard extends HTMLElement {
         .meta { color: #666; font-size: 12px; overflow-wrap: anywhere; }
         .warn { color: #b45309; font-size: 12px; margin-top: 6px; }
         .note { color: #0f766e; font-size: 12px; margin-top: 6px; }
+        .rule { font-size: 13px; font-weight: 600; margin-top: 6px; }
         .row { display: flex; gap: 8px; margin-top: 8px; }
         .section { margin-top: 16px; }
         .section summary {
@@ -1567,6 +1583,7 @@ class HgaProposalsCard extends HTMLElement {
           <div class="meta">${this._t("candidate_id")}: ${this._esc(rec.candidate_id)}</div>
           <div class="meta">${this._t("rule_id")}: ${this._esc(rec.rule_id || "-")}</div>
           <div class="meta">${this._t("covered_rule")}: ${this._esc(rec.covered_rule_id || "-")}</div>
+          ${this._thresholdRuleLine(rec.threshold_rule)}
           ${
             isUnsupported
               ? `<div class="warn">${this._t("unsupported_warn")}</div>`
@@ -1800,6 +1817,46 @@ class HgaProposalsCard extends HTMLElement {
       text = text.replaceAll(`{${name}}`, () => String(value));
     }
     return text;
+  }
+
+  // What a threshold rule will check (#1157): the server reads the number and
+  // the side from the proposal's prose, so the user sees them before approving.
+  // Returns trusted markup; every value in it is escaped.
+  _thresholdRuleLine(reading) {
+    if (!reading || typeof reading !== "object") {
+      return "";
+    }
+    // Number(null) is 0: a missing threshold must not read as "above 0".
+    if (typeof reading.threshold !== "number") {
+      return "";
+    }
+    const threshold = reading.threshold;
+    if (!Number.isFinite(threshold)) {
+      return "";
+    }
+    const entityId = String(reading.sensor_entity_id || "");
+    const sensor = reading.sensor_name
+      ? `${reading.sensor_name} (${entityId})`
+      : entityId;
+    const unit = typeof reading.unit === "string" && reading.unit ? ` ${reading.unit}` : "";
+    const key =
+      reading.side === "below" ? "threshold_rule_below" : "threshold_rule_above";
+    const parts = [
+      this._t(key, {
+        sensor: this._esc(sensor),
+        value: this._esc(`${threshold}${unit}`),
+      }),
+    ];
+    if (reading.require_night) {
+      parts.push(this._t("threshold_only_night"));
+    }
+    if (reading.require_away) {
+      parts.push(this._t("threshold_only_away"));
+    }
+    if (reading.require_home) {
+      parts.push(this._t("threshold_only_home"));
+    }
+    return `<div class="rule">${parts.join(", ")}</div>`;
   }
 
   // Known status codes are translated; anything else is shown verbatim.

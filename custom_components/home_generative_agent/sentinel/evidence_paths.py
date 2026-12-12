@@ -495,6 +495,72 @@ def diurnal_class_entity_ids(candidate: object) -> frozenset[str]:
     )
 
 
+# What a threshold rule's sensor measures (#1157), as one fixed word: the
+# normalizer picks a freeze rule's severity by it and triage is told it. A
+# device class decides; without one, the entity ID's whole tokens do, and an
+# ID naming two kinds names none.
+_SENSOR_KIND_BY_CLASS: Final[dict[str, str]] = {
+    "temperature": "temperature",
+    "humidity": "humidity",
+    "moisture": "moisture",
+    "pressure": "pressure",
+    "atmospheric_pressure": "pressure",
+    "carbon_dioxide": "air_quality",
+    "carbon_monoxide": "air_quality",
+    "pm25": "air_quality",
+    "pm10": "air_quality",
+    "aqi": "air_quality",
+    "illuminance": "illuminance",
+    "power": "power",
+    "energy": "energy",
+}
+_SENSOR_KIND_BY_TOKEN: Final[dict[str, str]] = {
+    "temperature": "temperature",
+    "temp": "temperature",
+    "humidity": "humidity",
+    "moisture": "moisture",
+    "pressure": "pressure",
+    "co2": "air_quality",
+    "pm25": "air_quality",
+    "pm10": "air_quality",
+    "aqi": "air_quality",
+    "illuminance": "illuminance",
+    "lux": "illuminance",
+    "power": "power",
+    "watt": "power",
+    "watts": "power",
+    "energy": "energy",
+    "kwh": "energy",
+}
+_ID_TOKEN_SPLIT_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _kinds_named(text: str) -> set[str]:
+    """Return the sensor kinds whole tokens of *text* name."""
+    return {
+        _SENSOR_KIND_BY_TOKEN[token]
+        for token in _ID_TOKEN_SPLIT_RE.split(text.lower())
+        if token in _SENSOR_KIND_BY_TOKEN
+    }
+
+
+def threshold_sensor_kind(
+    entity_id: str, device_class: object = None, prose: str = ""
+) -> str | None:
+    """
+    Return what a threshold rule's sensor measures, or None when unclear.
+
+    The device class decides, then the entity ID. ``prose`` is the proposal's
+    wording, for a sensor whose ID names no kind at all (one named in the
+    home's language, with no class recorded): it counts only when it names
+    one kind. An ID naming two kinds is unclear, whatever the wording says.
+    """
+    if isinstance(device_class, str) and device_class in _SENSOR_KIND_BY_CLASS:
+        return _SENSOR_KIND_BY_CLASS[device_class]
+    kinds = _kinds_named(entity_id.split(".", 1)[-1]) or _kinds_named(prose)
+    return kinds.pop() if len(kinds) == 1 else None
+
+
 # Inactivity proposals ("no motion for 24 hours while away") ask to alert on
 # the *absence* of motion, but every motion template fires when motion is
 # detected (issues #1162, #1166). A refusal is the safe failure: the user
