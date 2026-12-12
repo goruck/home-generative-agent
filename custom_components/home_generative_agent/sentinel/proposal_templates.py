@@ -25,6 +25,7 @@ from .evidence_paths import (
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
     diurnal_class_entity_ids,
+    evidence_device_classes,
     has_derived_path,
     inactivity_route_exempt,
     is_derived_path,
@@ -35,6 +36,7 @@ from .evidence_paths import (
     network_posture_keys,
     night_signal,
     presence_signal,
+    threshold_sensor_kind,
     usable_environmental_class_entity_ids,
     usable_motion_class_entity_ids,
 )
@@ -1138,9 +1140,8 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     )
     if non_battery_sensor_ids and (power_signal or environmental_signal):
         # The low side is for environmental readings only (#958).
-        limit = _extract_threshold(
-            text, low_side=environmental_signal and not power_signal
-        )
+        environmental_rule = environmental_signal and not power_signal
+        limit = _extract_threshold(text, low_side=environmental_rule)
         threshold = None if limit is None else limit[0]
         # Prefer the sensor that carries the routing signal in its ID: a
         # candidate bundling a contextual sensor with the measurement sensor
@@ -1166,6 +1167,14 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         sensor_id = preferred_sensor_ids[0]
         if threshold is not None:
             default_rule_id = f"sensor_threshold_{sensor_id.replace('.', '_')}"
+            below = limit is not None and limit[1]
+            severity, suggested_actions = _threshold_rule_urgency(
+                sensor_id,
+                evidence_device_classes(candidate).get(sensor_id),
+                text,
+                environmental=environmental_rule,
+                below=below,
+            )
             return NormalizationResult(
                 normalized=NormalizedRule(
                     rule_id=_candidate_rule_id(candidate, default=default_rule_id),
@@ -1178,7 +1187,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                         "require_home": presence == "home",
                         # Only on a low-side rule, so a high-side rule's
                         # params stay what they were before #958.
-                        **({"below": True} if limit is not None and limit[1] else {}),
+                        **({"below": True} if below else {}),
                         # Only when the text names a power unit (#957); a
                         # rule without it compares in the sensor's own unit.
                         **(
@@ -1186,15 +1195,15 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                             if _has_power_energy_signal(sensor_id)
                             and not _is_cumulative_energy_sensor(sensor_id)
                             and limit is not None
-                            and not limit[1]
+                            and not below
                             and (power_unit := _threshold_power_unit(text))
                             else {}
                         ),
                     },
-                    severity="low",
+                    severity=severity,
                     confidence=float(candidate.get("confidence_hint", 0.7)),
                     is_sensitive=False,
-                    suggested_actions=["check_appliance"],
+                    suggested_actions=suggested_actions,
                 )
             )
         # No numeric threshold — fall back to a statistical detector.
@@ -2120,6 +2129,29 @@ def _has_staleness_signal(text: str) -> bool:
 
 def _has_multiple_signal(text: str) -> bool:
     return _contains_any(text, _MULTIPLE_TERMS)
+
+
+def _threshold_rule_urgency(
+    sensor_id: str,
+    device_class: str | None,
+    text: str,
+    *,
+    environmental: bool,
+    below: bool,
+) -> tuple[str, list[str]]:
+    """
+    Return a threshold rule's severity and suggested actions (#1157).
+
+    A power rule keeps what every threshold rule had: low, check the
+    appliance. An environmental rule asks to check the space, not a device.
+    A low-side temperature rule is a freeze warning and is medium, so quiet
+    hours, which hold back low alerts overnight, do not hold it back.
+    """
+    if not environmental:
+        return "low", ["check_appliance"]
+    kind = threshold_sensor_kind(sensor_id, device_class, text)
+    severity = "medium" if below and kind == "temperature" else "low"
+    return severity, ["check_environment"]
 
 
 def _has_power_energy_signal(text: str) -> bool:

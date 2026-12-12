@@ -27,6 +27,12 @@ Design constraints (from sentinel_plan.md §6, §7)
     the user set, and ``away_min``, how long everyone has been away rounded
     down to the threshold times a power of two (never below the threshold:
     the finding exists only once the wait is over).
+  - Only for a threshold finding (#1157): ``sensor_kind`` (a fixed word,
+    from the sensor's device class or entity ID), ``threshold_side``
+    (``above``/``below``), the rule's ``threshold`` in four significant
+    figures, the ``sensor_value`` in two, and ``sensor_unit`` when it is one
+    of a fixed set of unit words. A rule compared in watts (#957) shows both
+    figures in watts.
   - **Never** included: raw entity state values, attribute strings, area
     names, or free-form evidence text.
 * Output schema: ``decision`` (``notify``|``suppress``), ``reason_code``,
@@ -97,6 +103,9 @@ from custom_components.home_generative_agent.core.utils import (
     sentinel_calls_gated,
     wait_sentinel_call_gap,
 )
+from custom_components.home_generative_agent.sentinel.evidence_paths import (
+    threshold_sensor_kind,
+)
 from custom_components.home_generative_agent.sentinel.hvac_context import (
     hvac_explained_by,
     outdoor_reading,
@@ -110,6 +119,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     occurrence_key,
 )
 from custom_components.home_generative_agent.sentinel.power_units import (
+    is_power_unit,
     watts_per_unit,
 )
 from custom_components.home_generative_agent.sentinel.redaction import (
@@ -179,6 +189,12 @@ _ALLOWED_EVIDENCE_KEYS: frozenset[str] = frozenset(
         "battery_threshold_pct",
         # Plug left on while away only (#789).
         "away_min",
+        # Threshold findings only (#1157).
+        "sensor_kind",
+        "threshold_side",
+        "threshold",
+        "sensor_value",
+        "sensor_unit",
     }
 )
 
@@ -212,6 +228,11 @@ Rules:
 - away_min is at least how long everyone has been away, against the
   threshold_min the user set for a smart plug they asked to be told about.
   The wait is over: a listed plug still on in an empty home should be
+  notified.
+- A threshold finding gives the sensor_kind, the rule's threshold, its
+  threshold_side (above or below) and the sensor_value, in sensor_unit when
+  known. Judge how far past the threshold the value is and what that means
+  for this kind: a temperature below freezing can burst pipes, and should be
   notified.
 - If you are uncertain, default to "notify".
 - Return only the JSON object. Do not explain your reasoning."""
@@ -663,6 +684,87 @@ def _plug_away_time(finding: AnomalyFinding) -> list[str]:
     return lines
 
 
+# A threshold finding's figures (#1157). The triage answer is remembered for
+# the exact prompt, so the reading, which moves every poll, goes in two
+# significant figures; the threshold is fixed and keeps four.
+_READING_SIG_FIGS = 2
+_THRESHOLD_SIG_FIGS = 4
+_THRESHOLD_FIGURE_MAX = 1_000_000
+# Units a threshold finding may name, each as a fixed word. Any other unit is
+# left out, never passed through as text.
+_THRESHOLD_UNIT_WORDS: Mapping[str, str] = {
+    "°C": "C",
+    "°F": "F",
+    "K": "K",
+    "%": "pct",
+    "W": "W",
+    "kW": "kW",
+    "hPa": "hPa",
+    "mbar": "mbar",
+    "inHg": "inHg",
+    "kPa": "kPa",
+    "psi": "psi",
+    "ppm": "ppm",
+    "µg/m³": "ug_m3",
+    "lx": "lx",
+}
+
+
+def _significant(value: float, figures: int) -> str:
+    """Return *value* bounded and rounded to *figures* significant figures."""
+    bounded = max(-_THRESHOLD_FIGURE_MAX, min(_THRESHOLD_FIGURE_MAX, value))
+    if bounded == 0:
+        return "0"
+    rounded = round(bounded, figures - 1 - math.floor(math.log10(abs(bounded))))
+    return f"{rounded + 0.0:g}"
+
+
+def _threshold_reading(
+    finding: AnomalyFinding, snapshot: FullStateSnapshot
+) -> list[str]:
+    """Return a threshold finding's kind, side and figures as allowlisted lines."""
+    evidence = finding.evidence or {}
+    if evidence.get("template_id") != "sensor_threshold_condition":
+        return []
+    value = _finite_number(evidence.get("sensor_value"))
+    threshold = _finite_number(evidence.get("threshold"))
+    if value is None or threshold is None:
+        return []
+    sensor_id = str(evidence.get("sensor_entity_id") or "")
+    attributes: Mapping[str, Any] = next(
+        (
+            entity.get("attributes") or {}
+            for entity in snapshot.get("entities", [])
+            if entity.get("entity_id") == sensor_id
+        ),
+        {},
+    )
+    unit = attributes.get("unit_of_measurement")
+    threshold_unit = evidence.get("threshold_unit")
+    if isinstance(threshold_unit, str) and threshold_unit:
+        # The rule compared in watts (#957): show both figures in watts.
+        sensor_unit = evidence.get("sensor_unit")
+        threshold_factor = watts_per_unit(threshold_unit)
+        sensor_factor = (
+            watts_per_unit(sensor_unit) if is_power_unit(sensor_unit) else None
+        )
+        if threshold_factor is not None and sensor_factor is not None:
+            value *= sensor_factor
+            threshold *= threshold_factor
+            unit = "W"
+    lines: list[str] = []
+    kind = threshold_sensor_kind(sensor_id, attributes.get("device_class"))
+    if kind is not None:
+        lines.append(f"sensor_kind: {kind}")
+    side = "below" if evidence.get("below") is True else "above"
+    lines.append(f"threshold_side: {side}")
+    lines.append(f"threshold: {_significant(threshold, _THRESHOLD_SIG_FIGS)}")
+    lines.append(f"sensor_value: {_significant(value, _READING_SIG_FIGS)}")
+    if isinstance(unit, str) and unit in _THRESHOLD_UNIT_WORDS:
+        lines.append(f"sensor_unit: {_THRESHOLD_UNIT_WORDS[unit]}")
+    return lines
+
+
 def triage_memo_key(
     finding: AnomalyFinding, snapshot: FullStateSnapshot
 ) -> tuple[str, str]:
@@ -735,6 +837,10 @@ def _build_prompt(
 
     # How long a plug has been left on in an empty home (#789): numbers only.
     evidence_items.extend(_plug_away_time(finding))
+
+    # How far past its threshold a sensor is (#1157): a fixed kind word, the
+    # side, numbers and a fixed unit word, never sensor names.
+    evidence_items.extend(_threshold_reading(finding, snapshot))
 
     evidence_block = ""
     if evidence_items:

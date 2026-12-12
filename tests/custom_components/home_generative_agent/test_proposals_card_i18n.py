@@ -59,6 +59,9 @@ _INNER_HTML_KEYS = {
     "template_recorded",
     "active",
     "inactive",
+    "threshold_only_night",
+    "threshold_only_away",
+    "threshold_only_home",
 }
 
 _NODE_STUB = r"""
@@ -212,3 +215,71 @@ def test_card_language_resolution_and_fallbacks() -> None:
         "Kumulativní senzor energie (celkem kWh), nemůže se stát pravidlem",
         "už aktivní",
     ]
+
+
+def _reading(**overrides: object) -> dict[str, object]:
+    reading: dict[str, object] = {
+        "sensor_entity_id": "sensor.crawlspace_temperature",
+        "sensor_name": "Crawlspace Temperature",
+        "threshold": 3.0,
+        "side": "below",
+        "unit": "°C",
+        "require_night": False,
+        "require_away": True,
+        "require_home": False,
+        "severity": "medium",
+    }
+    reading.update(overrides)
+    return reading
+
+
+def test_card_shows_a_threshold_rules_reading() -> None:
+    """A pending threshold proposal says what its rule will check (#1157)."""
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_thresholdRuleLine", [_reading()]),
+            (
+                "_thresholdRuleLine",
+                [_reading(side="above", threshold=35, unit=None, require_away=False)],
+            ),
+            ("_thresholdRuleLine", [_reading(require_night=True, sensor_name=None)]),
+            ("_thresholdRuleLine", [None]),
+            ("_thresholdRuleLine", [_reading(threshold="abc")]),
+        ],
+    )
+    assert out["results"] == [
+        (
+            '<div class="rule">Alerts when Crawlspace Temperature '
+            "(sensor.crawlspace_temperature) is below 3 °C, only when nobody is home"
+            "</div>"
+        ),
+        (
+            '<div class="rule">Alerts when Crawlspace Temperature '
+            "(sensor.crawlspace_temperature) is above 35</div>"
+        ),
+        (
+            '<div class="rule">Alerts when sensor.crawlspace_temperature is below '
+            "3 °C, only at night, only when nobody is home</div>"
+        ),
+        "",
+        "",
+    ]
+
+
+def test_card_threshold_reading_escapes_names_and_units() -> None:
+    """A sensor's name is user text and goes into innerHTML escaped."""
+    out = _run_card(
+        {"language": "cs"},
+        [
+            (
+                "_thresholdRuleLine",
+                [_reading(sensor_name="<img src=x onerror=alert(1)>", unit="<b>")],
+            )
+        ],
+    )
+    line = out["results"][0]
+    assert "<img" not in line
+    assert "<b>" not in line
+    assert "&lt;img src=x onerror=alert(1)&gt;" in line
+    assert "klesne pod" in line

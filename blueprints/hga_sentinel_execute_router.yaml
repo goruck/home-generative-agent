@@ -24,6 +24,16 @@ blueprint:
         text:
           multiline: false
 
+    check_environment_script:
+      name: Script for check_environment (Optional)
+      description: >
+        Script entity_id called when suggested_actions includes check_environment
+        (a temperature, humidity or other room reading past a threshold).
+      default: ""
+      selector:
+        text:
+          multiline: false
+
     check_sensor_script:
       name: Script for check_sensor (Optional)
       description: Script entity_id called when suggested_actions includes check_sensor.
@@ -67,6 +77,7 @@ blueprint:
 variables:
   v_check_appliance_script: !input check_appliance_script
   v_check_camera_script: !input check_camera_script
+  v_check_environment_script: !input check_environment_script
   v_check_sensor_script: !input check_sensor_script
   v_close_entry_script: !input close_entry_script
   v_lock_entity_script: !input lock_entity_script
@@ -97,6 +108,15 @@ action:
               {{ 'check_camera' in v_suggested_actions and v_check_camera_script != '' }}
         sequence:
           - service: "{{ v_check_camera_script }}"
+            data:
+              sentinel_event: "{{ trigger.event.data }}"
+
+      - conditions:
+          - condition: template
+            value_template: >
+              {{ 'check_environment' in v_suggested_actions and v_check_environment_script != '' }}
+        sequence:
+          - service: "{{ v_check_environment_script }}"
             data:
               sentinel_event: "{{ trigger.event.data }}"
 

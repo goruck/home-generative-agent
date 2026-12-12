@@ -491,6 +491,7 @@ if TYPE_CHECKING:
 
     from .core.subentry_types import ModelProviderConfig
     from .sentinel.models import AnomalyFinding
+    from .sentinel.proposal_templates import NormalizedRule
 
 LOGGER = logging.getLogger(__name__)
 
@@ -1406,6 +1407,75 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     }
 
 
+def _threshold_rule_reading(
+    hass: HomeAssistant, normalized: NormalizedRule
+) -> dict[str, Any] | None:
+    """
+    Return what a threshold rule will check, for the card and preview (#1157).
+
+    The normalizer reads the number and the side from the proposal's prose,
+    which can be misread ("below 5 or above 30" gives a high-side rule at
+    30). Shown before approval, a wrong reading can be caught. None for any
+    other template.
+    """
+    if normalized.template_id != "sensor_threshold_condition":
+        return None
+    params = normalized.params
+    sensor_id = str(params.get("sensor_entity_id") or "")
+    state = hass.states.get(sensor_id) if sensor_id else None
+    # A threshold with a power unit is in that unit (#957); any other is
+    # compared in the sensor's own unit.
+    unit = params.get("threshold_unit") or (
+        state.attributes.get("unit_of_measurement") if state is not None else None
+    )
+    return {
+        "sensor_entity_id": sensor_id,
+        "sensor_name": state.name if state is not None else None,
+        "threshold": params.get("threshold"),
+        "side": "below" if params.get("below") is True else "above",
+        "unit": unit if isinstance(unit, str) and unit else None,
+        "require_night": bool(params.get("require_night")),
+        "require_away": bool(params.get("require_away")),
+        "require_home": bool(params.get("require_home")),
+        "severity": normalized.severity,
+    }
+
+
+def _pending_draft_threshold_reading(
+    hass: HomeAssistant, record: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Return a pending draft's threshold reading, as approval would read it."""
+    if record.get("status") in {"approved", "rejected", "covered_by_existing_rule"}:
+        return None
+    candidate = record.get("candidate")
+    if not isinstance(candidate, dict) or not candidate:
+        return None
+    # The same reading approval makes: sanitized, then normalized.
+    sanitized = sanitize_environmental_candidate(candidate)
+    normalized = explain_normalize_candidate(
+        sanitized if sanitized is not None else candidate
+    ).normalized
+    return None if normalized is None else _threshold_rule_reading(hass, normalized)
+
+
+def _proposal_records_for_display(
+    hass: HomeAssistant, records: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """
+    Return proposal records, each pending threshold draft with its reading.
+
+    Worked out on each read, not stored, since approval reads it afresh too;
+    the stored records are not changed (#1157).
+    """
+    shown: list[dict[str, Any]] = []
+    for record in records:
+        reading = _pending_draft_threshold_reading(hass, record)
+        shown.append(
+            record if reading is None else {**record, "threshold_rule": reading}
+        )
+    return shown
+
+
 async def _preview_rule_proposal(
     hass: HomeAssistant,
     entry: HGAConfigEntry,
@@ -1449,6 +1519,12 @@ async def _preview_rule_proposal(
         "candidate_id": candidate_id,
         "rule_id": normalized.rule_id,
         "template_id": normalized.template_id,
+        "severity": normalized.severity,
+        **(
+            {"threshold_rule": reading}
+            if (reading := _threshold_rule_reading(hass, normalized)) is not None
+            else {}
+        ),
         "would_trigger": bool(findings),
         "matching_entity_ids": matching_entity_ids,
         "findings": [finding.as_dict() for finding in findings],
@@ -5443,7 +5519,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         if proposal_store is None:
             return {"records": []}
         records = await proposal_store.async_get_latest(limit)
-        return {"records": records}
+        return {"records": _proposal_records_for_display(hass, records)}
 
     _register_entry_service(
         hass,

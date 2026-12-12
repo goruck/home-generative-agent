@@ -9,6 +9,7 @@ SYSTEM_PROMPT = (
     "disarm_alarm=disarm the alarm; close_entry=close a door or window; "
     "lock_entity=lock a door or device; charge_device=charge a phone or battery; "
     "check_appliance=check a running appliance; check_sensor=verify a sensor reading; "
+    "check_environment=check the room or space a reading comes from; "
     "turn_off_plug=turn off a smart plug left on.\n"
     "If evidence contains deviation_direction='below', the current value is LOWER than "
     "normal. If deviation_direction='above', the current value is HIGHER than normal. "
