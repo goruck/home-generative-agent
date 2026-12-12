@@ -1297,12 +1297,7 @@ Two more things hold only because the plug rule is the one rule with an action, 
 
 **Dead since #789 item 9:** the correlator keeps every finding that carries an action out of a group (`_kept_apart`, `sentinel/correlator.py`), so in `_dispatch_compound` `_run_actions`, `_ended` and `_ended_in_the_call` are never reached and `_nameable` is always true (`_record_action` and `_confirm` still run, with nothing to do). Nothing enforces this in `CompoundFinding.from_findings`; `_dispatch_compound` logs a warning if a constituent has an action. Remove the dead path, or keep it tested, when that file is next reworked.
 
-**Dry run, from the review of #789 step 5 (2026-12-05):** a dry run is counted (`SentinelEngine._count_dry_run`) before its alert is known to go out. When level 0 is set while the explanation runs, the push is dropped (`_abandon_for_silence`) but the count and the idempotency key stay, so the repeat reads `idempotency_duplicate` and the "would have run" line is never shown for that finding. Live execution is right to keep the count (the action ran); the dry run could give it back. The same holds when the notifier drops the push as a repeat (`async_notify` returns False), and no audit record carries the count's execution id on either path, so a slot of the hourly limit can be spent with nothing to account for it (Codex, step 6 review).
-
-**Dry run, from the review of #789 step 6 (2026-12-05):** gaps left open when the dry run was put in the settings form.
-- The repeat guard is a fixed wall-clock bucket (`SentinelExecutionService._compute_execution_id`, `int(time.time() / window)`), not a rolling window: the same finding at 12:14 and 12:16 gets two ids across a boundary and is counted twice. Cooldowns and the pending prompt hide it at default settings. Track an expiry per execution identity instead.
-- After the explanation is awaited, `_dispatch_item` re-reads only the level (`_is_passive`). A dry-run finding whose condition ended meanwhile (someone came home), or whose actions were stopped meanwhile, still goes out with its line. Live re-checks inside the call; the dry run has no call. Re-check `_ended` and `actions_stopped` before `async_notify` and drop the line.
-- A notify call that raises (a removed or renamed notify service) leaves the full-text record with the dry-run line, and the count, but `_note_dry_run_sent` is never reached, so the plug is not held back and the record repeats each time its prompt ends (review of the once-per-trip dry run, 2026-12-06). It fails toward repeating. Note the plug when the record was kept.
+**Dry run:** the gaps found in the reviews of #789 steps 5 and 6 and of the once-per-trip dry run are tracked in [#1194](https://github.com/goruck/home-generative-agent/issues/1194).
 
 **Tests not written:** the early record and its completion in `_dispatch_compound` (constituent reasons, `named_anomaly_ids`, a stop during a grouped push) are covered only through the shared helpers; `AuditStore.async_complete_action_record` on a closed or refusing store.
 
@@ -1406,7 +1401,6 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 - An Undo on the first push reverses the second action. The Undo button carries only the anomaly id, and `AuditStore.action_record` returns the newest action record for it; `undo_allowed` and the `last_changed` check pass against the newer record, and `leave_on` then exempts the plug for the rest of the trip.
 - A plug the user switched back on by hand is turned off again after the short cooldown, each time. Only Undo calls `leave_on`. A second action inside the tumbling idempotency window (`_compute_execution_id(anomaly_id, ...)`) is refused as `idempotency_duplicate`, so that alert has no action and no line saying why.
-- Visible in the dry run today: with the per-entity cooldown set below the idempotency window (15 minutes by default), the re-alert of a plug switched on again falls in the same window as the first one, and its dry-run line says the action would not have run (`idempotency_duplicate`).
 - The newer push replaces the older one's pending finding (`ActionHandler.register_finding`) and, on the phone, its notification (same tag); a False Alarm or snooze tapped on the older push applies to the newer one, and a False Alarm (`renew_prompt`) silences the new event too.
 
 **Why:** Codex and Claude edge-case audit on the plug re-alert change (#789, Andy's beta.2 test 3b), 2026-12-08. Latent: automatic actions are forced off, and the dry run turns nothing off.
@@ -1624,20 +1618,6 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 **Effort:** S
 **Priority:** P3
 **Depends on:** None
-
-### The notice that triage keeps failing outlives a switch to autonomy level 0
-
-**What:** Triage's Repairs notice (#1188, `core/discovery_guard.py`) clears after a run in which the model decides on a finding, or at setup when triage or Sentinel is off. Triage runs only at autonomy level 1 or higher, and the level can be lowered at runtime (**Set sentinel autonomy level**, or an override) without a reload. A notice raised before that stays up, saying triage keeps failing while triage is not running at all. The count also starts over when Home Assistant restarts, as discovery's does, and a quiet home makes few runs with a triage call.
-
-**Why:** Found writing #1188 (2026-12-11). Not reproduced; the notice is accurate when it was raised, and the user who lowered the level knows triage is off.
-
-**How to apply:** Clear triage's notice (`async_clear_triage_issue`) where the engine applies a level below 1, and leave the record so a raised level picks the count up again.
-
-**Effort:** S
-**Priority:** P3
-**Depends on:** None
-
----
 
 ### About a fifth of discovery cycles are thrown away as "not valid JSON", and the log hides why
 
@@ -1876,22 +1856,6 @@ That satisfies all three cases at once: different devices with identical prose s
 
 ---
 
-### sensor_threshold_condition rule keys never cover their candidates
-
-**What:** `rule_semantic_key` for `sensor_threshold_condition` emits a 4-field key (`predicate=power_threshold`, no night/home/template fields) while candidates key 7 fields with `predicate=power_anomaly` plus preserved context — `rule_key_covers_candidate_key` is structurally always False (equality fails, no `|template=` strip, field-count mismatch). After approval the LLM hint gap reopens and only the 200-record history filter backstops re-proposals; context variants ("above 1000 at night" vs "while nobody is home") also mint distinct candidate keys and can pile up as pending cards.
-
-**Why:** Pre-existing shape shared with power thresholds (accepted base parity in the #540/#541 ships), but the #541 environmental prompt explicitly encourages threshold candidates for dangerous extremes, materially increasing incidence. Confirmed by ship red-team review (2026-08-11, reproduced); docs/sentinel.md discloses the residual.
-
-The low side (#958) no longer has this gap: a low-side candidate keys `predicate=power_threshold_below` with its context and its rule keys the same way. The high side keeps the short key described here.
-
-**How to apply:** Do for the high side what the low side does. Emit a `power_threshold` candidate predicate when the statistical leg detects threshold prose, and teach `rule_key_covers_candidate_key` to strip context for `power_threshold` rule keys the way it does for `|template=` keys — with a re-proposal-expectation note for existing pending threshold candidates whose keys migrate.
-
-**Effort:** M
-**Priority:** P2
-**Depends on:** v3.28.0
-
----
-
 ### Per-device-class budget for the discovery snapshot entity cap
 
 **What:** The reduced snapshot's `_MAX_ENTITIES=100` cap has no per-class slices. v3.28.0 stops environmental sensors from systematically outranking idle security entities (their recency bonus is zeroed), but score ties still evict alphabetically — a large enough env/power fleet can still push closed doors and locked locks out of the snapshot, and with them out of `baseline_ready_entities` gap analysis.
@@ -1902,34 +1866,6 @@ The low side (#958) no longer has this gap: a low-side candidate keys `predicate
 
 **Effort:** M
 **Priority:** P3
-**Depends on:** v3.28.0
-
----
-
-### Expose unit_of_measurement to the discovery model for threshold proposals
-
-**What:** The reduced snapshot exposes device_class and the rounded state but drops `unit_of_measurement`, while the #541 prompt encourages absolute environmental thresholds ("above 95") — the model cannot distinguish °C from °F or hPa from inHg, and the evaluator compares the proposed number directly against the raw state without conversion. Unit-blind threshold proposals are approval-gated (the card shows the threshold and entity), but the model is guessing.
-
-**Why:** Codex adversarial review during the #541 ship (2026-08-11). Adding a `unit` field to reduced env entities is cheap in tokens but touches the snapshot contract, grouping semantics, and budget tests — deferred rather than slipped into the ship.
-
-**How to apply:** Include `unit` (from `attributes.unit_of_measurement`) on reduced entities for measurement device classes, teach the prompt to cite it, and consider including the unit in the grouping key so mixed-unit same-area sensors don't share a group.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** v3.28.0
-
----
-
-### Approval-time validation for statistical/threshold rule targets
-
-**What:** Battery approvals validate each cited sensor against live state (`_is_battery_like_state`) and motion approvals resolve prose IDs against the registry, but promoting a baseline_deviation / time_of_day_anomaly / sensor_threshold_condition candidate registers whatever `sensor.*` ID the LLM cited — a hallucinated ID becomes a permanently silent rule, and a real-but-unrelated numeric sensor becomes a wrong rule.
-
-**Why:** Codex adversarial review during the #541 ship (2026-08-11). Advisory-only impact (no actuation), and the signal-preferring target selection shipped in v3.28.0 reduces the wrong-sensor shape, but inert monitoring presented as coverage is the same honesty problem the dead-unavailable-rules TODO tracks.
-
-**How to apply:** In the promote flow's approval path, resolve the target entity against live states and require a numeric reading (and, when metadata exists, a measurement-class device_class/unit) before registering; refuse with `entities_unresolved`/`not_numeric_sensor` reason codes mirroring the battery gate's shape.
-
-**Effort:** M
-**Priority:** P2
 **Depends on:** v3.28.0
 
 ---
