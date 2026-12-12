@@ -383,7 +383,8 @@ class SentinelNotifier:
         # Per-finding cooldown: suppress if the same anomaly fired recently.
         # High-severity always bypasses so security events are never silenced,
         # and so does a push saying what Sentinel did: an action is never
-        # taken with nothing said (#789).
+        # taken with nothing said (#789). A dry run's line too, so it is
+        # shown when live execution's would be (#1194).
         if severity != "high":
             # A new event of the same anomaly (a plug switched on again) is
             # not a repeat of the push already sent (#789).
@@ -391,6 +392,7 @@ class SentinelNotifier:
             last_fired = self._cooldown_times.get(repeat_key)
             if (
                 not action_line
+                and not canary_line
                 and last_fired is not None
                 and (now_dt - last_fired).total_seconds() < _FINDING_COOLDOWN_SECS
             ):

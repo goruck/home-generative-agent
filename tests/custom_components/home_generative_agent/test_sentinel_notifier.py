@@ -1558,6 +1558,27 @@ async def test_a_push_saying_what_sentinel_did_is_sent_inside_the_repeat_window(
 
 
 @pytest.mark.asyncio
+async def test_a_dry_run_line_is_sent_inside_the_repeat_window() -> None:
+    """Shown when live execution's line would be, not held for 30 min (#1194)."""
+    options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}
+    notifier, hass, _suppression, _action_handler = _make_notifier(options)
+    snapshot = _minimal_snapshot()
+
+    f = _finding_with_severity("medium", anomaly_id="plug_dry")
+    await notifier.async_notify(f, snapshot, "Dryer on, nobody home.")  # type: ignore[arg-type]
+    second = await notifier.async_notify(
+        f,
+        snapshot,  # type: ignore[arg-type]
+        "Dryer on, nobody home.",
+        canary_line="Dry run: Sentinel would have run switch.turn_off on Dryer.",
+    )
+
+    assert second is True
+    assert len(hass.services.calls) == 2
+    assert "Dry run" in hass.services.calls[-1]["data"]["message"]
+
+
+@pytest.mark.asyncio
 async def test_async_notify_cooldown_allows_after_expiry() -> None:
     """Notification fires again once the cooldown entry expires."""
     options = {CONF_NOTIFY_SERVICE: "notify.mobile_app_phone"}

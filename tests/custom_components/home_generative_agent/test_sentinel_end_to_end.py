@@ -40,6 +40,9 @@ from custom_components.home_generative_agent.sentinel.models import (
 from custom_components.home_generative_agent.sentinel.notifier import (
     MAX_ALSO_LINE_CHARS,
 )
+from custom_components.home_generative_agent.sentinel.rules.plug_on_while_away import (
+    PlugOnWhileAwayRule,
+)
 from custom_components.home_generative_agent.sentinel.suppression import (
     SUPPRESSION_REASON_TRIAGE_SUPPRESSED,
     SuppressionManager,
@@ -720,10 +723,10 @@ async def test_stopped_actions_are_left_to_the_user(
 
 
 @pytest.mark.asyncio
-async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
+async def test_a_dry_run_line_shown_by_a_stopping_engine_still_counts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its counts are shared with the engine that replaced it."""
+    """Counted once shown: the engine that replaced it shares the counts (#1194)."""
     engine, _hass = _make_ae_engine(monkeypatch)
     result = MagicMock(execution_id="exec-1", idempotency_key="key-1")
     counts = cast("Any", engine)._execution_service._states.live
@@ -733,10 +736,8 @@ async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
     assert counts.recent_action_times == []
     cast("Any", engine)._stopped = True
     cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
-    assert counts.recent_action_times == []
-    cast("Any", engine)._stopped = False
-    cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=True)
     assert len(counts.recent_action_times) == 1
+    assert set(counts.idempotency_seen) == {"key-1"}
 
 
 @pytest.mark.asyncio
@@ -1236,21 +1237,26 @@ async def test_a_dry_run_is_not_judged_again_after_the_explanation(
     look once the explanation is done (#1194).
     """
     engine, notifier, _audit = _dry_run_engine(monkeypatch)
-    ended = MagicMock(return_value=False)
+    state = {"ended": False, "stopped": False}
+
+    async def _ended_and_stopped_meanwhile(_outcome: object) -> None:
+        state["ended"] = state["stopped"] = True
 
     with (
         patch.object(
             engine._execution_service, "evaluate_canary", return_value=_would_run()
         ),
-        patch.object(engine, "_ended", ended),
+        patch.object(engine, "_ended", lambda _finding: state["ended"]),
+        patch.object(engine, "actions_stopped", lambda: state["stopped"]),
+        patch.object(engine, "_confirm", _ended_and_stopped_meanwhile),
     ):
         delivered = await _dispatch_triaged(
             engine, _dry_run_finding(), datetime.now(UTC)
         )
 
     assert delivered is True
-    ended.assert_called_once()
     assert notifier.calls[0]["canary_line"]
+    assert len(_dry_run_counts(engine).recent_action_times) == 1
 
 
 async def test_a_dry_run_silenced_by_level_zero_counts_nothing(
@@ -1307,6 +1313,97 @@ async def test_a_shown_dry_run_line_keeps_its_count(
     assert notifier.calls[0]["canary_line"]
     assert len(_dry_run_counts(engine).recent_action_times) == 1
     assert set(_dry_run_counts(engine).idempotency_seen) == {"key-1"}
+
+
+@pytest.mark.parametrize(
+    ("outcome", "record_kept", "alerted"),
+    [(True, False, 1), (False, False, 0), ("raise", True, 1), ("raise", False, 0)],
+)
+async def test_a_plug_is_noted_as_alerted_only_when_its_alert_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: object,
+    record_kept: bool,  # noqa: FBT001
+    alerted: int,
+) -> None:
+    """A dropped alert leaves the plug owed; a kept record counts as shown."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _notify(*_args: Any, **_kwargs: Any) -> object:
+        notifier.last_record_kept = record_kept
+        if outcome == "raise":
+            msg = "notify.removed_phone not found"
+            raise RuntimeError(msg)
+        return outcome
+
+    notifier.async_notify = _notify
+    note_alerted = MagicMock()
+    finding = replace(_dry_run_finding(), type=PlugOnWhileAwayRule.rule_id)
+
+    send = engine._send_notice(
+        finding,
+        _make_snapshot(),
+        "Dryer on, nobody home.",
+        _would_run(),
+        datetime.now(UTC),
+        canary_would_execute=True,
+        action_outcome=None,
+    )
+    with (
+        patch.object(engine, "_note_dry_run_sent", MagicMock()),
+        patch.object(engine._plug_rule, "note_alerted", note_alerted),
+    ):
+        if outcome == "raise":
+            with pytest.raises(RuntimeError):
+                await send
+        else:
+            await send
+
+    assert note_alerted.call_count == alerted
+    assert len(_dry_run_counts(engine).recent_action_times) == alerted
+
+
+@pytest.mark.parametrize(
+    ("outcome", "record_kept", "counted"),
+    [(True, False, 1), (False, False, 0), ("raise", True, 1), ("raise", False, 0)],
+)
+async def test_a_grouped_dry_run_counts_only_what_was_shown(
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: object,
+    record_kept: bool,  # noqa: FBT001
+    counted: int,
+) -> None:
+    """The grouped path counts as a single finding does (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _notify(*_args: Any, **_kwargs: Any) -> object:
+        notifier.last_record_kept = record_kept
+        if outcome == "raise":
+            msg = "notify.removed_phone not found"
+            raise RuntimeError(msg)
+        return outcome
+
+    notifier.async_notify = _notify
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        dispatch = engine._dispatch_compound(
+            CompoundFinding.from_findings([_dry_run_finding()]),
+            _make_snapshot(),
+            datetime.now(UTC),
+            timedelta(0),
+            timedelta(0),
+            False,  # noqa: FBT003
+        )
+        if outcome == "raise":
+            with pytest.raises(RuntimeError):
+                await dispatch
+        else:
+            await dispatch
+
+    counts = _dry_run_counts(engine)
+    assert len(counts.recent_action_times) == counted
+    assert set(counts.idempotency_seen) == ({"key-1"} if counted else set())
 
 
 @pytest.mark.parametrize("record_kept", [True, False])

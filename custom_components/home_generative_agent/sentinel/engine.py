@@ -1879,14 +1879,11 @@ class SentinelEngine:
         the notifier dropping a repeat, a reload cancelling the run) must
         not spend a slot or mark its re-alert a repeat (#1194). A run
         dispatches its findings one at a time, so the next one is still
-        judged with this one counted. Not from a run that outlived stop():
-        the counts are shared with the engine that replaced this one.
+        judged with this one counted. Also from a run that outlived stop():
+        its line was shown, and the engine that replaced this one shares the
+        counts, so it must see it.
         """
-        if (
-            would_execute
-            and exec_result.idempotency_key is not None
-            and not self._stopping("dry-run count")
-        ):
+        if would_execute and exec_result.idempotency_key is not None:
             self._execution_service.commit_auto_execute(
                 exec_result.idempotency_key, now
             )
@@ -4010,7 +4007,7 @@ class SentinelEngine:
         )
         return True
 
-    async def _dispatch_compound(  # noqa: PLR0912, PLR0913
+    async def _dispatch_compound(  # noqa: PLR0912, PLR0913, PLR0915
         self,
         compound: CompoundFinding,
         snapshot: FullStateSnapshot,
@@ -4274,17 +4271,26 @@ class SentinelEngine:
                     exec_result.execution_id, recorded=recorded
                 ),
             )
-        sent = await self._notifier.async_notify(
-            best,
-            snapshot,
-            explanation,
-            also_line=also_line,
-            **self._notice_kwargs(
+        try:
+            sent = await self._notifier.async_notify(
                 best,
-                canary_would_execute=canary_would_execute,
-                action_outcome=action_outcome,
-            ),
-        )
+                snapshot,
+                explanation,
+                also_line=also_line,
+                **self._notice_kwargs(
+                    best,
+                    canary_would_execute=canary_would_execute,
+                    action_outcome=action_outcome,
+                ),
+            )
+        except Exception:
+            # Shown in the full-text record although the push failed, as for
+            # a single finding (see _send_notice).
+            if self._notifier.last_record_kept:
+                self._count_dry_run(
+                    exec_result, now, would_execute=canary_would_execute
+                )
+            raise
         # Counted once shown, as for a single finding (#1194).
         if sent is not False:
             self._count_dry_run(exec_result, now, would_execute=canary_would_execute)
