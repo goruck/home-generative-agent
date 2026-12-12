@@ -400,30 +400,6 @@ def test_a_plug_switched_on_again_is_not_a_repeat_of_its_first_alert() -> None:
     assert result.idempotency_key != allowed.idempotency_key
 
 
-def test_a_released_count_gives_back_its_slot_and_its_key() -> None:
-    """A dry run whose line was never shown holds nothing against the next."""
-    opts = {**_FULL_OPTIONS, CONF_SENTINEL_AUTO_EXECUTE_MAX_ACTIONS_PER_HOUR: 1}
-    svc = SentinelExecutionService(opts)
-    snapshot = _make_snapshot(last_changed="2025-01-01T00:59:50+00:00")
-    finding = _make_finding(
-        anomaly_id="given_back", suggested_actions=["light.turn_off"]
-    )
-    first = svc.evaluate_canary(finding, snapshot, 2, _NOW)
-    key = cast("str", first.idempotency_key)
-    svc.commit_auto_execute(key, _NOW)
-    assert svc.evaluate_canary(finding, snapshot, 2, _NOW).block_reason == (
-        "rate_limit_exceeded"
-    )
-
-    svc.release_auto_execute(key, _NOW)
-
-    assert svc.evaluate_canary(finding, snapshot, 2, _NOW).block_reason is None
-    assert not svc._idempotency_seen
-    assert svc._recent_action_times == []
-    # A second release finds nothing and changes nothing.
-    svc.release_auto_execute(key, _NOW)
-
-
 @pytest.mark.parametrize("window", [0, -5, None, "soon"])
 def test_an_unusable_window_setting_does_not_break_the_gate(window: object) -> None:
     """A hand-edited window of 0 divided by zero; the finding was never sent."""

@@ -632,6 +632,42 @@ async def test_persistent_record_written_when_push_service_is_missing() -> None:
 
     assert [c["domain"] for c in hass.services.calls] == ["persistent_notification"]
     assert hass.services.calls[0]["data"]["message"] == _LONG_EXPLANATION
+    # The engine reads this to know the alert was still shown (#1194).
+    assert notifier.last_record_kept is True
+
+
+@pytest.mark.asyncio
+async def test_a_failed_record_or_no_record_is_not_reported_as_kept() -> None:
+    """last_record_kept is False when the record failed or was never made."""
+    options = {
+        CONF_NOTIFY_SERVICE: "notify.mobile_app_gone",
+        CONF_SENTINEL_PERSISTENT_RECORD: True,
+    }
+    notifier, hass, _suppression, _action_handler = _make_notifier(options)
+
+    async def _call(
+        domain: str, service: str, data: dict[str, Any] | None = None, **kwargs: Any
+    ) -> None:
+        del data, kwargs
+        raise ServiceNotFound(domain, service)
+
+    hass.services.async_call = _call  # type: ignore[method-assign]
+    notifier.last_record_kept = True  # left over from an earlier call
+
+    with pytest.raises(ServiceNotFound):
+        await notifier.async_notify(
+            _finding(anomaly_id="gone2"),
+            _minimal_snapshot(),  # type: ignore[arg-type]
+            _LONG_EXPLANATION,
+        )
+
+    assert notifier.last_record_kept is False
+
+    # Off by default: a later alert makes no record and says so.
+    plain, _hass, _s, _a = _make_notifier({CONF_NOTIFY_SERVICE: "notify.phone"})
+    plain.last_record_kept = True
+    await plain.async_notify(_finding(), _minimal_snapshot(), "Text.")  # type: ignore[arg-type]
+    assert plain.last_record_kept is False
 
 
 @pytest.mark.asyncio

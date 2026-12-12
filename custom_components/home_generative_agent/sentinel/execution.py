@@ -305,20 +305,6 @@ class SentinelExecutionService:
             "Recorded auto-execute completion (idempotency_key=%s).", idempotency_key
         )
 
-    def release_auto_execute(self, idempotency_key: str, now: datetime) -> None:
-        """
-        Give back a dry-run count whose alert never went out (#1194).
-
-        The dry run counts where live execution would have acted, before the
-        push. When the push is then not sent (level 0 set meanwhile, the
-        condition ended, the stop pressed, the notifier dropped it), nobody
-        saw the line: the hour's limit and the repeat guard must not hold
-        that against the next one. *now* is the time it was counted with.
-        """
-        self._idempotency_seen.pop(idempotency_key, None)
-        if now in self._recent_action_times:
-            self._recent_action_times.remove(now)
-
     def evaluate_canary(  # noqa: PLR0911
         self,
         finding: AnomalyFinding,
