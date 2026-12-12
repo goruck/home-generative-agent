@@ -467,6 +467,7 @@ from .sentinel.evidence_paths import (
 from .sentinel.network_audit import empty_report as empty_network_audit_report
 from .sentinel.network_inventory import NetworkInventory
 from .sentinel.notifier import SentinelNotifier
+from .sentinel.power_units import is_power_unit
 from .sentinel.proposal_store import ProposalStore
 from .sentinel.proposal_templates import explain_normalize_candidate
 from .sentinel.pseudonymizer import (
@@ -1423,15 +1424,26 @@ def _threshold_rule_reading(
     params = normalized.params
     sensor_id = str(params.get("sensor_entity_id") or "")
     state = hass.states.get(sensor_id) if sensor_id else None
-    # A threshold with a power unit is in that unit (#957); any other is
-    # compared in the sensor's own unit.
-    unit = params.get("threshold_unit") or (
+    threshold = params.get("threshold")
+    if not isinstance(threshold, (int, float)) or not math.isfinite(threshold):
+        # The rule could never fire, and JSON would show the number as null.
+        return None
+    sensor_unit = (
         state.attributes.get("unit_of_measurement") if state is not None else None
+    )
+    # As the evaluator compares (#957): in the threshold's power unit only when
+    # the sensor reports a power unit, otherwise number against number in the
+    # sensor's own unit.
+    threshold_unit = params.get("threshold_unit")
+    unit = (
+        threshold_unit
+        if threshold_unit and (state is None or is_power_unit(sensor_unit))
+        else sensor_unit
     )
     return {
         "sensor_entity_id": sensor_id,
         "sensor_name": state.name if state is not None else None,
-        "threshold": params.get("threshold"),
+        "threshold": threshold,
         "side": "below" if params.get("below") is True else "above",
         "unit": unit if isinstance(unit, str) and unit else None,
         "require_night": bool(params.get("require_night")),

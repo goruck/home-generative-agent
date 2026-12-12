@@ -611,3 +611,59 @@ async def test_a_draft_the_normalizer_cannot_read_does_not_fail_the_list(
     pending = _record("draft", "Crawlspace temperature drops below 3.")
 
     assert _hga._proposal_records_for_display(hass, [pending]) == [pending]
+
+
+# ---------------------------------------------------------------------------
+# Review of #1157, second pass
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reading", "params", "threshold", "value"),
+    [
+        # Rounded to the nearest, both read 1000.
+        ("1000.4", {"threshold": 1000.5, "below": True}, "1001", "1000"),
+        # Rounded to the nearest, both read 100.
+        ("99.998", {"threshold": 99.996}, "99.99", "100"),
+    ],
+)
+def test_the_threshold_and_reading_never_print_equal(
+    reading: str, params: dict[str, object], threshold: str, value: str
+) -> None:
+    snapshot = _snapshot(reading)
+    finding = _finding(snapshot, _rule(params))
+
+    lines = _evidence_lines(_build_prompt(finding, snapshot))
+
+    assert f"threshold: {threshold}" in lines
+    assert f"sensor_value: {value}" in lines
+
+
+@pytest.mark.parametrize("micro", ["\u03bc", "\u00b5"])
+def test_a_particulate_unit_is_named(micro: str) -> None:
+    """Home Assistant writes the Greek mu; some sensors the micro sign."""
+    snapshot = _snapshot(
+        "40",
+        attributes={"device_class": "pm25", "unit_of_measurement": f"{micro}g/m\u00b3"},
+    )
+    finding = _finding(snapshot, _rule({"threshold": 35.0}))
+
+    lines = _evidence_lines(_build_prompt(finding, snapshot))
+
+    assert "sensor_unit: ug_m3" in lines
+    assert "sensor_kind: air_quality" in lines
+
+
+@pytest.mark.asyncio
+async def test_a_power_threshold_on_a_sensor_without_a_power_unit_shows_its_unit(
+    hass: HomeAssistant,
+) -> None:
+    """The evaluator compares it number against number (#957), so does the card."""
+    hass.states.async_set("sensor.washer_power", "900", {"unit_of_measurement": "VA"})
+    candidate = _candidate("Washer power above 2000 W.", "sensor.washer_power")
+
+    shown = _hga._proposal_records_for_display(
+        hass, [{"candidate_id": "w", "candidate": candidate, "status": "draft"}]
+    )
+
+    assert shown[0]["threshold_rule"]["unit"] == "VA"

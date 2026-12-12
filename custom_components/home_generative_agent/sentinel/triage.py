@@ -707,7 +707,14 @@ _THRESHOLD_UNIT_WORDS: Mapping[str, str] = {
     "kPa": "kPa",
     "psi": "psi",
     "ppm": "ppm",
-    "µg/m³": "ug_m3",
+    # Home Assistant writes the Greek mu (U+03BC); the micro sign (U+00B5)
+    # is kept for sensors that use it.
+    "\u03bcg/m\u00b3": "ug_m3",
+    "\u00b5g/m\u00b3": "ug_m3",
+    "mg/m\u00b3": "mg_m3",
+    "Pa": "Pa",
+    "bar": "bar",
+    "mmHg": "mmHg",
     "lx": "lx",
 }
 
@@ -766,7 +773,13 @@ def _threshold_reading(
         lines.append(f"sensor_kind: {kind}")
     side = "below" if evidence.get("below") is True else "above"
     lines.append(f"threshold_side: {side}")
-    lines.append(f"threshold: {_significant(threshold, _THRESHOLD_SIG_FIGS)}")
+    # The threshold is rounded the other way, toward the side that does not
+    # fire, so the two figures never print equal: 1000.5 and 1000.4 below it
+    # would both read 1000.
+    toward_quiet = ROUND_CEILING if side == "below" else ROUND_FLOOR
+    lines.append(
+        f"threshold: {_significant(threshold, _THRESHOLD_SIG_FIGS, toward_quiet)}"
+    )
     # The reading is rounded away from the threshold, never toward it: it is
     # past the threshold or there is no finding, and 31.6 under a 32 freeze
     # limit shown as 32 reads as not crossed, which invites a suppress that

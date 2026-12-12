@@ -1826,7 +1826,11 @@ class HgaProposalsCard extends HTMLElement {
     if (!reading || typeof reading !== "object") {
       return "";
     }
-    const threshold = Number(reading.threshold);
+    // Number(null) is 0: a missing threshold must not read as "above 0".
+    if (typeof reading.threshold !== "number") {
+      return "";
+    }
+    const threshold = reading.threshold;
     if (!Number.isFinite(threshold)) {
       return "";
     }

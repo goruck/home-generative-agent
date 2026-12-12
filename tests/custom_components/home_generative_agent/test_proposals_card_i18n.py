@@ -246,6 +246,8 @@ def test_card_shows_a_threshold_rules_reading() -> None:
             ("_thresholdRuleLine", [_reading(require_night=True, sensor_name=None)]),
             ("_thresholdRuleLine", [None]),
             ("_thresholdRuleLine", [_reading(threshold="abc")]),
+            # Number(null) is 0; a missing threshold is not "above 0".
+            ("_thresholdRuleLine", [_reading(threshold=None)]),
         ],
     )
     assert out["results"] == [
@@ -262,6 +264,7 @@ def test_card_shows_a_threshold_rules_reading() -> None:
             '<div class="rule">Alerts when sensor.crawlspace_temperature is below '
             "3 °C, only at night, only when nobody is home</div>"
         ),
+        "",
         "",
         "",
     ]
