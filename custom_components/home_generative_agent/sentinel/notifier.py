@@ -236,6 +236,10 @@ class SentinelNotifier:
         # Per-finding cooldown: occurrence key (the anomaly id, plus any new
         # event of it) -> time of last dispatch.
         self._cooldown_times: dict[str, datetime] = {}
+        # True once the last async_notify call kept the alert's full-text
+        # record (#922). Read by the engine when the push itself then raised:
+        # the record is the copy the user can still see (#1194).
+        self.last_record_kept = False
         # Daily digest time-change unsubscribe handle.
         self._digest_unsub: Callable[[], None] | None = None
         # Set by stop(); see the batching branch of async_notify.
@@ -346,6 +350,7 @@ class SentinelNotifier:
         it as reaching the user. True when it was sent or held for the next
         batch; a batch still held when ``stop`` runs is sent then.
         """
+        self.last_record_kept = False
         # Register finding with the action handler so execute/handoff work.
         self._action_handler.register_finding(finding)
 
@@ -463,7 +468,9 @@ class SentinelNotifier:
                 # here even with blocking=False, and then the record is the
                 # only copy of the alert (#922). The record is a side copy, so
                 # its own failure never stops the push.
-                await self._async_keep_record(finding, title, persistent_msg)
+                self.last_record_kept = await self._async_keep_record(
+                    finding, title, persistent_msg
+                )
             LOGGER.debug("Sending sentinel notification via %s.", target_service)
             await self._hass.services.async_call(domain, service, data, blocking=False)
         else:
@@ -496,7 +503,7 @@ class SentinelNotifier:
 
     async def _async_keep_record(
         self, finding: AnomalyFinding, title: str, message: str
-    ) -> None:
+    ) -> bool:
         """Create *finding*'s full-text record (#922); a failure only warns."""
         try:
             await self._async_create_record(finding, title, message)
@@ -507,6 +514,8 @@ class SentinelNotifier:
                 finding.anomaly_id,
                 type(err).__name__,
             )
+            return False
+        return True
 
     async def _async_create_record(
         self, finding: AnomalyFinding, title: str, message: str

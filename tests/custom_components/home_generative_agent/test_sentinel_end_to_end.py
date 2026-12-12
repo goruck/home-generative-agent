@@ -104,6 +104,7 @@ class DummyNotifier:
 
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.last_record_kept = False
 
     async def async_notify(  # type: ignore[no-untyped-def]
         self,
@@ -724,7 +725,7 @@ async def test_a_run_that_outlived_the_stop_counts_no_dry_run(
 ) -> None:
     """Its counts are shared with the engine that replaced it."""
     engine, _hass = _make_ae_engine(monkeypatch)
-    result = MagicMock(execution_id="exec-1")
+    result = MagicMock(execution_id="exec-1", idempotency_key="key-1")
     counts = cast("Any", engine)._execution_service._states.live
 
     cast("Any", engine)._count_dry_run(result, _AE_FROZEN_NOW, would_execute=None)
@@ -1181,6 +1182,146 @@ async def test_the_dispatch_tells_the_dry_run_what_went_out(
         await _dispatch_triaged(engine, finding, datetime.now(UTC))
 
     noted.assert_called_once_with(finding, would_execute=would_execute, sent=None)
+
+
+def _dry_run_engine(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
+    """Return an engine in a dry run, its notifier, and its audit (#1194)."""
+    engine, audit, _service = _triaged_engine(monkeypatch)
+    cast("Any", engine)._options[CONF_SENTINEL_AUTO_EXEC_CANARY_MODE] = True
+    cast("Any", engine)._execution_service._options[
+        CONF_SENTINEL_AUTO_EXEC_CANARY_MODE
+    ] = True
+    return engine, engine._notifier, audit
+
+
+def _dry_run_finding() -> AnomalyFinding:
+    return replace(
+        _standing_finding("drier", "appliance_power_duration"),
+        actions=(FindingAction("switch.turn_off", ("switch.drier",)),),
+    )
+
+
+def _would_run() -> ActionPolicyResult:
+    return replace(_acting_result(ACTION_POLICY_AUTO_EXECUTE), idempotency_key="key-1")
+
+
+def _dry_run_counts(engine: Any) -> Any:
+    return engine._execution_service._states.dry_run
+
+
+async def test_a_dry_run_that_ended_during_the_wait_sends_no_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Someone came home while the explanation ran: nothing is sent (#1194)."""
+    engine, notifier, audit = _dry_run_engine(monkeypatch)
+    finding = _dry_run_finding()
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        # Still due before the count, ended after the wait.
+        patch.object(engine, "_ended", side_effect=[False, True]),
+    ):
+        delivered = await _dispatch_triaged(engine, finding, datetime.now(UTC))
+
+    assert delivered is False
+    assert notifier.calls == []
+    assert audit.calls[-1]["suppression_reason_code"] == "no_longer_due"
+    # The count is given back, and nothing is owed: the next run builds the
+    # finding again if it still applies.
+    assert _dry_run_counts(engine).recent_action_times == []
+    assert _dry_run_counts(engine).idempotency_seen == {}
+
+
+async def test_a_stop_during_the_wait_drops_the_dry_run_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The alert still holds; the action would no longer have run (#1194)."""
+    engine, notifier, audit = _dry_run_engine(monkeypatch)
+    finding = _dry_run_finding()
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        patch.object(engine, "actions_stopped", return_value=True),
+    ):
+        delivered = await _dispatch_triaged(engine, finding, datetime.now(UTC))
+
+    assert delivered is True
+    assert len(notifier.calls) == 1
+    assert notifier.calls[0]["canary_line"] is None
+    assert audit.calls[-1]["canary_would_execute"] is False
+    assert audit.calls[-1]["action_block_reason"] == "actions_stopped"
+    assert _dry_run_counts(engine).recent_action_times == []
+
+
+async def test_a_dry_run_push_dropped_as_a_repeat_gives_its_count_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nobody saw the line: no slot of the hourly limit is spent (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+    notifier.async_notify = AsyncMock(return_value=False)
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    assert _dry_run_counts(engine).recent_action_times == []
+    assert _dry_run_counts(engine).idempotency_seen == {}
+
+
+async def test_a_shown_dry_run_line_keeps_its_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The line went out: the dry run counts as live execution would."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    with patch.object(
+        engine._execution_service, "evaluate_canary", return_value=_would_run()
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    assert notifier.calls[0]["canary_line"]
+    assert len(_dry_run_counts(engine).recent_action_times) == 1
+    assert set(_dry_run_counts(engine).idempotency_seen) == {"key-1"}
+
+
+@pytest.mark.parametrize("record_kept", [True, False])
+async def test_a_notify_service_that_raises_settles_the_dry_run_by_the_record(
+    monkeypatch: pytest.MonkeyPatch,
+    record_kept: bool,  # noqa: FBT001
+) -> None:
+    """The full-text record is what was shown, when there is one (#1194)."""
+    engine, notifier, _audit = _dry_run_engine(monkeypatch)
+
+    async def _raise(*_args: Any, **_kwargs: Any) -> bool:
+        notifier.last_record_kept = record_kept
+        msg = "notify.removed_phone not found"
+        raise RuntimeError(msg)
+
+    notifier.async_notify = _raise
+    noted = MagicMock()
+
+    with (
+        patch.object(
+            engine._execution_service, "evaluate_canary", return_value=_would_run()
+        ),
+        patch.object(engine, "_note_dry_run_sent", noted),
+        pytest.raises(RuntimeError),
+    ):
+        await _dispatch_triaged(engine, _dry_run_finding(), datetime.now(UTC))
+
+    counted = len(_dry_run_counts(engine).recent_action_times)
+    if record_kept:
+        noted.assert_called_once()
+        assert noted.call_args.kwargs == {"would_execute": True, "sent": True}
+        assert counted == 1
+    else:
+        noted.assert_not_called()
+        assert counted == 0
 
 
 async def test_a_finding_whose_action_is_refused_is_triaged_like_any_other(

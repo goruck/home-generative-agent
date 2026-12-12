@@ -26,6 +26,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.home_generative_agent.audit.store import NOT_TRIED_STATUSES
 from custom_components.home_generative_agent.const import (
     ACTION_POLICY_AUTO_EXECUTE,
+    ACTION_POLICY_PROMPT_USER,
     CONF_EXPLAIN_ENABLED,
     CONF_SENTINEL_APPLIANCE_DURATION_MIN,
     CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
@@ -1533,12 +1534,16 @@ class SentinelEngine:
         *,
         constituent_reasons: dict[str, str] | None = None,
         audit: bool = True,
+        hold: bool = True,
+        reason: str | None = None,
     ) -> bool:
         """
         Stop a dispatch that level 0 overtook, undoing what it already wrote.
 
         Never one whose action ran (``_announce_at_level_zero``).
-        ``audit=False`` when an action's record already says so.
+        ``audit=False`` when an action's record already says so. Also a dry
+        run whose condition ended during the wait, with ``hold=False`` (the
+        next run builds it again if it still applies) and its ``reason``.
 
         The cooldowns and prompt were registered before triage and the
         explanation ran; left in place they would mute other devices of the
@@ -1552,12 +1557,13 @@ class SentinelEngine:
         resolve_prompt(state, prompt_id)
         await self._suppression.async_save()
         return await self._passive_dispatch(
-            [finding for finding, _stamps in held],
+            [finding for finding, _stamps in held] if hold else [],
             audited,
             snapshot,
             now,
             window,
             trigger_source,
+            reason=reason,
             constituent_reasons=constituent_reasons,
             audit=audit,
         )
@@ -1869,24 +1875,111 @@ class SentinelEngine:
 
     def _count_dry_run(
         self, exec_result: Any, now: datetime, *, would_execute: bool | None
-    ) -> None:
+    ) -> bool:
         """
         Count an action a dry run would have run, where it would have run.
 
         So the dry run meets the hourly limit and the repeat window as live
         execution would. Not from a run that outlived stop(): live execution
         refuses to act then, and the counts are shared with the engine that
-        replaced this one.
+        replaced this one. True when it was counted: ``_release_dry_run``
+        gives it back if the line is then never shown.
         """
         if (
             would_execute
-            and exec_result.execution_id is not None
+            and exec_result.idempotency_key is not None
             and not self._stopping("dry-run count")
         ):
-            self._execution_service.commit_auto_execute(exec_result.execution_id, now)
+            self._execution_service.commit_auto_execute(
+                exec_result.idempotency_key, now
+            )
+            return True
+        return False
+
+    def _release_dry_run(
+        self, exec_result: Any, now: datetime, *, counted: bool
+    ) -> None:
+        """
+        Give back a dry-run count whose line was never shown (#1194).
+
+        Live execution keeps its count because the action ran; a dry run
+        that told no one would otherwise spend a slot of the hourly limit,
+        and mark its re-alert a repeat, with nothing to account for it.
+        """
+        if counted and exec_result.idempotency_key is not None:
+            self._execution_service.release_auto_execute(
+                exec_result.idempotency_key, now
+            )
+
+    def _dry_run_stopped(
+        self, exec_result: Any, now: datetime, *, counted: bool
+    ) -> Any:
+        """
+        Return *exec_result* as the stop leaves it (#1194).
+
+        The emergency stop was pressed while the explanation ran: the alert
+        still holds, but the action would no longer have run, so the line
+        goes and the count is given back.
+        """
+        self._release_dry_run(exec_result, now, counted=counted)
+        return replace(
+            exec_result,
+            action_policy_path=ACTION_POLICY_PROMPT_USER,
+            block_reason="actions_stopped",
+        )
+
+    async def _send_notice(  # noqa: PLR0913
+        self,
+        finding: AnomalyFinding,
+        snapshot: FullStateSnapshot,
+        explanation: str | None,
+        exec_result: Any,
+        now: datetime,
+        *,
+        canary_would_execute: bool | None,
+        action_outcome: dict[str, Any] | None,
+        dry_run_counted: bool,
+    ) -> bool:
+        """
+        Send *finding*'s alert, settling its dry-run count by what was shown.
+
+        A push the notifier dropped as a repeat showed no line: the count is
+        given back (#1194). A notify service that raised (removed or renamed)
+        after the full-text record kept the line: the record is what was
+        shown, so the plug is held as reported rather than repeated each
+        time its prompt ends. With no record nothing was shown.
+        """
+        try:
+            sent = await self._notifier.async_notify(
+                finding,
+                snapshot,
+                explanation,
+                **self._notice_kwargs(
+                    finding,
+                    canary_would_execute=canary_would_execute,
+                    action_outcome=action_outcome,
+                ),
+            )
+        except Exception:
+            if self._notifier.last_record_kept:
+                self._note_dry_run_sent(
+                    finding, would_execute=canary_would_execute, sent=True
+                )
+            else:
+                self._release_dry_run(exec_result, now, counted=dry_run_counted)
+            raise
+        if sent is False:
+            self._release_dry_run(exec_result, now, counted=dry_run_counted)
+        self._note_dry_run_sent(finding, would_execute=canary_would_execute, sent=sent)
+        return sent
 
     async def _run_actions(
-        self, finding: AnomalyFinding, execution_id: str | None, now: datetime
+        self,
+        finding: AnomalyFinding,
+        execution_id: str | None,
+        now: datetime,
+        *,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         """Run *finding*'s actions if they are still due, and count them."""
         if (reason := self._no_longer_due(finding)) is not None:
@@ -1912,8 +2005,8 @@ class SentinelEngine:
         # When the calls were over: an Undo leaves alone a device that
         # changed again after this.
         outcome["finished_at"] = dt_util.utcnow().isoformat()
-        if execution_id is not None and outcome_may_have_acted(outcome):
-            self._execution_service.commit_auto_execute(execution_id, now)
+        if idempotency_key is not None and outcome_may_have_acted(outcome):
+            self._execution_service.commit_auto_execute(idempotency_key, now)
         return outcome
 
     async def _record_action(  # noqa: PLR0913
@@ -3671,7 +3764,7 @@ class SentinelEngine:
         self._last_dispatch_reason = SUPPRESSION_REASON_TRIAGE_SUPPRESSED
         return None
 
-    async def _dispatch_item(  # noqa: PLR0911, PLR0913
+    async def _dispatch_item(  # noqa: PLR0911, PLR0912, PLR0913, PLR0915
         self,
         item: AnomalyFinding | CompoundFinding,
         snapshot: FullStateSnapshot,
@@ -3830,13 +3923,18 @@ class SentinelEngine:
 
         # Canary: record would_auto_execute without acting.
         canary_would_execute: bool | None = will_act if canary_mode else None
-        self._count_dry_run(exec_result, now, would_execute=canary_would_execute)
+        dry_run_counted = self._count_dry_run(
+            exec_result, now, would_execute=canary_would_execute
+        )
 
         # Live auto-execute: call HA services when policy approves and canary is off.
         action_outcome: dict[str, Any] | None = None
         if will_act and not canary_mode:
             action_outcome = await self._run_actions(
-                finding, exec_result.execution_id, now
+                finding,
+                exec_result.execution_id,
+                now,
+                idempotency_key=exec_result.idempotency_key,
             )
             if self._ended_in_the_call(finding, action_outcome):
                 return await self._passive_dispatch(
@@ -3878,6 +3976,7 @@ class SentinelEngine:
             finding, action_outcome
         ):
             # Set to 0 while triage or the explanation ran: not sent (#783).
+            self._release_dry_run(exec_result, now, counted=dry_run_counted)
             return await self._abandon_for_silence(
                 [(finding, stamps)],
                 finding.anomaly_id,
@@ -3890,17 +3989,37 @@ class SentinelEngine:
                     exec_result.execution_id, recorded=recorded
                 ),
             )
-        sent = self._last_dispatch_sent = await self._notifier.async_notify(
+        # Live execution checked the condition in the call, before the
+        # explanation; a dry run has no call, so it checks after the wait,
+        # and its line says only what is still true (#1194).
+        if canary_would_execute and self._ended(finding):
+            self._release_dry_run(exec_result, now, counted=dry_run_counted)
+            return await self._abandon_for_silence(
+                [(finding, stamps)],
+                finding.anomaly_id,
+                finding,
+                snapshot,
+                now,
+                cooldown_type,
+                trigger_source,
+                hold=False,
+                reason=SUPPRESSION_REASON_NO_LONGER_DUE,
+            )
+        if canary_would_execute and self.actions_stopped():
+            exec_result = self._dry_run_stopped(
+                exec_result, now, counted=dry_run_counted
+            )
+            canary_would_execute = dry_run_counted = False
+        sent = self._last_dispatch_sent = await self._send_notice(
             finding,
             snapshot,
             explanation,
-            **self._notice_kwargs(
-                finding,
-                canary_would_execute=canary_would_execute,
-                action_outcome=action_outcome,
-            ),
+            exec_result,
+            now,
+            canary_would_execute=canary_would_execute,
+            action_outcome=action_outcome,
+            dry_run_counted=dry_run_counted,
         )
-        self._note_dry_run_sent(finding, would_execute=canary_would_execute, sent=sent)
         if sent is not False and finding.type == PlugOnWhileAwayRule.rule_id:
             # Only an alert that went out: a plug switched on again since is a
             # new event, one the notifier dropped is still owed (#789).
@@ -4057,7 +4176,10 @@ class SentinelEngine:
         action_outcome: dict[str, Any] | None = None
         if would_act and not canary_mode:
             action_outcome = await self._run_actions(
-                best, exec_result.execution_id, now
+                best,
+                exec_result.execution_id,
+                now,
+                idempotency_key=exec_result.idempotency_key,
             )
             if self._ended_in_the_call(best, action_outcome):
                 return await self._passive_dispatch(
