@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import importlib
 import json
 import re
 from pathlib import Path
@@ -515,3 +516,119 @@ def test_every_triage_cause_has_its_text(name: str) -> None:
         text = issues[cause]["description"]
         assert set(re.findall(r"{(\w+)}", text)) <= {"model"}
         assert "triage_last_success" in text
+
+
+# --- #1195: the notice outlives a level under 1 --------------------------- #
+
+
+@pytest.fixture
+def _no_overrides() -> Iterator[None]:
+    """Keep a level set by one test out of the next."""
+    engine_mod = importlib.import_module(SentinelEngine.__module__)
+    engine_mod._AUTONOMY_OVERRIDES.clear()
+    engine_mod._OVERRIDE_BASES.clear()
+    yield
+    engine_mod._AUTONOMY_OVERRIDES.clear()
+    engine_mod._OVERRIDE_BASES.clear()
+
+
+async def _raise_notice(hass: HomeAssistant) -> SentinelTriageService:
+    service = _service(hass)
+    for _ in range(LIMIT):
+        await _run(service, TimeoutError())
+    assert _issues(hass) == {TIMEOUT_ISSUE}
+    return service
+
+
+@pytest.mark.asyncio
+async def test_hide_drops_the_notice_but_keeps_the_count(hass: HomeAssistant) -> None:
+    """A raised level that fails again shows the notice at once (#1195)."""
+    service = await _raise_notice(hass)
+    service.hide_issue()
+    assert not _issues(hass)
+    assert service.health()["consecutive_failures"] == LIMIT
+    await _run(service, TimeoutError(), after_s=60)
+    assert _issues(hass) == {TIMEOUT_ISSUE}
+
+
+@pytest.mark.asyncio
+async def test_hide_keeps_a_dismissed_notice_dismissed(hass: HomeAssistant) -> None:
+    service = await _raise_notice(hass)
+    issue_id = f"{TIMEOUT_ISSUE}_{ENTRY_ID}"
+    ir.async_get(hass).async_ignore(DOMAIN, issue_id, ignore=True)
+    service.hide_issue()
+    issue = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    assert issue is not None
+    assert issue.dismissed_version is not None
+
+
+@pytest.mark.asyncio
+async def test_hide_leaves_discovery_be(hass: HomeAssistant) -> None:
+    await _fail_discovery(hass)
+    _service(hass).hide_issue()
+    assert _issues(hass, guard.ISSUE_DISCOVERY_FAILING)
+
+
+def _entry_engine(
+    hass: HomeAssistant, triage: Any, *, read_only: bool = False
+) -> SentinelEngine:
+    suppression = MagicMock()
+    suppression.is_read_only = read_only
+    suppression.state.actions_stopped = {}
+    return SentinelEngine(
+        hass=hass,
+        options={"sentinel_autonomy_level": 1},
+        suppression=suppression,
+        notifier=MagicMock(),
+        audit_store=MagicMock(),
+        explainer=None,
+        triage_service=triage,
+        entry_id=ENTRY_ID,
+    )
+
+
+@pytest.mark.usefixtures("_no_overrides")
+@pytest.mark.asyncio
+async def test_setting_level_0_takes_the_notice_down(hass: HomeAssistant) -> None:
+    service = await _raise_notice(hass)
+    engine = _entry_engine(hass, service)
+    engine.set_autonomy_level(ENTRY_ID, 1)
+    assert _issues(hass) == {TIMEOUT_ISSUE}
+    engine.set_autonomy_level(ENTRY_ID, 0)
+    assert not _issues(hass)
+    assert service.health()["consecutive_failures"] == LIMIT
+
+
+@pytest.mark.usefixtures("_no_overrides")
+@pytest.mark.asyncio
+async def test_a_bad_registry_never_blocks_lowering_the_level(
+    hass: HomeAssistant,
+) -> None:
+    triage = MagicMock()
+    triage.hide_issue.side_effect = RuntimeError("registry")
+    engine = _entry_engine(hass, triage)
+    engine.set_autonomy_level(ENTRY_ID, 0)
+    assert engine.get_autonomy_level(ENTRY_ID) == 0
+
+
+@pytest.mark.usefixtures("_no_overrides")
+@pytest.mark.parametrize(
+    ("level", "read_only", "hidden"),
+    [(1, False, False), (0, False, True), (1, True, True)],
+)
+@pytest.mark.asyncio
+async def test_a_run_with_triage_off_takes_the_notice_down(
+    hass: HomeAssistant,
+    level: int,
+    read_only: bool,  # noqa: FBT001
+    hidden: bool,  # noqa: FBT001
+) -> None:
+    """Covers a notice raised again in the run the level dropped in, too."""
+    triage = MagicMock()
+    engine = _entry_engine(hass, triage, read_only=read_only)
+    engine.set_autonomy_level(ENTRY_ID, level)
+    triage.reset_mock()
+    with patch.object(engine, "_run_once", AsyncMock()):
+        await engine._timed_run()
+    triage.end_run.assert_called_once()
+    assert triage.hide_issue.called is hidden
