@@ -158,6 +158,7 @@ from .core.fallback import (
     skipping_unreachable_providers,
 )
 from .core.memories import memory_user as memory_store_user
+from .core.openai_client import SEPARATED_REASONING_KWARG, THINKING_OFF_LS_PARAM
 from .core.pipeline_guard import async_check_pin_pipeline_conflict
 from .core.utils import (
     builds_differ,
@@ -850,6 +851,53 @@ _THINK_CLOSE = "</think>"
 # after a character whose lowercase is longer (Turkish "İ" becomes two).
 _THINK_OPEN_RE = re.compile(re.escape(_THINK_OPEN), re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(re.escape(_THINK_CLOSE), re.IGNORECASE)
+# Qwen3-family models, which can write a short draft, then a stray </think>,
+# then the answer, even with thinking off (#1017: qwen3.8 on Ollama, 1 turn in
+# 5). Each of their turns is held this many characters, so a draft that ends in
+# the tag is dropped before a voice satellite reads it (#1019). Qwen3's
+# instruct and coder variants do not think.
+_STRAY_CLOSE_MODEL_RE = re.compile(r"qwen3|qwq|deepseek-r1", re.IGNORECASE)
+_NON_REASONING_VARIANT_RE = re.compile(r"instruct|coder", re.IGNORECASE)
+_SHORT_HOLD_CHARS = 300
+# Models whose template opens <think> in the prompt: QwQ, DeepSeek-R1 and the
+# Qwen3 "Thinking" models. An OpenAI-compatible server with no reasoning
+# parser streams all their reasoning, then a bare </think>, so a turn of
+# theirs is held until that tag, or until the turn ends (#1019).
+_PROMPT_OPENED_MODEL_RE = re.compile(r"qwq|deepseek-r1|thinking", re.IGNORECASE)
+_HOLD_SHORT = "short"
+_HOLD_FULL = "full"
+
+
+def _think_hold(metadata: Mapping[str, Any]) -> str | None:
+    """
+    Return how a model turn's text is held for a bare ``</think>``, or None.
+
+    Read from the model call's LangSmith metadata. The full hold is only for
+    a model off Ollama (HGA sets Ollama's thinking and Ollama keeps reasoning
+    out of the reply) whose thinking HGA did not turn off; a server that
+    sends reasoning in a field of its own lifts it at its first chunk
+    (CompatibleChatOpenAI).
+    """
+    model = metadata.get("ls_model_name")
+    if not isinstance(model, str) or _NON_REASONING_VARIANT_RE.search(model):
+        return None
+    if (
+        metadata.get("ls_provider") != "ollama"
+        and not metadata.get(THINKING_OFF_LS_PARAM)
+        and _PROMPT_OPENED_MODEL_RE.search(model)
+    ):
+        return _HOLD_FULL
+    if _STRAY_CLOSE_MODEL_RE.search(model):
+        return _HOLD_SHORT
+    return None
+
+
+def _reasoning_sent_apart(event: Mapping[str, Any]) -> bool:
+    """Return whether a stream event's chunk came with separated reasoning."""
+    if event.get("event") != "on_chat_model_stream":
+        return False
+    chunk = (event.get("data") or {}).get("chunk")
+    return bool(getattr(chunk, "additional_kwargs", {}).get(SEPARATED_REASONING_KWARG))
 
 
 def _partial_tag_len(text: str, tag: str) -> int:
@@ -874,8 +922,12 @@ class _ThinkStreamFilter:
     A bare ``</think>`` before any ``<think>`` (the opening tag was in the
     prompt, as with Qwen3 templates) drops whatever text is still held before
     it. Text already sent cannot be taken back: a voice satellite may have
-    spoken it, and the cleaned final reply replaces it in the chat only on a
-    turn that ends in text.
+    spoken it. So some models' turns are held (see _think_hold, #1019): a
+    Qwen3-family turn for its first _SHORT_HOLD_CHARS, long enough for a
+    stray draft and its tag; a prompt-opened reasoner's turn until the tag,
+    or until the turn ends when it wrote none. A turn that ends early (an
+    error, or a fallback taking over) releases a short hold's text, most
+    likely the answer, and drops a full hold's, most likely reasoning.
 
     Whitespace follows extract_final(collapse_whitespace=False): once a block
     has been removed, the reply's outer whitespace is stripped and nothing
@@ -887,8 +939,9 @@ class _ThinkStreamFilter:
     def __init__(self) -> None:
         self._reset()
 
-    def _reset(self) -> None:
-        """Start a new model turn."""
+    def _reset(self, hold: str | None = None) -> None:
+        """Start a new model turn, its text held as ``hold`` says."""
+        self._hold = hold
         self._pending = ""
         self._inside = False
         self._removed = False
@@ -951,6 +1004,15 @@ class _ThinkStreamFilter:
             keep = _partial_tag_len(self._pending, _THINK_OPEN)
             if self._bare_close_possible:
                 keep = max(keep, _partial_tag_len(self._pending, _THINK_CLOSE))
+                if self._hold == _HOLD_FULL or (
+                    self._hold == _HOLD_SHORT
+                    and len(self._pending) <= _SHORT_HOLD_CHARS
+                ):
+                    # Possibly reasoning: kept until its </think> drops it.
+                    keep = len(self._pending)
+                else:
+                    # Past the short hold: the text streams from here.
+                    self._hold = None
             out.append(self._visible(self._pending[: len(self._pending) - keep]))
             self._pending = self._pending[len(self._pending) - keep :]
             break
@@ -960,16 +1022,20 @@ class _ThinkStreamFilter:
         self,
         event_type: Any,
         deltas: Iterable[AssistantContentDeltaDict | ToolResultContentDeltaDict],
+        metadata: Mapping[str, Any] | None = None,
     ) -> Iterator[AssistantContentDeltaDict | ToolResultContentDeltaDict]:
         """
         Yield one event's ``deltas`` with content filtered; drop emptied ones.
 
         Model-call boundaries end a turn: a start discards anything a failed
-        turn left held, an end releases text held as a possible tag ahead of
-        the turn's tool calls.
+        turn left held and, from the event's ``metadata``, says whether the
+        model's text is held until its reasoning ends; an end releases text
+        held as a possible tag ahead of the turn's tool calls.
         """
         if event_type == "on_chat_model_start":
-            self.flush()
+            if tail := self.abandon():
+                yield AssistantContentDeltaDict(content=tail)
+            self._reset(_think_hold(metadata or {}))
         elif event_type == "on_chat_model_end" and (tail := self.flush()):
             yield AssistantContentDeltaDict(content=tail)
         for delta in deltas:
@@ -983,6 +1049,29 @@ class _ThinkStreamFilter:
                 )
             else:
                 yield delta
+
+    def reasoning_separated(self) -> str:
+        """
+        End a full hold: the server sends reasoning apart, so no tag is coming.
+
+        Returns the text held so far, now safe to show.
+        """
+        if self._hold != _HOLD_FULL:
+            return ""
+        self._hold = None
+        return self.feed("")
+
+    def abandon(self) -> str:
+        """
+        End a turn that stopped before its end: return what may still be shown.
+
+        A short hold's text is most likely the answer and goes out, as it would
+        have streamed without the hold; a full hold's, most likely reasoning,
+        is dropped, like the partial tag any turn may leave held.
+        """
+        hold = self._hold
+        tail = self.flush()
+        return tail if hold == _HOLD_SHORT else ""
 
     def flush(self) -> str:
         """End the model turn: return held text that never became a tag."""
@@ -1084,7 +1173,7 @@ async def _with_tool_acknowledgement(
             yield delta
 
 
-async def _stream_langgraph_to_ha(
+async def _stream_langgraph_to_ha(  # noqa: PLR0912
     event_stream: AsyncIterable[Mapping[str, Any]],
     _agent_id: str,
 ) -> AsyncGenerator[AssistantContentDeltaDict | ToolResultContentDeltaDict]:
@@ -1123,13 +1212,16 @@ async def _stream_langgraph_to_ha(
             node = metadata.get("langgraph_node") or event.get("name")
             event_type = event.get("event")
 
-            # Reset the per-turn flag at the start of each model call.
-            if node == "agent" and event_type == "on_chat_model_start":
-                text_streamed_in_turn = False
+            if _reasoning_sent_apart(event) and (
+                held := think_filter.reasoning_separated()
+            ):
+                text_streamed_in_turn = True
+                yield AssistantContentDeltaDict(content=held)
 
             for delta in think_filter.filter(
                 event_type,
                 _process_stream_event(event, pending_tool_map, unidentified_call_ids),
+                metadata,
             ):
                 new_role = delta.get("role")
                 if new_role == "assistant" and active_role == "assistant":
@@ -1139,6 +1231,13 @@ async def _stream_langgraph_to_ha(
                 if delta.get("content"):
                     text_streamed_in_turn = True
                 yield delta
+
+            # Reset the per-turn flag at the start of each model call, after
+            # the filter released what an abandoned call held (#1019): that
+            # text is the previous call's, and a non-streaming fallback's
+            # answer must still be sent below.
+            if node == "agent" and event_type == "on_chat_model_start":
+                text_streamed_in_turn = False
 
             # Non-streaming fallback: providers that don't emit on_chat_model_stream
             # only produce on_chat_model_start and on_chat_model_end — no chunks
@@ -1159,6 +1258,9 @@ async def _stream_langgraph_to_ha(
     except HomeAssistantError:
         # Application-level failure (e.g. model timeout) — not a generator bug.
         # Re-raise so _async_run_astream can handle recovery and user messaging.
+        # Text a short think hold kept back streamed before #1019: still sent.
+        if tail := think_filter.abandon():
+            yield AssistantContentDeltaDict(content=tail)
         raise
     except Exception:
         _LOGGER.exception("Error in LangGraph streaming transformation generator.")

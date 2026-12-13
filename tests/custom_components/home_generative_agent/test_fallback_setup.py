@@ -385,7 +385,9 @@ def _patch_setup_dependencies(
     monkeypatch.setattr(hga_component, "openai_compatible_healthy", _unhealthy)
     monkeypatch.setattr(hga_component, "anthropic_healthy", _unhealthy)
     monkeypatch.setattr(
-        hga_component, "ChatOpenAI", lambda *_args, **_kwargs: FakeRunnable("openai")
+        hga_component,
+        "CompatibleChatOpenAI",
+        lambda *_args, **_kwargs: FakeRunnable("openai"),
     )
     monkeypatch.setattr(
         hga_component,
@@ -2300,7 +2302,7 @@ async def test_two_openai_compatible_servers_each_get_their_own_client(
     def _chat_openai(*_args: Any, base_url: str = "", **_kwargs: Any) -> FakeRunnable:
         return FakeRunnable(base_url)
 
-    monkeypatch.setattr(hga_component, "ChatOpenAI", _chat_openai)
+    monkeypatch.setattr(hga_component, "CompatibleChatOpenAI", _chat_openai)
 
     assert await cast("Any", hga_component).async_setup_entry(hass, entry)
 
@@ -2570,7 +2572,7 @@ async def test_two_compatible_servers_are_two_servers_for_the_gpu_gates(
         return MagicMock()
 
     monkeypatch.setattr(hga_component, "openai_compatible_healthy", _healthy)
-    monkeypatch.setattr(hga_component, "ChatOpenAI", _chat_openai)
+    monkeypatch.setattr(hga_component, "CompatibleChatOpenAI", _chat_openai)
     monkeypatch.setattr(hga_component, "LLMExplainer", _explainer)
     caplog.set_level("INFO")
 

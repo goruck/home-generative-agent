@@ -62,7 +62,7 @@ from homeassistant.util.ssl import SSL_ALPN_HTTP11, client_context
 from langchain_core.runnables import ConfigurableField
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 from langchain_ollama import ChatOllama, OllamaEmbeddings
-from langchain_openai import ChatOpenAI, OpenAIEmbeddings
+from langchain_openai import OpenAIEmbeddings
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.base import (
@@ -369,7 +369,7 @@ from .core.llm_api_guard import (
 )
 from .core.memories import register_memory_services
 from .core.migrations import migrate_person_gallery
-from .core.openai_client import StatelessReasoningChatOpenAI
+from .core.openai_client import CompatibleChatOpenAI, StatelessReasoningChatOpenAI
 from .core.openai_preload import preload_openai_resources
 from .core.person_gallery import PersonGalleryDAO
 from .core.pipeline_guard import async_clear_pin_pipeline_issue
@@ -3360,7 +3360,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         base_url: str, compatible_key: str
     ) -> RunnableSerializable[LanguageModelInput, BaseMessage] | None:
         try:
-            return ChatOpenAI(
+            return CompatibleChatOpenAI(
                 api_key=SecretStr(compatible_key),
                 base_url=normalize_openai_compatible_base_url(base_url),
                 timeout=120,

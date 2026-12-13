@@ -93,3 +93,59 @@ def _without_reasoning(result: ChatResult) -> ChatResult:
     for generation in result.generations:
         generation.message.additional_kwargs.pop(_REASONING_KWARG, None)
     return result
+
+
+# Set on a streamed chunk whose server sent the model's reasoning in a field of
+# its own (a reasoning parser), so the reply text carries none (#1019).
+SEPARATED_REASONING_KWARG = "hga_reasoning_separated"
+# In a model call's LangSmith metadata: HGA turned the model's thinking off.
+THINKING_OFF_LS_PARAM = "hga_thinking_off"
+# Where OpenAI-compatible servers put separated reasoning in a stream delta:
+# vLLM and llama.cpp use reasoning_content, OpenRouter and Ollama's /v1 use
+# reasoning.
+_DELTA_REASONING_KEYS = ("reasoning_content", "reasoning")
+
+
+class CompatibleChatOpenAI(ChatOpenAI):
+    """
+    ``ChatOpenAI`` for an OpenAI-compatible server, telling the stream about reasoning.
+
+    langchain-openai drops a delta's separated reasoning, so the conversation
+    stream could not tell a server with a reasoning parser from one without.
+    A model whose template opens ``<think>`` in the prompt is held until its
+    ``</think>`` (#1019); these two signals lift that hold where no tag can
+    come: a chunk is marked when its server sent reasoning on its own, and
+    the call's metadata says when HGA turned thinking off.
+    """
+
+    def _get_ls_params(self, stop: list[str] | None = None, **kwargs: Any) -> Any:
+        params = super()._get_ls_params(stop=stop, **kwargs)
+        invocation = self._get_invocation_params(stop=stop, **kwargs)
+        template_kwargs = (invocation.get("extra_body") or {}).get(
+            "chat_template_kwargs"
+        ) or {}
+        if (
+            invocation.get("reasoning_effort") == "none"
+            or template_kwargs.get("enable_thinking") is False
+        ):
+            params[THINKING_OFF_LS_PARAM] = True  # type: ignore[typeddict-unknown-key]
+        return params
+
+    def _convert_chunk_to_generation_chunk(
+        self,
+        chunk: dict,
+        default_chunk_class: type,
+        base_generation_info: dict | None,
+    ) -> ChatGenerationChunk | None:
+        generation_chunk = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info
+        )
+        choices = chunk.get("choices") or []
+        delta = (choices[0].get("delta") if choices else None) or {}
+        if generation_chunk is not None and any(
+            delta.get(key) for key in _DELTA_REASONING_KEYS
+        ):
+            # A flag, not the text: the reply is checkpointed, and
+            # langchain-openai never sends an unknown kwarg back.
+            generation_chunk.message.additional_kwargs[SEPARATED_REASONING_KWARG] = True
+        return generation_chunk

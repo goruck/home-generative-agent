@@ -63,6 +63,8 @@ def _stub_ha_conversation() -> None:
 
 _stub_ha_conversation()
 
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.home_generative_agent import conversation as hga_conversation
 from custom_components.home_generative_agent.agent.helpers import chat_log_tool_result
 from custom_components.home_generative_agent.const import VOICE_TURN_PROMPT
@@ -74,9 +76,13 @@ from custom_components.home_generative_agent.conversation import (
     _reply_entry,
     _sanitize_tool_result_dict,
     _stream_langgraph_to_ha,
+    _think_hold,
     _voice_tool_acknowledgement,
     _voice_turn_prompt,
     _with_tool_acknowledgement,
+)
+from custom_components.home_generative_agent.core.openai_client import (
+    SEPARATED_REASONING_KWARG,
 )
 from custom_components.home_generative_agent.core.utils import extract_final
 
@@ -963,11 +969,16 @@ async def test_nonstreaming_text_matches_graph_state_for_multiline_reply() -> No
 
 
 def _chunked_turn(
-    *chunks: str, tool_calls: list[dict[str, Any]] | None = None
+    *chunks: str,
+    tool_calls: list[dict[str, Any]] | None = None,
+    model: tuple[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """One streamed model turn: start, one stream event per chunk, end."""
+    start_metadata: dict[str, Any] = {"langgraph_node": "agent"}
+    if model is not None:
+        start_metadata["ls_provider"], start_metadata["ls_model_name"] = model
     events: list[dict[str, Any]] = [
-        {"event": "on_chat_model_start", "metadata": {"langgraph_node": "agent"}}
+        {"event": "on_chat_model_start", "metadata": start_metadata}
     ]
     events.extend(
         {
@@ -1047,6 +1058,198 @@ async def test_stream_cannot_recall_reasoning_sent_before_a_bare_close() -> None
 
     assert streamed == "Draft answer. Final answer."
     assert "</think>" not in streamed
+
+
+_QWQ_VLLM = ("openai", "Qwen/QwQ-32B")
+_QWEN3_OLLAMA = ("ollama", "qwen3.8:latest")
+_LONG_THOUGHT = (
+    "The user wants the light. That is a long enough thought to be spoken "
+    "by the pipeline before the tag arrives.\n"
+)
+
+
+async def _contents(events: list[dict[str, Any]]) -> list[Any]:
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+    return [d.get("content") for d in deltas if d.get("content")]
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_opened_reasoner_is_held_until_its_bare_close() -> None:
+    """Reasoning before the bare </think> is never sent, so never spoken (#1019)."""
+    events = _chunked_turn(
+        _LONG_THOUGHT * 5, "</think>", "\n\nIt is on.", model=_QWQ_VLLM
+    )
+
+    assert await _contents(events) == ["It is on."]
+
+
+@pytest.mark.asyncio
+async def test_a_full_hold_with_no_tag_is_sent_when_the_turn_ends() -> None:
+    """Nothing is lost when no tag comes: it arrives at the end of the turn."""
+    events = _chunked_turn("It is ", "on.", model=_QWQ_VLLM)
+
+    assert await _contents(events) == ["It is on."]
+
+
+@pytest.mark.asyncio
+async def test_a_held_turn_keeps_its_reasoning_out_of_the_tool_call_entry() -> None:
+    """A turn that reasons, then calls a tool, sends no text at all (#1019)."""
+    events = _chunked_turn(
+        _LONG_THOUGHT * 5,
+        "</think>\n\n",
+        tool_calls=[{"name": "get_state", "args": {}, "id": "call_1"}],
+        model=_QWQ_VLLM,
+    )
+    deltas = [d async for d in _stream_langgraph_to_ha(_replay(events), "agent_1")]
+
+    assert not [d for d in deltas if d.get("content")]
+    assert any("tool_calls" in d for d in deltas)
+
+
+@pytest.mark.asyncio
+async def test_a_stray_draft_on_ollama_qwen3_is_dropped() -> None:
+    """The #1017 case: a short draft, a stray </think>, the answer (#1019)."""
+    events = _chunked_turn(
+        "I don't see a thermostat for the living room in this home, ",
+        "so there's no temperature setting to report.\n</think>\n\n",
+        "There isn't a living room thermostat.",
+        model=_QWEN3_OLLAMA,
+    )
+
+    assert await _contents(events) == ["There isn't a living room thermostat."]
+
+
+@pytest.mark.asyncio
+async def test_a_short_hold_streams_once_past_its_length() -> None:
+    """A long answer with no tag streams after the first few hundred characters."""
+    events = _chunked_turn(_LONG_THOUGHT * 3, "More.", model=_QWEN3_OLLAMA)[:-1]
+
+    assert await _contents(events) == [_LONG_THOUGHT * 3, "More."]
+
+
+@pytest.mark.parametrize(
+    ("metadata", "hold"),
+    [
+        ({"ls_provider": "openai", "ls_model_name": "Qwen/QwQ-32B"}, "full"),
+        (
+            {"ls_provider": "openai", "ls_model_name": "Qwen3-30B-A3B-Thinking-2507"},
+            "full",
+        ),
+        ({"ls_provider": "openai", "ls_model_name": "deepseek-r1-distill"}, "full"),
+        (
+            {
+                "ls_provider": "openai",
+                "ls_model_name": "Qwen/QwQ-32B",
+                "hga_thinking_off": True,
+            },
+            "short",
+        ),
+        ({"ls_provider": "ollama", "ls_model_name": "qwq:32b"}, "short"),
+        ({"ls_provider": "ollama", "ls_model_name": "qwen3.8:latest"}, "short"),
+        ({"ls_provider": "openai", "ls_model_name": "Qwen/Qwen3-8B"}, "short"),
+        ({"ls_provider": "openai", "ls_model_name": "Qwen3-30B-Instruct-2507"}, None),
+        ({"ls_provider": "openai", "ls_model_name": "qwen3-coder-30b"}, None),
+        ({"ls_provider": "openai", "ls_model_name": "llama-3.3-70b"}, None),
+        ({"ls_provider": "anthropic", "ls_model_name": "claude-sonnet-5-5"}, None),
+        ({}, None),
+    ],
+)
+def test_which_turns_are_held(metadata: dict[str, Any], hold: str | None) -> None:
+    """Only models that can stream a bare </think>; others stream at once."""
+    assert _think_hold(metadata) == hold
+
+
+@pytest.mark.asyncio
+async def test_separated_reasoning_lifts_a_full_hold() -> None:
+    """A server with a reasoning parser: the answer streams at once (#1019)."""
+    events = _chunked_turn("It is ", "on.", model=_QWQ_VLLM)
+    events.insert(
+        1,
+        {
+            "event": "on_chat_model_stream",
+            "metadata": {"langgraph_node": "agent"},
+            "data": {
+                "chunk": AIMessageChunk(
+                    content="",
+                    additional_kwargs={SEPARATED_REASONING_KWARG: True},
+                )
+            },
+        },
+    )
+
+    assert await _contents(events[:3]) == ["It is "]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_turn_releases_a_short_hold_and_drops_a_full_one() -> None:
+    """A short hold kept back the answer; a full hold, most likely reasoning."""
+    for model, expected in ((_QWEN3_OLLAMA, ["The door is closed."]), (_QWQ_VLLM, [])):
+        events = _chunked_turn("The door is closed.", model=model)[:-1]
+        events.append(
+            {"event": "on_chat_model_start", "metadata": {"langgraph_node": "agent"}}
+        )
+
+        assert await _contents(events) == expected
+
+
+@pytest.mark.asyncio
+async def test_a_non_streaming_fallback_answers_after_an_abandoned_short_hold() -> None:
+    """The released text is the failed call's; the fallback's answer still goes out."""
+    events = _chunked_turn("Primary partial. ", model=_QWEN3_OLLAMA)[:-1]
+    events.extend(
+        [
+            {
+                "event": "on_chat_model_start",
+                "metadata": {"langgraph_node": "agent"},
+            },
+            {
+                "event": "on_chat_model_end",
+                "metadata": {"langgraph_node": "agent"},
+                "data": {"output": AIMessage(content="Fallback answer.")},
+            },
+        ]
+    )
+
+    assert await _contents(events) == ["Primary partial. ", "Fallback answer."]
+
+
+@pytest.mark.asyncio
+async def test_an_error_mid_turn_still_sends_a_short_holds_text() -> None:
+    """The reply streamed before #1019 stays sent when the stream then fails."""
+
+    async def _failing() -> AsyncGenerator[dict[str, Any]]:
+        for event in _chunked_turn("The door is closed.", model=_QWEN3_OLLAMA)[:-1]:
+            yield event
+        msg = "connection reset"
+        raise HomeAssistantError(msg)
+
+    deltas: list[Any] = []
+
+    async def _collect() -> None:
+        async for delta in _stream_langgraph_to_ha(_failing(), "agent_1"):
+            deltas.append(delta)  # noqa: PERF401 - kept up to the error
+
+    with pytest.raises(HomeAssistantError):
+        await _collect()
+
+    assert [d.get("content") for d in deltas if d.get("content")] == [
+        "The door is closed."
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_hold_is_decided_per_model_turn() -> None:
+    """A fallback to another model in the same request streams at once."""
+    events = [
+        *_chunked_turn(
+            "Thinking.</think>",
+            tool_calls=[{"name": "get_state", "args": {}, "id": "call_1"}],
+            model=_QWQ_VLLM,
+        ),
+        *_chunked_turn("It is ", "on.", model=("openai", "gpt-6"))[:2],
+    ]
+
+    assert await _contents(events) == ["It is "]
 
 
 @pytest.mark.asyncio
