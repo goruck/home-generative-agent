@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TEMPLATE
 
@@ -31,6 +31,9 @@ from .evidence_paths import (
     usable_environmental_class_entity_ids,
     usable_motion_class_entity_ids,
 )
+
+if TYPE_CHECKING:
+    from .proposal_templates import NormalizedRule
 
 _SEMANTIC_KEY_CONTEXT_RE = re.compile(r"\|(?:template|night|home|scope)=[^|]+")
 # Quote characters the discovery LLM sometimes wraps around entity IDs in
@@ -244,29 +247,6 @@ def _low_side_allowed(
             for entity_id in _normalizer_sensor_ids(evidence_paths)
         )
     )
-
-
-def _low_side_sensor(
-    evidence_paths: list[str], env_class_ids: frozenset[str] = frozenset()
-) -> list[str]:
-    """
-    Return the one sensor a low-side rule lands on, as the normalizer picks it.
-
-    The first in order, one named for an environmental reading (or reported
-    as one by device class) before any other.
-    """
-    sensor_ids = _normalizer_sensor_ids(evidence_paths)
-    # A name outranks a device class, as in the normalizer's sort.
-    sensor_ids.sort(
-        key=lambda entity_id: (
-            0
-            if _has_environmental_signal(entity_id)
-            else 1
-            if entity_id in env_class_ids
-            else 2
-        )
-    )
-    return sensor_ids[:1]
 
 
 # Mirrors proposal_templates._STALENESS_TERMS for the environmental leg's
@@ -757,7 +737,7 @@ def _text_entry_entity_ids(
     )
 
 
-def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
+def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
     candidate: dict[str, Any],
 ) -> str | None:
     """Build a stable semantic key for a discovery candidate."""
@@ -1141,16 +1121,17 @@ def candidate_semantic_key(  # noqa: C901, PLR0912, PLR0915
     )
     if (
         predicate == "power_anomaly"
-        and _threshold_side(text, low_side=low_side) == "below"
+        and _threshold_side(text, low_side=low_side) is not None
     ):
-        # A low-side threshold candidate keys apart from a high-side or a
-        # statistical one on the same sensor, and equal to the rule it
-        # registers (#958): a freeze warning is not a duplicate of an
-        # overheat warning, and its own rule covers it.
-        predicate = "power_threshold_below"
-        # The rule holds one sensor; key on that one, not on every sensor
-        # the candidate cites, or the rule never covers its own proposal.
-        entities = _low_side_sensor(evidence_paths, env_class_ids) or entities
+        # A threshold candidate keys as the threshold rule it registers
+        # (#958 low side, #1197 high side): apart from a statistical one on
+        # the same sensor, each side apart from the other, and covered by its
+        # own rule. Only when it registers one: "window left open with the
+        # temperature above 30" registers an entry rule, and keyed as the
+        # temperature rule it would hide that rule's proposals (#1197 review).
+        threshold_key = _threshold_rule_key(candidate, evidence_paths)
+        if threshold_key is not None:
+            return threshold_key
     if subject == "lock" and predicate == "unlocked":
         # The unlocked-lock rules never gate on night and key night=any, so a
         # night-worded proposal would never be covered by its own rule.
@@ -1354,23 +1335,25 @@ def rule_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         sensor_id = str(params.get("sensor_entity_id", ""))
         if not sensor_id:
             return None
-        if params.get("below") is True:
-            # A low-side rule (#958) keys as its candidate does, context
-            # included, so the rule covers a later proposal of the same idea.
-            # The high side keeps the short key it had before.
-            night = "1" if params.get("require_night") else "any"
-            home = (
-                "0"
-                if params.get("require_away")
-                else "1"
-                if params.get("require_home")
-                else "any"
-            )
-            return (
-                f"v1|subject=sensor|predicate=power_threshold_below|night={night}|"
-                f"home={home}|scope=any|entities={sensor_id}"
-            )
-        return f"v1|subject=sensor|predicate=power_threshold|entities={sensor_id}"
+        # Keyed as its candidate is, context included, so the rule covers a
+        # later proposal of the same idea (#958 low side, #1197 high side).
+        predicate = (
+            "power_threshold_below"
+            if params.get("below") is True
+            else "power_threshold"
+        )
+        night = "1" if params.get("require_night") else "any"
+        home = (
+            "0"
+            if params.get("require_away")
+            else "1"
+            if params.get("require_home")
+            else "any"
+        )
+        return (
+            f"v1|subject=sensor|predicate={predicate}|night={night}|"
+            f"home={home}|scope=any|entities={sensor_id}"
+        )
     if template_id == "entity_state_duration":
         entity_id = str(params.get("entity_id", ""))
         target_state = str(params.get("target_state", ""))
@@ -1818,6 +1801,42 @@ def _strip_env_context_id_tokens(candidate_id: str) -> str:
     return "_".join(tokens)
 
 
+def _normalized_rule(
+    candidate: dict[str, Any], evidence_paths: list[str]
+) -> NormalizedRule | None:
+    """Return the rule the normalizer registers for *candidate*, else None."""
+    # Deferred: proposal_templates is the larger module and nothing else in
+    # this one needs it.
+    from .proposal_templates import normalize_candidate  # noqa: PLC0415
+
+    try:
+        return normalize_candidate({**candidate, "evidence_paths": evidence_paths})
+    except (TypeError, ValueError, AttributeError, UnicodeError):
+        # The normalizer also converts fields the key never reads
+        # (confidence_hint, the candidate_id hash). Keys are rebuilt from
+        # every stored proposal and discovery record on each run, so one
+        # malformed record must not fail the run (#1168 review).
+        return None
+
+
+def _threshold_rule_key(
+    candidate: dict[str, Any], evidence_paths: list[str]
+) -> str | None:
+    """
+    Key of the threshold rule the normalizer registers, else None (#1197).
+
+    Asked directly rather than mirrored, as for lock durations: the rule's
+    side, its one sensor and its context then match by construction, and a
+    candidate the normalizer sends to another template keeps its own key.
+    """
+    normalized = _normalized_rule(candidate, evidence_paths)
+    if normalized is None or normalized.template_id != "sensor_threshold_condition":
+        return None
+    return rule_semantic_key(
+        {"template_id": normalized.template_id, "params": normalized.params}
+    )
+
+
 def _lock_duration_rule_key(
     candidate: dict[str, Any], evidence_paths: list[str]
 ) -> str | None:
@@ -1833,20 +1852,7 @@ def _lock_duration_rule_key(
     a hand-copied check keyed them as the lock, so an active lock rule hid
     those distinct proposals (#1168 review).
     """
-    # Deferred: proposal_templates is the larger module and nothing else in
-    # this one needs it.
-    from .proposal_templates import normalize_candidate  # noqa: PLC0415
-
-    try:
-        normalized = normalize_candidate(
-            {**candidate, "evidence_paths": evidence_paths}
-        )
-    except (TypeError, ValueError, AttributeError, UnicodeError):
-        # The normalizer also converts fields the key never reads
-        # (confidence_hint, the candidate_id hash). Keys are rebuilt from
-        # every stored proposal and discovery record on each run, so one
-        # malformed record must not fail the run (#1168 review).
-        return None
+    normalized = _normalized_rule(candidate, evidence_paths)
     if normalized is None or normalized.template_id != "entity_state_duration":
         return None
     if not str(normalized.params.get("entity_id", "")).startswith("lock."):
