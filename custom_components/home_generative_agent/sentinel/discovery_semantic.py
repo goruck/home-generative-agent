@@ -66,6 +66,9 @@ _BARE_BRACKET_TOKEN_RE = re.compile(r"^([a-z_]+\.[a-z0-9_]+)(?:[.\[]|$)")
 # entities[derived.is_night] or entities[attributes.window_state] would key
 # pseudo-entities the normalizer resolves to nothing ("window" substring →
 # subject=entry_window), diverging candidate keys from their rule keys.
+# The domains the normalizer's entry "open for too long" rule watches (its
+# _find_entry_entity_ids domain gate, #1171).
+_ENTRY_DURATION_DOMAINS = frozenset({"binary_sensor", "cover"})
 _BARE_BRACKET_DOMAINS = frozenset(
     {
         "alarm_control_panel",
@@ -872,6 +875,18 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         )
     )
+    if not inactivity_refused and any(
+        entity_id.split(".", 1)[0] in _ENTRY_DURATION_DOMAINS
+        for entity_id in entity_ids
+    ):
+        # A door or window candidate the normalizer turns into an "open for
+        # too long" rule keys as that rule, as a lock's does (#1171). Asked
+        # for any contact sensor or cover cited, not only those keyed as
+        # entries here: the normalizer also finds a door named in the home's
+        # language from the prose.
+        duration_key = _duration_rule_key(candidate, evidence_paths, lock=False)
+        if duration_key is not None:
+            return duration_key
     subject = "unknown"
     entities: list[str] = []
     if inactivity_refused:
@@ -888,7 +903,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
     ):
         # A lock candidate the normalizer turns into an "unlocked for too
         # long" rule keys as that rule (#1165).
-        duration_key = _lock_duration_rule_key(candidate, evidence_paths)
+        duration_key = _duration_rule_key(candidate, evidence_paths, lock=True)
         if duration_key is not None:
             return duration_key
         # A candidate citing an alarm panel with an alarm state takes the
@@ -1837,11 +1852,13 @@ def _threshold_rule_key(
     )
 
 
-def _lock_duration_rule_key(
-    candidate: dict[str, Any], evidence_paths: list[str]
+def _duration_rule_key(
+    candidate: dict[str, Any], evidence_paths: list[str], *, lock: bool
 ) -> str | None:
     """
-    Key of the lock-duration rule the normalizer registers, else None.
+    Key of the state-duration rule the normalizer registers, else None.
+
+    On a lock with ``lock``, else on a door or window (#1171).
 
     Approving a lock candidate with a duration ("unlocked for more than 2
     hours") registers entity_state_duration on the lock, so the candidate
@@ -1855,7 +1872,7 @@ def _lock_duration_rule_key(
     normalized = _normalized_rule(candidate, evidence_paths)
     if normalized is None or normalized.template_id != "entity_state_duration":
         return None
-    if not str(normalized.params.get("entity_id", "")).startswith("lock."):
+    if str(normalized.params.get("entity_id", "")).startswith("lock.") != lock:
         return None
     return rule_semantic_key(
         {"template_id": normalized.template_id, "params": normalized.params}

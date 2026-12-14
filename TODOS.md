@@ -1712,6 +1712,18 @@ That satisfies all three cases at once: different devices with identical prose s
 
 ---
 
+### The candidate key does not read dot-notation evidence the normalizer reads
+
+**What:** `proposal_templates._extract_entity_id_from_evidence_path` reads evidence written as `lock.front.state` or `sensor.x.attributes.y`; `discovery_semantic._extract_entity_ids` does not. Such a candidate keys with fewer entities than its rule, or as `subject=unknown` with none, and every one of those shares one key, so one stored proposal hides the rest.
+
+**Why:** Found in the #1171 report; a fix was tried in the #1171 PR and dropped after its Codex pass. Reading those paths in the key changes other mirrored legs: a newly read `sensor.*` path turns on `_override_env_prose_steal`, and the sanitizer can then strip "while home" from an entry proposal the normalizer reads through its prose fallback, so approval registers the away rule instead; a context sensor joins a statistical key the normalizer's rule does not name, so the active rule stops covering it.
+
+**How to apply:** Read dot paths only where the leg asks the normalizer (the lock and entry duration keys already do), or move the key to the normalizer's routing (the entry below) first. Test with the two cases above.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
 ### Consider deriving candidate keys from the normalizer's actual routing instead of the hand-maintained mirror
 
 **What:** `candidate_semantic_key` hand-mirrors `normalize_candidate`'s branch order, and the battery-context ship (2026-08-10) was roughly the sixth mirror-asymmetry fix recorded in the module's own comments (#516, #518, #522, #524 rounds). The adversarial reviewer's structural suggestion: when normalization succeeds, derive the candidate's coverage key from the normalized rule itself (`rule_semantic_key(normalized)`), falling back to the textual key only for unsupported candidates — the whole branch-order drift class disappears. Two pre-existing mismatch shapes confirmed by Codex during that ship (both base-parity, deliberately NOT patched into the mirror): (1) the conjunctive battery leg fires before any mirror of the normalizer's text-derived entry branches, so a locale-named entry sensor plus an incidental battery sensor with "battery … below" prose keys `low_battery` while normalization registers `open_entry_while_away` — an existing hub-battery rule then silently suppresses the unrelated security candidate; (2) battery evidence plus incidental camera/motion evidence with pure battery prose keys `power_anomaly` (the sensor-only gate blocks the battery arm) while normalization still registers `low_battery_sensors`, so those candidates re-propose after approval.
