@@ -4806,9 +4806,11 @@ def _is_critical_action(  # noqa: PLR0911, PLR0912
     ) is not None and _script_tool_is_critical(bare_script, critical_actions, hass):
         return True
 
-    # Alarm panels already enforce their own code; never gate them with the
-    # generic PIN. Only when the call names that domain alone: with none, the
-    # first target being a panel says nothing of the rest.
+    # An alarm panel that asks for its own code is not gated with the generic
+    # PIN: only a template panel, below, and a rule naming the panel's service
+    # (the default one, for panels anyone can disarm without a code, #1055).
+    # Only when the call names that domain alone: with none, the first target
+    # being a panel says nothing of the rest.
     raw_domain = tool_args.get("domain")
     declared = raw_domain if isinstance(raw_domain, list) else [raw_domain]
     alarm_only = domain_given and {str(d).lower() for d in declared} == {
@@ -4836,7 +4838,20 @@ def _is_critical_action(  # noqa: PLR0911, PLR0912
     ):
         return True
     if alarm_only:
-        return False
+        # Only a rule naming the panel's own service holds it: one for the
+        # panels anyone can disarm without a code (#1055). A target the gate
+        # cannot name may be such a panel.
+        unresolved = not entities or call_target_domains(tool_args)[1]
+        return any(
+            matches_critical_rule(
+                domain=_ALARM_DOMAIN,
+                service=service,
+                entity_ids=entities,
+                critical_actions=critical_actions,
+                unresolved_target=unresolved,
+            )
+            for service in (*names.bare_services, *names.bare_actions)
+        )
     given = declared if domain_given else []
     return any(
         _bare_service_is_critical(service, tool_args, given, critical_actions, hass)

@@ -262,13 +262,19 @@ async def test_an_entity_already_named_by_the_rule_adds_nothing(
     hass: HomeAssistant,
 ) -> None:
     hass.states.async_set("cover.garage_door", "closed", {"device_class": "garage"})
-    assert expand_critical_rules(hass, RULES) == RULES
+    # With no alarm panel, the rule for panels without a code holds nothing.
+    assert expand_critical_rules(hass, RULES) == [
+        rule for rule in RULES if rule["domain"] != "alarm_control_panel"
+    ]
 
 
 def _reaches(hass: HomeAssistant, rules: Any = RULES) -> set[str]:
     """Return the entity ids the extended rules name beyond the given ones."""
-    extra = expand_critical_rules(hass, rules)[len(rules) :]
-    return {r[CRITICAL_RULE_EXACT_ENTITY] for r in extra}
+    return {
+        r[CRITICAL_RULE_EXACT_ENTITY]
+        for r in expand_critical_rules(hass, rules)
+        if CRITICAL_RULE_EXACT_ENTITY in r
+    }
 
 
 async def test_a_garage_cover_not_loaded_yet_is_held(hass: HomeAssistant) -> None:

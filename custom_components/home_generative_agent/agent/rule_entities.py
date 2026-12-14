@@ -58,6 +58,10 @@ than the relay: a garage cover whose open action also turns on the garage
 light holds the light too. Only a loaded template entity is read; templated
 targets are not followed, though the template entity itself stays held.
 
+A rule for alarm panels without a code (``CRITICAL_RULE_PANEL_WITHOUT_CODE``,
+#1055) is replaced by one copy per panel a call can disarm without knowing its
+code (``panels_without_code``); with no such panel it holds nothing.
+
 ``expand_critical_rules`` adds, for each such entity, a copy of the rule that
 matches that entity id exactly (``CRITICAL_RULE_EXACT_ENTITY``). Every screen
 downstream (the tool-call gate, intents, scripts, scenes, ``add_automation``)
@@ -109,11 +113,16 @@ from homeassistant.const import (
     ATTR_FRIENDLY_NAME,
     ATTR_RESTORED,
     CONF_ENTITIES,
+    STATE_UNAVAILABLE,
 )
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
-from .helpers import CRITICAL_RULE_EXACT_ENTITY, CRITICAL_RULE_REGISTRY_ID
+from .helpers import (
+    CRITICAL_RULE_EXACT_ENTITY,
+    CRITICAL_RULE_PANEL_WITHOUT_CODE,
+    CRITICAL_RULE_REGISTRY_ID,
+)
 from .template_actions import (
     RELAY_DOMAINS,
     action_scripts,
@@ -1073,9 +1082,13 @@ def expand_critical_rules(
     Return the rules plus a copy per entity they reach that their ids miss.
 
     One per entity an ``entity_match`` misses, and one per relay under a
-    switch_as_x wrapper a rule holds (see the module docstring).
+    switch_as_x wrapper a rule holds (see the module docstring). A rule for
+    alarm panels without a code is replaced by its copies, so the result does
+    not always start with the given rules.
     """
     expanded = [dict(rule) for rule in rules]
+    if hass is not None and getattr(hass, "states", None) is not None:
+        expanded = _panel_without_code_rules(hass, expanded)
     if hass is None or getattr(hass, "states", None) is None:
         if any(rule.get("entity_match") for rule in expanded):
             LOGGER.warning(
@@ -1118,6 +1131,70 @@ def expand_critical_rules(
         )
         unique.setdefault(key, rule)
     return expanded + [_with_registry_facts(hass, rule) for rule in unique.values()]
+
+
+_ALARM_DOMAIN = "alarm_control_panel"
+# The panel's own attribute and entity option: what code it takes, and the
+# code Home Assistant fills in when a call gives none.
+_ATTR_CODE_FORMAT = "code_format"
+_CONF_DEFAULT_CODE = "default_code"
+
+
+def panels_without_code(hass: HomeAssistant) -> list[str]:
+    """
+    Return the alarm panels a call can disarm without knowing a code (#1055).
+
+    One with no code format (it takes no code), one with a default code set
+    in its entity settings (Home Assistant fills it in), and one whose code
+    cannot be read: not set up yet, or not reporting, since an automation
+    the agent writes runs later. A disabled panel cannot run, so it is not
+    counted.
+    """
+    registry = er.async_get(hass)
+    entity_ids = {state.entity_id for state in hass.states.async_all(_ALARM_DOMAIN)}
+    entity_ids.update(
+        entry.entity_id
+        for entry in registry.entities.values()
+        if entry.domain == _ALARM_DOMAIN
+    )
+    found: list[str] = []
+    for entity_id in sorted(entity_ids):
+        entry = registry.async_get(entity_id)
+        if entry is not None and entry.disabled:
+            continue
+        state = hass.states.get(entity_id)
+        attributes = state.attributes if state is not None else {}
+        options = entry.options.get(_ALARM_DOMAIN, {}) if entry is not None else {}
+        if (
+            state is None
+            or attributes.get(ATTR_RESTORED)
+            # Whatever it showed last, while not reporting its code says
+            # nothing (#1055 review).
+            or state.state == STATE_UNAVAILABLE
+            or attributes.get(_ATTR_CODE_FORMAT) is None
+            or options.get(_CONF_DEFAULT_CODE)
+        ):
+            found.append(entity_id)
+    return found
+
+
+def _panel_without_code_rules(
+    hass: HomeAssistant, rules: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """Replace each rule for panels without a code by one copy per such panel."""
+    if not any(rule.get(CRITICAL_RULE_PANEL_WITHOUT_CODE) for rule in rules):
+        return rules
+    panels = panels_without_code(hass)
+    result: list[dict[str, str]] = []
+    for rule in rules:
+        if not rule.get(CRITICAL_RULE_PANEL_WITHOUT_CODE):
+            result.append(rule)
+            continue
+        result.extend(
+            _with_registry_facts(hass, {**rule, CRITICAL_RULE_EXACT_ENTITY: panel})
+            for panel in panels
+        )
+    return result
 
 
 def _with_registry_facts(hass: HomeAssistant, rule: dict[str, str]) -> dict[str, str]:
