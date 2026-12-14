@@ -197,6 +197,33 @@ _MIN_MULTI_ENTRY_COUNT = 2
 _DURATION_TERMS_PATTERN = re.compile(
     r"\b(?:duration|extended|prolonged|for|since|long)\b"
 )
+# A lock left unlocked for some time (#1170): a number with a unit, or a
+# phrase that says "too long". A bare "for", "since" or "long" is not one:
+# "Low battery alert for front door lock" and "unlocked while away, alert for
+# safety" are no duration. The number is a whole token ("1,5", ".5" and "-5"
+# are not read as 5, nor "lock.10h" as 10 hours), and a time before or after
+# something else ("2 days ago", "10 minutes after everyone leaves") is not how
+# long the lock stays unlocked.
+_NOT_RELATIVE = r"(?!\s+(?:ago|after|before|later|earlier|from\s+now)\b)"
+_LOCK_DURATION_AMOUNT_PATTERN = re.compile(
+    r"(?<![\w.,\-\u2212\u2013])(?<!\d\s)(?<!\d\u00a0)(?<!\d\u202f)"
+    r"(\d+(?:\.\d+)?)[\s-]*(minutes?|mins?|hours?|hrs?|h|days?)\b"
+    r"(?![.,]\d)" + _NOT_RELATIVE
+)
+# Spelled-out amounts, in hours.
+_LOCK_DURATION_WORDS: tuple[tuple[re.Pattern[str], float], ...] = (
+    (re.compile(r"\bhalf\s+an\s+hour\b" + _NOT_RELATIVE), 0.5),
+    (re.compile(r"(?<!half\s)\b(?:an|one)\s+hour\b" + _NOT_RELATIVE), 1.0),
+    (re.compile(r"\b(?:a|one)\s+day\b" + _NOT_RELATIVE), 24.0),
+)
+_LOCK_DURATION_PHRASE_PATTERN = re.compile(
+    r"\b(?:too\s+long|extended|prolonged|(?:a\s+)?long\s+(?:time|periods?))\b"
+)
+_HOURS_PER_UNIT = {"m": 1 / 60, "h": 1.0, "d": 24.0}
+# The longest unlocked time read; a longer one is no threshold Sentinel can
+# use (a huge one overflows the evaluator's timedelta), so the default
+# applies.
+_MAX_LOCK_DURATION_HOURS = 30 * 24.0
 # Qualitative hours phrases ("many hours", "several hours") are durations even
 # without a digit; bare "night hours"/"daytime hours" phrasing is not.
 _QUALITATIVE_HOURS_PATTERN = re.compile(
@@ -817,15 +844,18 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         )
 
-    # entity_state_duration: lock unlocked for too long.
+    # entity_state_duration: lock unlocked for too long. Only for an unlock
+    # held for a real duration, and never for a low-battery proposal, which
+    # the lock-battery branch below reads (#1170).
     if (
         lock_ids
         and not entry_ids
-        and _has_duration_signal(text)
-        and _contains_any(text, ("lock", "unlocked"))
+        and "unlock" in text
+        and _has_lock_duration_signal(text)
+        and not _has_low_battery_signal(text, slug_text)
     ):
         lock_id = lock_ids[0]
-        threshold_hours = _extract_threshold_hours(text)
+        threshold_hours = _extract_lock_duration_hours(text)
         default_rule_id = f"lock_unlocked_duration_{lock_id.replace('.', '_')}"
         return NormalizationResult(
             normalized=NormalizedRule(
@@ -2110,6 +2140,57 @@ def _extract_alarm_state(text: str) -> str | None:
         if state in text:
             return state
     return None
+
+
+def _lock_clauses(text: str) -> list[str]:
+    """
+    Return the clauses of *text* about a lock first, then the whole text.
+
+    A time in a clause about the lock is read before one elsewhere; "Lock
+    left unlocked. Alert after 4 hours." still has its time (#1170 review).
+    """
+    return [
+        *(c for c in re.split(r"[.;!?\n]+(?:\s|$)", text) if "lock" in c),
+        text,
+    ]
+
+
+def _has_lock_duration_signal(text: str) -> bool:
+    """Return True when *text* gives a lock's unlocked time (#1170)."""
+    return any(
+        _LOCK_DURATION_AMOUNT_PATTERN.search(clause)
+        or _LOCK_DURATION_PHRASE_PATTERN.search(clause)
+        or _QUALITATIVE_HOURS_PATTERN.search(clause)
+        or any(pattern.search(clause) for pattern, _ in _LOCK_DURATION_WORDS)
+        for clause in _lock_clauses(text)
+    )
+
+
+def _extract_lock_duration_hours(text: str) -> float:
+    """
+    Return the first unlocked time in *text*, in hours.
+
+    Minutes and days are read, and "an hour" or "half an hour". Zero is kept
+    (an alert as soon as it is unlocked); a time past the longest one read
+    gives the default.
+    """
+    for clause in _lock_clauses(text):
+        found: list[tuple[int, float]] = [
+            (
+                match.start(),
+                float(match.group(1)) * _HOURS_PER_UNIT[match.group(2)[0]],
+            )
+            for match in _LOCK_DURATION_AMOUNT_PATTERN.finditer(clause)
+        ]
+        found += [
+            (match.start(), hours)
+            for pattern, hours in _LOCK_DURATION_WORDS
+            if (match := pattern.search(clause))
+        ]
+        for _, hours in sorted(found):
+            if math.isfinite(hours) and 0 <= hours <= _MAX_LOCK_DURATION_HOURS:
+                return hours
+    return _DEFAULT_DURATION_HOURS
 
 
 def _has_duration_signal(text: str) -> bool:
