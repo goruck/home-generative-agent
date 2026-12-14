@@ -61,6 +61,10 @@ _SECOND_PASS_SUMMARY_CHARS = 40
 # Cap per-camera recognized_people list so facial-recognition deployments
 # do not exceed the token budget after summaries are dropped.
 _MAX_RECOGNIZED_PEOPLE = 5
+# Longest unit shown to the discovery model. Real units are a few characters
+# ("°C", "µg/m³", "kWh"); a customized attribute can hold any text, which
+# would only cost tokens (#1196).
+_MAX_UNIT_CHARS = 12
 
 # States considered "interesting" for anomaly detection — scored higher.
 _ANOMALOUS_STATES = {"on", "open", "unlocked", "triggered", "disarmed"}
@@ -68,8 +72,27 @@ _LOW_BATTERY_THRESHOLD = 20
 _RECENT_CHANGE_MINUTES = 30
 _MODERATE_CHANGE_MINUTES = 120
 
-# Type alias for the grouping key.
-_GroupKey = tuple[str, str | None, str | None, str]
+# Type alias for the grouping key: domain, device class, area, state, unit.
+_GroupKey = tuple[str, str | None, str | None, str, str | None]
+
+
+def _measurement_unit(domain: str, device_class: str | None, attrs: Any) -> str | None:
+    """
+    Return a measurement sensor's unit, None when there is none to show (#1196).
+
+    A threshold is compared in the sensor's own unit, so the model must see it
+    to write one (°C or °F, hPa or inHg, W or kW). A battery level is always a
+    percentage, so its unit only costs tokens.
+    """
+    if domain != "sensor" or device_class == "battery":
+        return None
+    unit = attrs.get("unit_of_measurement") if isinstance(attrs, dict) else None
+    if not isinstance(unit, str):
+        return None
+    unit = unit.strip()
+    if not unit or len(unit) > _MAX_UNIT_CHARS:
+        return None
+    return unit
 
 
 def _truncate_iso(iso_str: str | None) -> str | None:
@@ -178,6 +201,7 @@ def _filter_entities(snapshot: FullStateSnapshot) -> list[dict[str, Any]]:
                 "state": state,
                 "area": entity.get("area"),
                 "device_class": device_class,
+                "unit": _measurement_unit(domain, device_class, attrs),
                 "last_changed": entity.get("last_changed"),
             }
         )
@@ -185,7 +209,12 @@ def _filter_entities(snapshot: FullStateSnapshot) -> list[dict[str, Any]]:
 
 
 def _group_entities(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group entities by (domain, device_class, area, state)."""
+    """
+    Group entities by (domain, device_class, area, state, unit).
+
+    The unit is in the key so a °C and a °F sensor reading the same number in
+    one room do not share a group that names one unit for both (#1196).
+    """
     groups: dict[_GroupKey, list[str]] = defaultdict(list)
     last_changed_map: dict[_GroupKey, str | None] = {}
 
@@ -195,6 +224,7 @@ def _group_entities(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entity.get("device_class"),
             entity.get("area"),
             entity["state"],
+            entity.get("unit"),
         )
         groups[key].append(entity["entity_id"])
         existing = last_changed_map.get(key)
@@ -203,7 +233,7 @@ def _group_entities(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
             last_changed_map[key] = candidate
 
     grouped: list[dict[str, Any]] = []
-    for (domain, device_class, area, state), entity_ids in sorted(
+    for (domain, device_class, area, state, unit), entity_ids in sorted(
         groups.items(), key=lambda item: item[1][0]
     ):
         entry: dict[str, Any] = {
@@ -214,7 +244,11 @@ def _group_entities(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
             entry["area"] = area
         if device_class:
             entry["device_class"] = device_class
-        lc = _truncate_iso(last_changed_map.get((domain, device_class, area, state)))
+        if unit:
+            entry["unit"] = unit
+        lc = _truncate_iso(
+            last_changed_map.get((domain, device_class, area, state, unit))
+        )
         if lc:
             entry["last_changed"] = lc
         grouped.append(entry)
@@ -418,7 +452,7 @@ def reduce_snapshot_for_discovery(snapshot: FullStateSnapshot) -> dict[str, Any]
     if len(filtered) > _MAX_ENTITIES:
         filtered = filtered[:_MAX_ENTITIES]
 
-    # Phase 3: Group entities by (domain, device_class, area, state)
+    # Phase 3: Group entities by (domain, device_class, area, state, unit)
     grouped_entities = _group_entities(filtered)
 
     # Phase 4: Reduce camera activity

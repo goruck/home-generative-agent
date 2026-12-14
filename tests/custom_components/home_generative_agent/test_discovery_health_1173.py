@@ -626,3 +626,21 @@ async def test_setup_with_discovery_off_and_a_disable_clear_the_notice(
     _raise()
     await component.async_remove_entry(hass, entry)
     assert not _issues(hass)
+
+
+@pytest.mark.asyncio
+async def test_the_prompt_shows_units_as_written(hass: HomeAssistant) -> None:
+    """The model copies the unit it sees; an escape would reach the card (#1196)."""
+    call = AsyncMock(return_value=SimpleNamespace(content=GOOD))
+    reduced: dict[str, Any] = {
+        "entities": [{"entity_ids": ["sensor.attic"], "unit": "°F"}]
+    }
+    with (
+        patch.object(de, "reduce_snapshot_for_discovery", return_value=reduced),
+        patch.object(de, "run_sentinel_model_call", call),
+    ):
+        await _run(_engine(hass))
+    assert call.await_args is not None
+    prompt = call.await_args.args[1][1].content
+    assert '"unit":"°F"' in prompt
+    assert "\\u00b0" not in prompt
