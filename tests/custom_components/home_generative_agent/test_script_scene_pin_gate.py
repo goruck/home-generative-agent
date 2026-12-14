@@ -544,19 +544,6 @@ def test_without_hass_a_scene_or_script_is_held() -> None:
         ({"service": "turn_off", "entity_id": "script.open_garage"}, False),
         # A `service` argument with nothing to act on is not a service call.
         ({"service": "weather"}, False),
-        # Alarm panels keep their own code; a panel alone is not held.
-        (
-            {
-                "domain": "alarm_control_panel",
-                "service": "alarm_disarm",
-                "entity_id": "alarm_control_panel.home",
-            },
-            False,
-        ),
-        (
-            {"service": "alarm_disarm", "entity_id": ["alarm_control_panel.home"]},
-            False,
-        ),
         # One value and a list of it are the same field.
         (
             {

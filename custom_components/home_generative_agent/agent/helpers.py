@@ -1714,6 +1714,10 @@ CRITICAL_RULE_EXACT_ENTITY = "_exact_entity"
 # may name it by (#804). Internal like the marker above.
 CRITICAL_RULE_REGISTRY_ID = "_registry_id"
 INTERNAL_RULE_KEYS = frozenset({CRITICAL_RULE_EXACT_ENTITY, CRITICAL_RULE_REGISTRY_ID})
+# A rule holding only alarm panels that can be disarmed without a code typed
+# in (#1055): `rule_entities.expand_critical_rules` replaces it with one copy
+# per such panel. Matched as a plain rule, it holds every panel.
+CRITICAL_RULE_PANEL_WITHOUT_CODE = "panel_without_code"
 
 
 @dataclass(frozen=True)

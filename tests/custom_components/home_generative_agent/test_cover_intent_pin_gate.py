@@ -150,8 +150,6 @@ async def test_opening_a_door_cover_is_critical(
         ("intent__HassTurnOn", {"name": " all ", "domain": ["cover"]}),
         # No target at all: HA refuses it, so there is nothing to hold.
         ("intent__HassSetPosition", {"name": "all", "position": 50}),
-        # Stopping is not opening.
-        ("intent__HassStopMoving", {"name": "Garage Door"}),
         # HA acts on the named blinds and ignores the entity id.
         (
             "intent__HassTurnOn",
@@ -213,6 +211,13 @@ async def test_a_stop_rule_gates_the_stop_intent(home: HomeAssistant) -> None:
     """HassStopMoving stops a cover or a valve; a rule on stop_valve applies."""
     rules = [{"domain": "valve", "service": "stop_valve"}]
     assert _is_critical_action({"name": "Main Water"}, rules, "HassStopMoving", home)
+
+
+async def test_stopping_the_garage_door_is_critical(home: HomeAssistant) -> None:
+    """Stopped while it closes, it stays partly open (#1055)."""
+    assert _is_critical_action(
+        {"name": "Garage Door"}, RULES, "intent__HassStopMoving", home
+    )
 
 
 def test_without_hass_an_unreadable_slot_is_held() -> None:

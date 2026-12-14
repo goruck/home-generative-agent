@@ -97,8 +97,22 @@ RECOMMENDED_CRITICAL_ACTIONS: list[dict[str, str]] = [
     {"domain": "cover", "service": "set_cover_position", "entity_match": "door"},
     {"domain": "cover", "service": "set_cover_position", "entity_match": "gate"},
     {"domain": "cover", "service": "set_cover_position", "entity_match": "garage"},
+    # Tilting a garage door's panels, or stopping it mid-travel while it
+    # closes, leaves it partly open (#1055).
+    {"domain": "cover", "service": "open_cover_tilt", "entity_match": "garage"},
+    {"domain": "cover", "service": "stop_cover", "entity_match": "garage"},
     {"domain": "garage_door", "service": "open"},
     {"domain": "garage_door", "service": "toggle"},
+    # Disarming an alarm panel anyone can disarm without its code: one that
+    # takes no code, or has a default code set (#1055). A panel that asks for
+    # its own code keeps using it. `rule_entities.expand_critical_rules`
+    # turns this into one rule per such panel; without Home Assistant at hand
+    # it holds every disarm.
+    {
+        "domain": "alarm_control_panel",
+        "service": "alarm_disarm",
+        "panel_without_code": "true",
+    },
 ]
 CRITICAL_PIN_MIN_LEN = 4
 CRITICAL_PIN_MAX_LEN = 10
