@@ -150,6 +150,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{err}. The confirmation was used up. Do not repeat the action; "
             "tell the user to check the device before asking again."
         ),
+        "script_reported_failure": (
+            "The script ran and reported a problem: {err}. It may have done "
+            "part of its work before that. The confirmation was used up. Do "
+            "not repeat the action; tell the user to check the device before "
+            "asking again."
+        ),
         "automation_outcome_unknown": (
             "The automation may have been installed, but the install ended with "
             "an unexpected error: {err}. The confirmation was used up. Do not "
@@ -316,6 +322,12 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Potvrzení bylo použito. Akci neopakujte; požádejte uživatele, "
             "aby před dalším požadavkem zkontroloval zařízení."
         ),
+        "script_reported_failure": (
+            "Skript proběhl a nahlásil problém: {err}. Část své práce mohl "
+            "provést už předtím. Potvrzení bylo použito. Akci neopakujte; "
+            "požádejte uživatele, aby před dalším požadavkem zkontroloval "
+            "zařízení."
+        ),
         "automation_outcome_unknown": (
             "Automatizace možná byla nainstalována, ale instalace skončila "
             "neočekávanou chybou: {err}. Potvrzení bylo použito. Neopakujte ji; "
@@ -449,6 +461,11 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "action_outcome_unknown": (
             "操作可能已经执行，但以意外错误结束：{err}。这次确认已用掉。"
             "不要重复执行此操作；告诉用户先检查设备，再决定是否重新请求。"
+        ),
+        "script_reported_failure": (
+            "脚本已运行并报告了问题：{err}。它可能在此之前已完成部分操作。"
+            "这次确认已用掉。不要重复执行此操作；告诉用户先检查设备，"
+            "再决定是否重新请求。"
         ),
         "automation_outcome_unknown": (
             "自动化可能已经安装，但安装以意外错误结束：{err}。这次确认已用掉。"
