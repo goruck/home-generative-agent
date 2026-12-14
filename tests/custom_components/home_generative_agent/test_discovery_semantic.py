@@ -2796,7 +2796,8 @@ def test_environmental_threshold_candidate_keeps_context() -> None:
     any_key = candidate_semantic_key(any_hour)
     assert night_key is not None
     assert any_key is not None
-    assert "predicate=power_anomaly" in night_key
+    # Keyed as the threshold rule it registers (#1197).
+    assert "predicate=power_threshold|" in night_key
     assert "night=1" in night_key
     assert "night=any" in any_key
     assert night_key != any_key
@@ -3365,8 +3366,8 @@ def test_a_freeze_rule_and_an_overheat_rule_on_one_sensor_are_two_rules() -> Non
     low = rule_semantic_key(_threshold_rule(threshold=3, below=True))
 
     assert high == (
-        "v1|subject=sensor|predicate=power_threshold"
-        "|entities=sensor.crawlspace_temperature"
+        "v1|subject=sensor|predicate=power_threshold|night=any|home=any"
+        "|scope=any|entities=sensor.crawlspace_temperature"
     )
     assert low == (
         "v1|subject=sensor|predicate=power_threshold_below|night=any|home=any"
@@ -3864,3 +3865,140 @@ def test_staleness_wording_beside_a_door_is_still_refused_issue_1166() -> None:
     key = candidate_semantic_key(candidate)
     assert key is not None
     assert "subject=motion|predicate=inactivity" in key
+
+
+# --- #1197: a high-side threshold rule covers its own proposal ------------- #
+
+
+@pytest.mark.parametrize(
+    ("summary", "entity_ids"),
+    [
+        ("Temperature rises above 35.", ["sensor.crawlspace_temperature"]),
+        ("Temperature rises above 35 at night.", ["sensor.crawlspace_temperature"]),
+        (
+            "Temperature exceeds 86 °F while nobody is home.",
+            ["sensor.crawlspace_temperature"],
+        ),
+        ("Heater power above 1500 W.", ["sensor.heater_power"]),
+        ("Heater power above 1.5 kW at night.", ["sensor.heater_power"]),
+        # The rule lands on the power sensor, not the alphabetically first.
+        (
+            "Heater power above 1500 W while away.",
+            ["sensor.a_uptime", "sensor.heater_power"],
+        ),
+        (
+            "Attic temperature above 40.",
+            ["sensor.a_uptime", "sensor.attic_temperature"],
+        ),
+    ],
+)
+def test_a_high_side_rule_covers_its_own_proposal(
+    summary: str, entity_ids: list[str]
+) -> None:
+    """Without it, approved overheat rules were proposed again and again."""
+    candidate = _env_candidate(summary, entity_ids[0])
+    candidate["evidence_paths"] = [
+        f"entities[entity_id={entity_id}].state" for entity_id in entity_ids
+    ]
+    if "nobody" in summary or "away" in summary:
+        candidate["evidence_paths"].append("not derived.anyone_home")
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
+    assert normalized.params.get("below") is not True
+
+    rule_key = rule_semantic_key(normalized.as_dict())
+    candidate_key = candidate_semantic_key(candidate)
+
+    assert candidate_key is not None
+    assert "predicate=power_threshold|" in candidate_key
+    # Equal, not only covered: discovery drops a re-proposal on equality.
+    assert rule_key is not None
+    assert rule_key == candidate_key
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+def test_a_narrower_high_side_rule_does_not_cover_a_wider_proposal() -> None:
+    """An overheat rule only while away says nothing while someone is home."""
+    away_rule = rule_semantic_key(_threshold_rule(threshold=35, require_away=True))
+    any_time = candidate_semantic_key(_env_candidate("Temperature rises above 35."))
+
+    assert away_rule is not None
+    assert any_time is not None
+    assert not rule_key_covers_candidate_key(away_rule, any_time)
+
+
+def test_an_unusual_value_rule_does_not_cover_an_overheat_proposal() -> None:
+    """Different ideas on one sensor: each needs its own rule (#1197)."""
+    baseline_rule = rule_semantic_key(
+        {
+            "rule_id": "r",
+            "template_id": "baseline_deviation",
+            "params": {"entity_id": "sensor.crawlspace_temperature"},
+        }
+    )
+    overheat = candidate_semantic_key(_env_candidate("Temperature rises above 35."))
+
+    assert baseline_rule is not None
+    assert overheat is not None
+    assert not rule_key_covers_candidate_key(baseline_rule, overheat)
+
+
+@pytest.mark.parametrize(
+    ("summary", "entity_id"),
+    [
+        ("Temperature rises above 35.", "sensor.crawlspace_temperature"),
+        ("Temperature exceeds 100, at night.", "sensor.crawlspace_temperature"),
+        ("Below 5 or above 30.", "sensor.crawlspace_temperature"),
+        ("Temperature normally stays below 25.", "sensor.crawlspace_temperature"),
+        ("Temperature under 50 percent of normal.", "sensor.crawlspace_temperature"),
+        ("Washer power above 5 W.", "sensor.washer_power"),
+        ("Washer power drops below 5 W.", "sensor.washer_power"),
+        ("Humidity is unusual.", "sensor.bath_humidity"),
+        ("Humidity above 70% for an hour.", "sensor.bath_humidity"),
+        ("Power deviates 30% from baseline.", "sensor.washer_power"),
+    ],
+)
+def test_the_key_names_the_high_side_exactly_when_the_rule_has_it(
+    summary: str, entity_id: str
+) -> None:
+    """The key module mirrors the normalizer's reading of a high-side rule."""
+    candidate = _env_candidate(summary, entity_id)
+    normalized = normalize_candidate(candidate)
+    high_side_rule = (
+        normalized is not None
+        and normalized.template_id == "sensor_threshold_condition"
+        and normalized.params.get("below") is not True
+    )
+
+    key = candidate_semantic_key(candidate) or ""
+
+    assert ("predicate=power_threshold|" in key) is high_side_rule
+
+
+@pytest.mark.parametrize("limit", ["above 30", "below 3"])
+def test_an_entry_proposal_naming_a_threshold_keeps_its_own_key(limit: str) -> None:
+    """It registers an entry rule: keyed as the temperature rule, one hid the other."""
+    context = ["not derived.anyone_home", "derived.is_night"]
+    temperature = "entities[entity_id=sensor.attic_temperature].state"
+    window = _env_candidate(
+        f"Window left open with temperature {limit} while away at night."
+    )
+    window["evidence_paths"] = [
+        "entities[entity_id=binary_sensor.attic_contact].state",
+        temperature,
+        *context,
+    ]
+    threshold = _env_candidate(f"Temperature {limit} while away at night.")
+    threshold["evidence_paths"] = [temperature, *context]
+
+    normalized = normalize_candidate(window)
+    assert normalized is not None
+    assert normalized.template_id != "sensor_threshold_condition"
+    window_key = candidate_semantic_key(window)
+    threshold_key = candidate_semantic_key(threshold)
+
+    assert window_key is not None
+    assert threshold_key is not None
+    assert "predicate=power_threshold" in threshold_key
+    assert window_key != threshold_key
