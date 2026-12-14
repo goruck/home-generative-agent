@@ -707,8 +707,10 @@ class SentinelDiscoveryEngine:
         reduced_snapshot = redact_network_identifiers(
             reduce_snapshot_for_discovery(snapshot)
         )
+        # Not ASCII-escaped: the model is asked to write a sensor's unit as
+        # the snapshot shows it, and would copy "\u00b0F" for "°F" (#1196).
         compact_snapshot = json.dumps(
-            reduced_snapshot, default=str, separators=(",", ":")
+            reduced_snapshot, default=str, separators=(",", ":"), ensure_ascii=False
         )
         # Bug 3 fix: prune stale unsupported proposals before building exclusion
         # context so they stop blocking the card indefinitely.  Wrapped in
