@@ -788,6 +788,9 @@ class SentinelEngine:
         _AUTONOMY_OVERRIDES[entry_id] = (level, expires_at)
         _OVERRIDE_BASES[entry_id] = base_level
         self._set_actions_stopped(level, base_level)
+        if level < 1:
+            # Triage stops with it; its notice must not stay up (#1195).
+            self._hide_triage_issue()
         # Level 0 silences every finding alert until it ends: say so louder.
         LOGGER.log(
             logging.WARNING if level == 0 else logging.INFO,
@@ -1043,9 +1046,28 @@ class SentinelEngine:
             return
         try:
             self._triage_service.end_run()
+            if self._triage_off():
+                # Not running: no run would clear a notice from before (#1195).
+                self._triage_service.hide_issue()
         except Exception:
             # Only bookkeeping: alerts went out either way (#1188).
             LOGGER.exception("Could not record how this run's triage went.")
+
+    def _triage_off(self) -> bool:
+        """Return True while the level in force runs no triage (under 1)."""
+        if self._suppression.is_read_only:
+            # Read-only saved state runs as level 0.
+            return True
+        return bool(self._entry_id) and self.get_autonomy_level(self._entry_id) < 1
+
+    def _hide_triage_issue(self) -> None:
+        """Take triage's notice down now that it is off; never raise (#1195)."""
+        if self._triage_service is None:
+            return
+        try:
+            self._triage_service.hide_issue()
+        except Exception:
+            LOGGER.exception("Could not clear the triage notice.")
 
     def triage_health(self) -> dict[str, Any]:
         """Return how triage's runs have been ending (#1188), None when off."""

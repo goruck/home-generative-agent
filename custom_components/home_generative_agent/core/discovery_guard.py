@@ -371,6 +371,24 @@ def async_clear_triage_issue(hass: HomeAssistant, entry_id: str) -> None:
     _clear(hass, entry_id, _TRIAGE)
 
 
+@callback
+def async_hide_triage_issue(hass: HomeAssistant, entry_id: str) -> None:
+    """
+    Take triage's notice down while triage does not run, keeping its count.
+
+    Triage runs only at autonomy level 1 or higher, and the level can drop at
+    runtime without a reload (#1195): a notice left up would say triage keeps
+    failing while it is not running. The record stays, so a raised level that
+    fails again shows the notice again at once. A dismissed notice is left
+    be: it shows nothing, and deleting it would forget the dismissal.
+    """
+    registry = ir.async_get(hass)
+    for cause in set(_TRIAGE.causes.values()):
+        issue = registry.async_get_issue(DOMAIN, _issue_id(cause, entry_id))
+        if issue is not None and issue.active and issue.dismissed_version is None:
+            ir.async_delete_issue(hass, DOMAIN, _issue_id(cause, entry_id))
+
+
 def resolved_model_name(model: Any) -> str:
     """
     Best-effort name of the model a runnable will actually invoke.

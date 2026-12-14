@@ -91,6 +91,7 @@ from custom_components.home_generative_agent.core.discovery_guard import (
     OUTCOME_INVALID_OUTPUT,
     OUTCOME_NO_MODEL,
     OUTCOME_OK,
+    async_hide_triage_issue,
     async_sync_triage_issue,
     failed_call_outcome,
     resolved_model_name,
@@ -349,6 +350,12 @@ class SentinelTriageService:
                 outcome, self._run_answered_by or resolved_model_name(self._model)
             )
         async_sync_triage_issue(self._hass, self._entry_id, self._health)
+
+    def hide_issue(self) -> None:
+        """Take the notice down while triage is not running (#1195)."""
+        if self._hass is None or self._entry_id is None:
+            return
+        async_hide_triage_issue(self._hass, self._entry_id)
 
     def health(self) -> dict[str, Any]:
         """Return how triage's runs have been ending, for the health sensor."""
