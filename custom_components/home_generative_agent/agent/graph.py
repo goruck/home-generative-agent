@@ -157,6 +157,7 @@ from .helpers import (
     runs_a_command_later,
     sanitize_tool_args,
     sanitize_tool_text,
+    script_reported_failure,
     thread_has_pending_action,
     tool_call_data,
     tool_exclusions,
@@ -4125,7 +4126,9 @@ _RESULT_FAILURE_KEYS = ("error", "warning", "failure", "partial_failure")
 
 def _result_succeeded(msg: ToolMessage) -> bool:
     """Return True when a tool result says nothing failed or is still held."""
-    if msg.status == "error":
+    # A script that says it failed is not "Done.", and partly acted below,
+    # so no "try again" either (#1097).
+    if msg.status == "error" or script_reported_failure(msg.content) is not None:
         return False
     if not isinstance(msg.content, str):
         return True
@@ -4167,6 +4170,9 @@ def _result_partly_acted(msg: ToolMessage) -> bool:
         # not "Done.", and not "try again", which would install a second.
         if msg.content.startswith(AUTOMATION_ADDED_PREFIX):
             return AUTOMATION_PUSHES_LEFT_ORDINARY in msg.content
+    if script_reported_failure(msg.content) is not None:
+        # It may have acted before it failed (#1097).
+        return True
     data = loads_or_none(msg.content) if isinstance(msg.content, str) else None
     return isinstance(data, dict) and bool(data.get("partial_failure"))
 

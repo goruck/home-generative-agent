@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 from langchain_core.messages import ToolMessage
 
-from custom_components.home_generative_agent.agent import graph
+from custom_components.home_generative_agent.agent import graph, helpers
 from custom_components.home_generative_agent.agent.helpers import (
     PinReply,
     tool_call_data,
@@ -286,3 +286,96 @@ async def test_a_half_done_call_reaches_the_model_as_success_naming_the_rest(
     assert message.status == "success"
     content = json.loads(cast("str", message.content))
     assert content["failed_devices"] == ["Back Lock"]
+
+
+# --- #1097: a script that reports its own failure ---------------------------- #
+
+_SCRIPT_FAILED = {"result": {"success": False, "error": "Lock jammed"}}
+
+
+async def test_a_pin_confirmed_script_that_reports_failure_may_have_run(
+    tool_result_cls: type,
+) -> None:
+    """
+    Home Assistant's script tool sets no error flag: the failure is the script's.
+
+    It may have acted before it failed, so the reply says "may have run" and
+    does not invite a second unlock (#1097).
+    """
+    api = _FakeAPI(tool_result_cls(data=_SCRIPT_FAILED))
+    config = _pin_config(api)
+    confirm = cast("Any", confirm_sensitive_action).coroutine
+
+    reply = await confirm("aid", "1234", config=config, store=None)
+
+    assert api.calls == ["HassTurnOff"]
+    assert "completed" not in reply
+    # The script's own words, quoted alone, not its whole answer.
+    assert 'reported a problem: "Lock jammed".' in reply
+    assert "Do not repeat the action" in reply
+    assert "can ask again" not in reply
+    pin_reply = config["configurable"]["pin_reply"]
+    assert pin_reply.outcome == "unknown"
+    # The confirmation is used up.
+    again = await confirm("aid", "1234", config=config, store=None)
+    assert "not found or expired" in again
+    assert api.calls == ["HassTurnOff"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        # A soft note after acting is the script's own business.
+        {"result": {"success": True, "error": "Notification not sent"}},
+        {"result": {"error": "Notification not sent"}},
+        # Not the script tool's shape.
+        {"result": {"success": False}, "extra": 1},
+        {"result": "done"},
+        {"result": [{"success": False}]},
+    ],
+)
+async def test_other_script_answers_still_read_as_done(
+    tool_result_cls: type, data: dict[str, Any]
+) -> None:
+    api = _FakeAPI(tool_result_cls(data=data))
+    confirm = cast("Any", confirm_sensitive_action).coroutine
+
+    reply = json.loads(
+        await confirm("aid", "1234", config=_pin_config(api), store=None)
+    )
+
+    assert reply["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("result", "said"),
+    [
+        ({"success": False, "error": "Lock jammed"}, "Lock jammed"),
+        ({"success": False, "message": "Door ajar"}, "Door ajar"),
+        ({"success": False, "error": "  "}, "success: false"),
+        ({"success": False}, "success: false"),
+    ],
+)
+def test_script_reported_failure_reads_the_scripts_words(
+    result: dict[str, Any], said: str
+) -> None:
+    payload = {"result": result}
+    assert helpers.script_reported_failure(payload) == said
+    # As the tool message carries it, and encoded once more.
+    assert helpers.script_reported_failure(json.dumps(payload)) == said
+    assert helpers.script_reported_failure(json.dumps(json.dumps(payload))) == said
+
+
+async def test_a_script_that_reports_failure_is_not_done_nor_try_again(
+    tool_result_cls: type,
+) -> None:
+    """On a normal turn, a silent model must not get "Done." for it (#1097)."""
+    api = _FakeAPI(tool_result_cls(data=_SCRIPT_FAILED))
+
+    message = await graph._run_ha_tool("unlock_door", {}, _ctx(api), {"id": "call1"})
+
+    # The model still reads the script's own words.
+    assert json.loads(cast("str", message.content)) == _SCRIPT_FAILED
+    assert not graph._result_succeeded(message)
+    # It may have acted: the line that does not ask to try again.
+    assert graph._result_partly_acted(message)

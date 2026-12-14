@@ -2305,6 +2305,35 @@ def parse_tool_response(
     return content_str, status
 
 
+def script_reported_failure(data: Any) -> str | None:
+    """
+    Return what a script said when it reported its own failure, else None.
+
+    Home Assistant's script tool answers ``{"result": <the script's response
+    variable>}`` with its error flag unset, so a script that answers
+    ``{"success": false, "error": "Lock jammed"}`` read as done (#1097). Only
+    that exact shape, and only ``success: false``: the response is the
+    script's own data, and a bare ``error`` may be a soft note about a later
+    step after it acted. The script may have acted before it failed, so the
+    callers say it may have run, never that it failed (no retry).
+    """
+    if isinstance(data, str):
+        data = loads_or_none(data)
+        if isinstance(data, str):
+            # Encoded once more on the way, as `_result_succeeded` reads it.
+            data = loads_or_none(data)
+    if not isinstance(data, dict) or set(data) != {"result"}:
+        return None
+    result = data["result"]
+    if not isinstance(result, dict) or result.get("success") is not False:
+        return None
+    for key in ("error", "message", "reason"):
+        text = result.get(key)
+        if isinstance(text, str) and text.strip():
+            return text
+    return "success: false"
+
+
 def drop_empty_args(tool_args: dict[str, Any]) -> dict[str, Any]:
     """Remove empty/None argument values, which HA's tool schemas reject."""
     cleaned: dict[str, Any] = {}

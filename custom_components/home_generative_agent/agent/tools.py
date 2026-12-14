@@ -146,6 +146,7 @@ from .helpers import (
     resolve_critical_action_policy,
     sanitize_tool_args,
     sanitize_tool_text,
+    script_reported_failure,
     tool_call_data,
     with_failure_note,
 )
@@ -1647,7 +1648,7 @@ def _quoted_tool_text(text: str) -> str:
     )
 
 
-async def _execute_pending_action(  # noqa: PLR0911, PLR0912
+async def _execute_pending_action(  # noqa: PLR0911, PLR0912, PLR0915
     resolved_action_id: str,
     action: dict[str, Any],
     cfg: Mapping[str, Any],
@@ -1756,12 +1757,23 @@ async def _execute_pending_action(  # noqa: PLR0911, PLR0912
         reply_key, outcome = "action_outcome_unknown", PIN_OUTCOME_UNKNOWN
         failure = type(err).__name__
     else:
-        if not response.error and status != "error":
-            return _completed_reply(cfg, action, resolved_action_id, data, status), None
-        # HA 2026.10's error flag gets the same reply as a raised error.
-        failure = _tool_failure_reason(data) or (
-            content if status == "error" else json.dumps(response.data, default=str)
+        script_failure = (
+            None
+            if response.error or status == "error"
+            else script_reported_failure(data)
         )
+        if script_failure is not None:
+            # The script says it failed, but it may have acted first: no
+            # "failed", which invites a second unlock or arm (#1097).
+            reply_key, outcome = "script_reported_failure", PIN_OUTCOME_UNKNOWN
+            failure = script_failure
+        elif not response.error and status != "error":
+            return _completed_reply(cfg, action, resolved_action_id, data, status), None
+        else:
+            # HA 2026.10's error flag gets the same reply as a raised error.
+            failure = _tool_failure_reason(data) or (
+                content if status == "error" else json.dumps(response.data, default=str)
+            )
     _record_confirmed(cfg, action, outcome)
     reply = pin_msg(cfg.get("hass"), reply_key, err=_quoted_tool_text(failure))
     # "May have run" is no failure to retry (#1023 review): only a call that
