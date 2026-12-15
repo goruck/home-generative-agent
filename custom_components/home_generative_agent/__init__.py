@@ -369,6 +369,10 @@ from .core.llm_api_guard import (
 )
 from .core.memories import register_memory_services
 from .core.migrations import migrate_person_gallery
+from .core.model_provider_guard import (
+    async_clear_model_provider_issue,
+    async_sync_model_provider_issue,
+)
 from .core.openai_client import CompatibleChatOpenAI, StatelessReasoningChatOpenAI
 from .core.openai_preload import preload_openai_resources
 from .core.person_gallery import PersonGalleryDAO
@@ -391,6 +395,7 @@ from .core.subentry_resolver import (
     build_model_deployments,
     chosen_fallback_ids,
     configured_sentinel_model,
+    entry_had_model_provider,
     legacy_feature_configs,
     legacy_model_provider_configs,
     provider_credential,
@@ -2696,6 +2701,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     options = resolve_runtime_options(entry)
     conf = dict(options)
     providers = resolve_model_provider_configs(entry, options)
+    provider_missing = not providers and (
+        db_uri is not None or entry_had_model_provider(entry)
+    )
+    if not providers:
+        LOGGER.log(
+            logging.WARNING if provider_missing else logging.INFO,
+            "No Model Provider is configured for this entry, so no model "
+            "runs: the conversation agent cannot answer, cameras are not "
+            "analysed and Sentinel's model steps are off. Add one under "
+            "Settings → Devices & services → Home Generative Agent → Model "
+            "Provider.",
+        )
     model_deployments = build_model_deployments(entry, providers, options)
     fallback_chains = resolve_fallback_chains(entry, providers, options)
     # The store holds one model's vectors, so an embedding fallback is left
@@ -3068,7 +3085,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Health checks (fast, non-fatal)
     health_timeout = 2.0
-    ollama_urls = configured_ollama_urls(conf, fallback=base_ollama_url)
+    # With no Model Provider there is no server to check: the default URL is
+    # nobody's choice, and one that answered there would be used (#1118).
+    ollama_urls = (
+        configured_ollama_urls(conf, fallback=base_ollama_url) if providers else []
+    )
     # Only each category's head provider reaches the options, so an Ollama
     # provider used only as a fallback would never be checked or built at its
     # own URL, leaving its chain empty (issue #749). A head runs at its
@@ -6071,6 +6092,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         entry.entry_id,
         database_missing=db_uri is None and bool(providers),
     )
+    # The mirror image: no provider on an entry that is past onboarding (it
+    # has a database, or a feature still names a provider that was deleted).
+    async_sync_model_provider_issue(
+        hass, entry.entry_id, provider_missing=provider_missing
+    )
     # Same placement: a selection holding only APIs the agent skips (the
     # admin-only "Home Assistant" API) fails every turn, and an install that
     # saved one before the Options form refused it (#998) has no other notice
@@ -6342,6 +6368,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # (a disable would otherwise leave it standing); the next successful
     # setup re-raises it if the database is still missing.
     async_clear_database_issue(hass, entry.entry_id)
+    async_clear_model_provider_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
@@ -6375,6 +6402,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     """
     forget_entry(entry.entry_id)
     async_clear_database_issue(hass, entry.entry_id)
+    async_clear_model_provider_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
