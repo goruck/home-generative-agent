@@ -134,8 +134,7 @@ def test_a_feature_naming_a_provider_means_one_was_deleted() -> None:
 async def test_new_entry_probes_nothing_and_raises_no_issue(
     hass: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Onboarding: no default-URL probe, no Repairs notice, an info line."""
-    caplog.set_level(logging.INFO)
+    """Onboarding: no default-URL probe, no Repairs notice, a log warning."""
     entry, probed = _prepare(hass, monkeypatch, subentries=[_feature(None)])
 
     assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
@@ -143,7 +142,7 @@ async def test_new_entry_probes_nothing_and_raises_no_issue(
     assert probed == []
     assert _issue(hass, entry.entry_id) is None
     records = [r for r in caplog.records if _NO_PROVIDER_LOG in r.message]
-    assert [r.levelno for r in records] == [logging.INFO]
+    assert [r.levelno for r in records] == [logging.WARNING]
 
 
 @pytest.mark.asyncio
