@@ -4828,7 +4828,7 @@ def test_dangling_pin_warning_without_a_replacement(
     With no remaining provider able to serve it, the warning says so.
 
     The remaining provider serves embeddings only. Deleting the last provider
-    of all is a different case: the legacy Ollama default stands in (#1118).
+    of all is a different case: nothing runs and Repairs says so (#1118).
     """
     entry = _dangling_conversation_entry()
     embed_only = DummySubentry(
@@ -4893,6 +4893,97 @@ def test_dangling_pin_warning_only_on_the_reload_path(
         resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
 
     assert not [r for r in caplog.records if "no longer exists" in r.getMessage()]
+
+
+def _entry_with_fallbacks(pin: str, fallbacks: list[str]) -> DummyEntry:
+    """Conversation on *pin* with ranked *fallbacks*; providers A and C exist."""
+    feature = DummySubentry(
+        "feat",
+        SUBENTRY_TYPE_FEATURE,
+        "Conversation",
+        {
+            "feature_type": "conversation",
+            "model_provider_id": pin,
+            "fallback_provider_ids": fallbacks,
+            CONF_FEATURE_MODEL: {CONF_FEATURE_MODEL_NAME: "gpt-5.5"},
+        },
+    )
+    entry = DummyEntry()
+    entry.subentries = {
+        s.subentry_id: s
+        for s in (
+            _provider("prov_a", "OpenAI A", "openai", "sk-a"),
+            _provider("prov_c", "OpenAI C", "openai", "sk-c"),
+            feature,
+        )
+    }
+    return entry
+
+
+def test_deleted_fallback_is_named_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A deleted provider that was only a feature's fallback is not dropped unsaid.
+
+    The pin still exists, so the deleted-pin warning does not fire, and the
+    feature is left with one fallback of the two it ranked (#1118).
+    """
+    entry = _entry_with_fallbacks("prov_a", ["deleted-b", "prov_c"])
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+    providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+    chains = resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    expected = (
+        "Feature 'conversation' ranks 1 fallback model provider(s) that no "
+        "longer exist; they are skipped. Open the feature and save it to "
+        "choose its fallbacks again."
+    )
+    assert warnings == [expected]
+    assert [p.entry_id for p in chains["chat"]] == ["prov_a", "prov_c"]
+
+
+def test_deleted_fallback_warning_beside_the_deleted_pin_one(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Pin and a fallback both deleted: each gets its own line."""
+    entry = _entry_with_fallbacks("deleted-a", ["deleted-b", "deleted-b"])
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2, warnings
+    assert "is assigned a model provider that no longer exists" in warnings[0]
+    assert "ranks 1 fallback model provider(s)" in warnings[1]
+
+
+def test_deleted_fallback_is_not_logged_with_no_provider_left(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With every provider gone the form cannot drop the ids, so no advice."""
+    entry = _entry_with_fallbacks("deleted-a", ["deleted-b"])
+    entry.subentries = {"feat": entry.subentries["feat"]}
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if "fallback" in r.getMessage()]
+
+
+def test_existing_fallbacks_log_nothing(caplog: pytest.LogCaptureFixture) -> None:
+    """Fallbacks that all exist, and the other resolvers, stay quiet."""
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(_entry_with_fallbacks("prov_a", ["prov_c"]))  # type: ignore[arg-type]
+        entry = _entry_with_fallbacks("prov_a", ["deleted-b"])
+        providers = resolve_model_provider_configs(entry, {})  # type: ignore[arg-type]
+        build_model_deployments(entry, providers, {})  # type: ignore[arg-type]
+        resolve_fallback_chains(entry, providers, {})  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if r.levelname == "WARNING"]
 
 
 def _provider(sid: str, name: str, ptype: str, key: str) -> DummySubentry:
