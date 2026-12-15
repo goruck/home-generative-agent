@@ -10,6 +10,7 @@ import math
 import re
 import unicodedata
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
@@ -130,7 +131,6 @@ from .helpers import (
     TOOL_STATUS_PARTIAL,
     ConfigurableData,
     IntentResults,
-    base_tool_name,
     drop_empty_args,
     intent_results,
     keep_pin_prompt,
@@ -213,8 +213,33 @@ async def resolve_entity_ids(  # noqa: D417
     return resolved
 
 
-def _map_alarm_service(tool_name: str, requested_state: str) -> str:
-    """Map requested alarm state or intent to the HA service."""
+ALARM_TOOL = "alarm_control"
+
+
+@dataclass(frozen=True)
+class AlarmCall:
+    """The one service call an `alarm_control` request makes."""
+
+    entity_id: str
+    service: str
+    code: str
+
+
+_ALARM_ARGS = ("name", "entity_id", "state", "code")
+# Set by the graph's tool node for the one `alarm_control` call its task
+# runs, after the Critical Action PIN check let that call through.
+SCREENED_ALARM_CALL: ContextVar[AlarmCall | None] = ContextVar(
+    "hga_screened_alarm_call", default=None
+)
+
+
+def _map_alarm_service(requested_state: str) -> str:
+    """
+    Map the requested alarm state to the HA service.
+
+    No state arms home, as the tool's description says. It used to disarm,
+    as any word the map does not know did.
+    """
     service_map = {
         "arm_home": "alarm_arm_home",
         "home": "alarm_arm_home",
@@ -235,9 +260,18 @@ def _map_alarm_service(tool_name: str, requested_state: str) -> str:
         "off": "alarm_disarm",
         "disarmed": "alarm_disarm",
     }
-    is_arm_intent = base_tool_name(tool_name) == "HassTurnOn"
-    default_service = "alarm_arm_home" if is_arm_intent else "alarm_disarm"
-    return service_map.get(requested_state, default_service)
+    if not requested_state:
+        return "alarm_arm_home"
+    service = service_map.get(requested_state)
+    if service is None:
+        # Never guessed: an unknown word used to disarm (#1206).
+        msg = (
+            f"Unknown alarm state {requested_state[:40]!r}; use one of "
+            "arm_home, arm_away, arm_night, arm_vacation, arm_custom_bypass "
+            "or disarm."
+        )
+        raise HomeAssistantError(msg)
+    return service
 
 
 def _extract_alarm_code(tool_args: dict[str, Any]) -> str:
@@ -337,20 +371,44 @@ def _alarm_warning(*, is_arm_request: bool, inferred_status: str) -> str | None:
     return None
 
 
+def resolve_alarm_call(hass: HomeAssistant, tool_args: Mapping[str, Any]) -> AlarmCall:
+    """
+    Return the panel, service and code an `alarm_control` request names.
+
+    Read once, by the Critical Action PIN check and by the tool, so the call
+    that is screened is the call that runs (#1206). Raises HomeAssistantError
+    for a request the tool refuses: an unknown state, no code, no panel.
+    """
+    # Only the tool's own arguments, without the empty ones, as the tool
+    # gets them: a null code is no code, and a slot the tool does not take
+    # gives none.
+    args = {
+        key: tool_args[key]
+        for key in _ALARM_ARGS
+        if tool_args.get(key) not in (None, "")
+    }
+    service = _map_alarm_service(str(args.get("state") or "").strip().lower())
+    code = _extract_alarm_code(args)
+    return AlarmCall(_resolve_alarm_entity(hass, args), service, code)
+
+
 async def _perform_alarm_control(
-    hass: HomeAssistant, tool_name: str, tool_args: dict[str, Any]
+    hass: HomeAssistant, tool_args: dict[str, Any]
 ) -> dict[str, Any]:
     """Arm or disarm an alarm_control_panel entity and report its state."""
-    requested_state = str(tool_args.get("state") or "").lower()
-    resolved_service = _map_alarm_service(tool_name, requested_state)
-    code = _extract_alarm_code(tool_args)
-    entity_id = _resolve_alarm_entity(hass, tool_args)
+    # The call the PIN check let through, when it screened this one: resolved
+    # again, a panel removed in between could give way to another (#1206).
+    call = SCREENED_ALARM_CALL.get() or resolve_alarm_call(hass, tool_args)
+    return await run_alarm_call(hass, call)
 
-    data: dict[str, Any] = {"entity_id": entity_id, "code": code}
+
+async def run_alarm_call(hass: HomeAssistant, call: AlarmCall) -> dict[str, Any]:
+    """Make an alarm panel's service call and report the panel's state."""
+    entity_id, resolved_service = call.entity_id, call.service
     await hass.services.async_call(
         "alarm_control_panel",
         resolved_service,
-        data,
+        {"entity_id": entity_id, "code": call.code},
         blocking=True,
     )
 
@@ -1668,6 +1726,8 @@ async def _execute_pending_action(  # noqa: PLR0911, PLR0912, PLR0915
         return await _execute_pending_automation(
             resolved_action_id, action, cfg, deadline
         )
+    if tool_name == ALARM_TOOL:
+        return await _execute_pending_alarm(resolved_action_id, action, cfg, deadline)
 
     ha_llm_api, api_err = _ensure_api(cfg)
     if api_err or ha_llm_api is None:
@@ -1781,6 +1841,89 @@ async def _execute_pending_action(  # noqa: PLR0911, PLR0912, PLR0915
     return None, reply if outcome == PIN_OUTCOME_UNKNOWN else ToolFailure(reply)
 
 
+def held_alarm_args(call: AlarmCall) -> dict[str, Any]:
+    """
+    Return an alarm call as the PIN check reads it and a held action keeps it.
+
+    Shaped like a service call on the panel, so the rules screen it and the
+    PIN line names it like any other. The alarm code stays with the held
+    action, in memory, until the PIN is given or the action expires.
+    """
+    return {
+        "domain": "alarm_control_panel",
+        "service": call.service,
+        "entity_id": call.entity_id,
+        "code": call.code,
+    }
+
+
+def _held_alarm_call(
+    hass: HomeAssistant | None, action: Mapping[str, Any]
+) -> AlarmCall | None:
+    """Return the held alarm call, or None when it can no longer run as held."""
+    args = action.get("tool_args")
+    if hass is None or not isinstance(args, Mapping):
+        return None
+    entity_id, service, code = (args.get(k) for k in ("entity_id", "service", "code"))
+    if not (
+        isinstance(entity_id, str)
+        and isinstance(code, str)
+        and isinstance(service, str)
+        and service.startswith("alarm_")
+        # The panel the PIN line named, never another one resolved now.
+        and entity_id.startswith("alarm_control_panel.")
+        and hass.states.get(entity_id) is not None
+    ):
+        return None
+    return AlarmCall(entity_id, service, code)
+
+
+async def _execute_pending_alarm(
+    resolved_action_id: str,
+    action: dict[str, Any],
+    cfg: Mapping[str, Any],
+    deadline: float,
+) -> tuple[str | None, str | None]:
+    """Run a PIN-confirmed `alarm_control` call once, as it was held (#1206)."""
+    hass = cfg.get("hass")
+    call = _held_alarm_call(hass, action)
+    if hass is None or call is None:
+        cfg.get("pending_actions", {}).pop(resolved_action_id, None)
+        return None, ToolFailure(pin_msg(hass, "pending_action_not_found_or_expired"))
+    if not _claim_pending_action(cfg, resolved_action_id):
+        return None, ToolFailure(pin_msg(hass, "pending_action_not_found_or_expired"))
+
+    reply_key, outcome = "action_execute_failed", PIN_OUTCOME_FAILED
+    try:
+        async with asyncio.timeout_at(deadline):
+            result = await run_alarm_call(hass, call)
+    except (HomeAssistantError, vol.Invalid) as err:
+        # The panel refused the call: a wrong alarm code, most often.
+        failure = repr(err)
+    except Exception as err:
+        # Claimed already, so the panel may have acted.
+        LOGGER.exception("PIN-confirmed alarm call ended with an unexpected error")
+        reply_key, outcome = "action_outcome_unknown", PIN_OUTCOME_UNKNOWN
+        failure = type(err).__name__
+    else:
+        if result.get("success"):
+            _record_confirmed(cfg, action, PIN_OUTCOME_DONE)
+            return json.dumps(
+                {
+                    "status": "completed",
+                    "action_id": resolved_action_id,
+                    "result": result.get("result_text"),
+                }
+            ), None
+        # The service ran, but the panel does not show the state asked for:
+        # no "failed", which invites a second arm or disarm.
+        reply_key, outcome = "action_outcome_unknown", PIN_OUTCOME_UNKNOWN
+        failure = str(result.get("result_text") or "").strip()
+    _record_confirmed(cfg, action, outcome)
+    reply = pin_msg(hass, reply_key, err=_quoted_tool_text(failure))
+    return None, reply if outcome == PIN_OUTCOME_UNKNOWN else ToolFailure(reply)
+
+
 async def _execute_pending_automation(
     resolved_action_id: str,
     action: dict[str, Any],
@@ -1861,7 +2004,7 @@ async def alarm_control(  # noqa: D417, PLR0913
     tool_args = {k: v for k, v in tool_args.items() if v not in (None, "")}
 
     try:
-        result = await _perform_alarm_control(hass, "alarm_control", tool_args)
+        result = await _perform_alarm_control(hass, tool_args)
     except HomeAssistantError as err:
         return ToolFailure(f"Error controlling alarm: {err}")
     return json.dumps(result)
