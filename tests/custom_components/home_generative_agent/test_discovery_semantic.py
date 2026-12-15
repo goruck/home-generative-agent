@@ -3266,6 +3266,27 @@ def test_entry_evidence_open_prose_keeps_open_predicate() -> None:
     )
     key = candidate_semantic_key(candidate)
     assert key is not None
+    # "Left open for long" registers an open-too-long rule on the door, so
+    # the candidate keys as that rule (#1171): still the door, not the CO2.
+    assert key == (
+        "v1|subject=entity|predicate=state_duration|entities=cover.garage_door|state=on"
+    )
+
+
+def test_entry_evidence_open_prose_without_duration_keeps_open_predicate() -> None:
+    """The same mutation guard, on a candidate with no duration (#541, #1171)."""
+    candidate = _env_statistical_candidate(
+        candidate_id="candidate_garage_co2_door",
+        title="CO2 rises when the garage door opens",
+        summary="Garage CO2 rises when the garage door is open.",
+        pattern="entry_watch",
+        evidence_paths=[
+            "entities[cover.garage_door].state",
+            "entities[sensor.garage_co2].state",
+        ],
+    )
+    key = candidate_semantic_key(candidate)
+    assert key is not None
     assert "subject=entry_door" in key
     assert "predicate=open" in key
 
