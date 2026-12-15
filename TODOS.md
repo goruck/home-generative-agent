@@ -2518,6 +2518,18 @@ independent transcription before trusting it as the gate.
 **Priority:** P3
 **Depends on:** None
 
+### Retired-model notice: local-midnight cutoff, a disable during setup retry on older HA, duplicate features (#1113)
+
+**What:** Three gaps left in `core/retired_model_guard.py` when #1113 was closed. (1) The switch from warning to error uses Home Assistant's local midnight (`dt_util.start_of_local_day`), while OpenAI's shutdown is not tied to the user's time zone, so the error can show up to about 14 hours early (east of UTC) or late (west of UTC). (2) On Home Assistant before 2026.11, `ir.async_create_issue` has no `config_entry_id` (the `_ISSUE_TAKES_ENTRY` gate). If the entry is disabled while its setup is retrying, the unload never runs and the notice stays until a restart or removal; 2026.11 and later hide it. (3) Two feature subentries of the same type are both listed in the notice, though only the last one runs. The flows create one feature per type, so this needs a hand-edited or damaged entry.
+
+**Why:** Third review pass of #1112 (2026-12-01), tracked in #1113. Items 1, 3 and 5a of that issue shipped in 3.46.0 (#1126, #1127). Lindo moved the rest here on 2026-12-15: no user would notice any of them. (1) is also blocked, because OpenAI's deprecation page gives a date and no hour.
+
+**How to apply:** (1) Once OpenAI states a cutoff time, compare against a fixed UTC instant and schedule the switch with `async_track_point_in_utc_time`. (2) Goes away when the minimum Home Assistant version in `hacs.json` reaches 2026.11: then drop the `_ISSUE_TAKES_ENTRY` gate and always pass `config_entry_id`. (3) In `_runs`, keep only the feature the resolver would run for each category (the last of its type).
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** OpenAI publishing a cutoff time (1); the minimum HA version reaching 2026.11 (2)
+
 ### Retired-model check: a turned-off feature's head reads provider settings, not option keys
 
 **What:** For a category whose optional feature is off (Conversation Summary, Camera Image Analysis), `_runs` in `core/retired_model_guard.py` takes the head's model from the provider's stored `{category}_model` or the recommended model. Setup runs that head on `options.get(CONF_<TYPE>_<CATEGORY>_MODEL, RECOMMENDED_*)` instead (`__init__.py` ~4029-4053). They agree today, because the v6 migration trimmed subentry provider settings and popped the legacy OpenAI, Gemini and Ollama model keys from the options. They can disagree for a legacy key left in `entry.data`, and for the compatible and Sentinel model keys, which the migration never popped. Also deferred from the same review: provider and model names go into the Repairs markdown unescaped. Only an admin can set them, and the issue is cosmetic.
