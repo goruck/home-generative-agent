@@ -2705,12 +2705,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         db_uri is not None or entry_had_model_provider(entry)
     )
     if not providers:
-        # A warning even on a new entry: nothing at all runs, and an entry
+        # A warning even on a new entry: no feature has a model, and an entry
         # that ran on the old default server has no other sign of the change.
         LOGGER.warning(
-            "No Model Provider is configured for this entry, so no model "
-            "runs: the conversation agent cannot answer, cameras are not "
-            "analysed and Sentinel's model steps are off. Add one under "
+            "No Model Provider is configured for this entry, so no chat, "
+            "vision or embedding model runs: the conversation agent cannot "
+            "answer, cameras are not analysed and Sentinel's model steps are "
+            "off. Add one under "
             "Settings → Devices & services → Home Generative Agent → Model "
             "Provider.",
         )
