@@ -443,18 +443,6 @@
 
 ---
 
-### Alarm carve-out is asymmetric between direct calls and automations
-
-**What:** `_is_critical_action` (graph.py) short-circuits `alarm_control_panel` to False — panels enforce their own code, not the critical-action PIN. The automation screen calls the shared `matches_critical_rule` directly and has no such carve-out, so a user who adds an `alarm_control_panel` rule to `critical_actions` gets an automation containing `alarm_disarm` gated while the direct disarm command is not.
-
-**Why:** No effect on default installs (`RECOMMENDED_CRITICAL_ACTIONS` contains no alarm rule) and the asymmetry errs toward gating, which is the safe direction. But the rationale for the direct-call carve-out is weaker inside an automation, where the alarm code is embedded in the YAML and never re-entered by a human — arguably automations *should* be gated and the asymmetry is correct. Needs a deliberate decision rather than being an accident of where the carve-out sits.
-
-**Effort:** S
-**Priority:** P4
-**Depends on:** v3.26.0
-
----
-
 ### Tool index hygiene: top-up cooldown, negative cache, stale-key eviction, delimiter-safe keys
 
 **What:** The per-turn index top-up (#554, v3.30.4) trusts configured LLM APIs. Four hygiene gaps deferred from that ship's review: (1) a hostile or buggy MCP server that rotates tool names forces embedding writes and index growth on every turn — no per-api cooldown or per-turn cap; (2) a live key that persistently fails to index (schema that can't serialize) retries every turn — cheap in-memory since the top-up sources from loaded API instances, but there is no negative cache; (3) index rows for removed APIs and renamed tools are inert (the bind-time live filter excludes them) but never evicted, so the store and `tool_content_hashes` grow monotonically; (4) composite index keys `f"{api_id}::{name}"` don't escape `::`, so `a` + `b::c` collides with `a::b` + `c` — retrieval re-validates the stored `name`/`api_id` fields against the live set, so a collision can shadow a legitimate row but not spoof one.

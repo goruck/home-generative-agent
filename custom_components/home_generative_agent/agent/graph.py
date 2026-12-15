@@ -167,6 +167,7 @@ from .helpers import (
 from .indirect_pin import (
     BUILTIN_INTENT,
     CALL_ACTION_TOOL,
+    NOT_AN_INTENT,
     OTHER_INTENT,
     RUN_SERVICES,
     SCENE_DOMAIN,
@@ -205,6 +206,12 @@ from .rule_entities import expand_critical_rules
 from .template_actions import entities_of
 from .token_counter import count_tokens_cross_provider
 from .tool_failure import TOOL_REFUSAL_KWARG, ToolFailure, is_tool_refusal
+from .tools import (
+    ALARM_TOOL,
+    SCREENED_ALARM_CALL,
+    held_alarm_args,
+    resolve_alarm_call,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -658,6 +665,60 @@ def _critical_action_guard(  # noqa: PLR0913
         tool_call_id=tool_call.get("id"),
         name=tool_name,
     )
+
+
+async def _alarm_prechecks(
+    tool_name: str,
+    tool_args: dict[str, Any],
+    ctx: ToolExecutionContext,
+    tool_call: dict[str, Any],
+) -> ToolMessage | None:
+    """Return why an `alarm_control` call does not run now, if it does not."""
+    precheck = await _precheck_alarm_open_entries(
+        tool_name=tool_name, tool_args=tool_args, ctx=ctx, tool_call=tool_call
+    )
+    if precheck is not None or tool_name.lower() != ALARM_TOOL:
+        return precheck
+    return _alarm_tool_guard(tool_args, ctx, tool_call)
+
+
+def _alarm_tool_guard(
+    tool_args: dict[str, Any],
+    ctx: ToolExecutionContext,
+    tool_call: dict[str, Any],
+) -> ToolMessage | None:
+    """
+    Ask for the PIN when an `alarm_control` call is one the rules hold (#1206).
+
+    The tool is this integration's own, so it never went through the check
+    Home Assistant's tools get: a panel that takes no code was disarmed with
+    no PIN (#1055), and a template panel's actions were not screened (#780).
+    The call is read as the service call it makes on the panel it resolves
+    to, and held that way, so the PIN runs what its line named.
+    """
+    if not ctx.pin_enabled:
+        return None
+    try:
+        call = resolve_alarm_call(ctx.hass, tool_args)
+    except HomeAssistantError:
+        # No code, no panel or an unknown state: the tool refuses it with
+        # the same error, and nothing runs.
+        return None
+    held = _critical_action_guard(
+        ALARM_TOOL,
+        held_alarm_args(call),
+        ctx,
+        tool_call,
+        args_kind=NOT_AN_INTENT,
+        # This integration's own tool: the PIN reply's turn offers it again
+        # from here, not a namesake another API has.
+        origin=ToolOrigin(api_id="hga_local"),
+    )
+    if held is None:
+        # The tool runs this call, not one it resolves again: this task runs
+        # one tool call, and the tool's task starts with this context.
+        SCREENED_ALARM_CALL.set(call)
+    return held
 
 
 _NESTED_DELAY_REFUSAL = (
@@ -4816,7 +4877,7 @@ def _is_critical_action(  # noqa: PLR0911, PLR0912
     alarm_only = domain_given and {str(d).lower() for d in declared} == {
         "alarm_control_panel"
     }
-    if (alarm_only or base_tool_name(tool_name) == _ALARM_TOOL) and (
+    if (alarm_only or base_tool_name(tool_name) == ALARM_TOOL) and (
         _template_alarm_is_critical(tool_args, entities, critical_actions, hass)
     ):
         # A template panel runs its own arm and disarm actions, with no code of
@@ -4978,7 +5039,6 @@ def _named_service_is_critical(
     ) or service_runs_critical_action(hass, action, tool_args, critical_actions)
 
 
-_ALARM_TOOL = "alarm_control"
 _ALARM_DOMAIN = "alarm_control_panel"
 
 
@@ -5243,9 +5303,7 @@ async def _call_tools(
             state=state,
         )
 
-        precheck = await _precheck_alarm_open_entries(
-            tool_name=tool_name, tool_args=tool_args, ctx=ctx, tool_call=tool_call
-        )
+        precheck = await _alarm_prechecks(tool_name, tool_args, ctx, tool_call)
         if precheck:
             return precheck
 
