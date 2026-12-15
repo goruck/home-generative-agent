@@ -369,6 +369,10 @@ from .core.llm_api_guard import (
 )
 from .core.memories import register_memory_services
 from .core.migrations import migrate_person_gallery
+from .core.model_provider_guard import (
+    async_clear_model_provider_issue,
+    async_sync_model_provider_issue,
+)
 from .core.openai_client import CompatibleChatOpenAI, StatelessReasoningChatOpenAI
 from .core.openai_preload import preload_openai_resources
 from .core.person_gallery import PersonGalleryDAO
@@ -2677,6 +2681,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     except Exception:
         LOGGER.exception("Could not check features for retired OpenAI models")
 
+    # Cleared before anything can fail: a provider added while the database
+    # is down must not leave the notice saying there is none (#1118). It is
+    # raised at the end of setup, and kept across a reload for its dismissal.
+    if resolve_model_provider_configs(entry, {}):
+        async_sync_model_provider_issue(hass, entry.entry_id, provider_missing=False)
+
     db_uri = build_database_uri_from_entry(entry)
 
     # "Configured" is a property of the entry, not of the connection: clear
@@ -2696,6 +2706,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     options = resolve_runtime_options(entry)
     conf = dict(options)
     providers = resolve_model_provider_configs(entry, options)
+    if not providers:
+        LOGGER.warning(
+            "No Model Provider is configured for this entry, so no chat, "
+            "vision or embedding model runs: the conversation agent cannot "
+            "answer, cameras are not analysed and Sentinel's model steps are "
+            "off. Add one under "
+            "Settings → Devices & services → Home Generative Agent → Model "
+            "Provider.",
+        )
     model_deployments = build_model_deployments(entry, providers, options)
     fallback_chains = resolve_fallback_chains(entry, providers, options)
     # The store holds one model's vectors, so an embedding fallback is left
@@ -3068,7 +3087,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
 
     # Health checks (fast, non-fatal)
     health_timeout = 2.0
-    ollama_urls = configured_ollama_urls(conf, fallback=base_ollama_url)
+    # With no Model Provider there is no server to check: the default URL is
+    # nobody's choice, and one that answered there would be used (#1118).
+    ollama_urls = (
+        configured_ollama_urls(conf, fallback=base_ollama_url) if providers else []
+    )
     # Only each category's head provider reaches the options, so an Ollama
     # provider used only as a fallback would never be checked or built at its
     # own URL, leaving its chain empty (issue #749). A head runs at its
@@ -6071,6 +6094,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         entry.entry_id,
         database_missing=db_uri is None and bool(providers),
     )
+    # No provider, new entry included: an entry that ran on the old default
+    # server has no feature or database to tell it from a new one (#1118).
+    async_sync_model_provider_issue(
+        hass, entry.entry_id, provider_missing=not providers
+    )
     # Same placement: a selection holding only APIs the agent skips (the
     # admin-only "Home Assistant" API) fails every turn, and an install that
     # saved one before the Options form refused it (#998) has no other notice
@@ -6348,7 +6376,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # Same for the left-out and the held embedding fallbacks and the retired
     # OpenAI model issues (#1110): setup re-syncs them, so a reload keeps the
     # user's dismissal; a disable drops them.
+    # The no-provider notice too: an entry kept for speech only may have it
+    # ignored, and a reload that deleted it would bring it back (#1118).
     if entry.disabled_by is not None:
+        async_clear_model_provider_issue(hass, entry.entry_id)
         async_clear_retired_model_issue(hass, entry.entry_id)
         async_clear_other_model_fallback_issue(hass, entry.entry_id)
         async_clear_other_build_fallback_issue(hass, entry.entry_id)
@@ -6375,6 +6406,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     """
     forget_entry(entry.entry_id)
     async_clear_database_issue(hass, entry.entry_id)
+    async_clear_model_provider_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)

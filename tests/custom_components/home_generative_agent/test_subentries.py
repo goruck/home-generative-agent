@@ -1087,13 +1087,13 @@ def test_legacy_ollama_urls_split_providers() -> None:
         for provider in ollama_providers
     )
 
+    # Only the migration reads them: an entry with no Model Provider subentry
+    # gets no provider from its legacy options at runtime (#1118).
+    assert resolve_model_provider_configs(entry, entry.options) == {}  # type: ignore[arg-type]
     options = resolve_runtime_options(entry)  # type: ignore[arg-type]
-    assert options[CONF_CHAT_MODEL_PROVIDER] == "ollama"
-    assert options[CONF_VLM_PROVIDER] == "ollama"
-    assert options[CONF_SUMMARIZATION_MODEL_PROVIDER] == "ollama"
-    assert options[CONF_OLLAMA_CHAT_URL] == "http://ollama-chat:11434"
-    assert options[CONF_OLLAMA_VLM_URL] == "http://ollama-vlm:11434"
-    assert options[CONF_OLLAMA_SUMMARIZATION_URL] == "http://ollama-sum:11434"
+    assert CONF_CHAT_MODEL_PROVIDER not in options
+    assert CONF_VLM_PROVIDER not in options
+    assert CONF_SUMMARIZATION_MODEL_PROVIDER not in options
 
 
 def test_resolve_runtime_options_no_sentinel_subentry_disables_sentinel() -> None:

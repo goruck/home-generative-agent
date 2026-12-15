@@ -809,11 +809,18 @@ def legacy_model_provider_configs(
 def resolve_model_provider_configs(
     entry: ConfigEntry, options: Mapping[str, Any]
 ) -> dict[str, ModelProviderConfig]:
-    """Return explicit provider subentries or legacy fallbacks."""
-    providers = get_model_provider_subentries(None, entry)
-    if providers:
-        return providers
-    return legacy_model_provider_configs(entry, options)
+    """
+    Return the entry's Model Provider subentries; none means no provider.
+
+    The pre-subentry options are turned into subentries once, by the v2 -> v3
+    migration, and every entry that reaches setup has been through it. An
+    entry with no Model Provider is therefore a new one, or one whose last
+    provider was deleted, and it has nothing to run on. Building the legacy
+    "Primary Ollama" here made such an entry probe and use a server at the
+    default URL that nobody had configured (#1118).
+    """
+    _ = options  # the legacy options are read by the migration only
+    return get_model_provider_subentries(None, entry)
 
 
 def _feature_from_subentry(subentry: ConfigSubentry) -> FeatureConfig:
