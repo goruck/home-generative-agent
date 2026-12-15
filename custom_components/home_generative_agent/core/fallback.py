@@ -459,7 +459,10 @@ def _unreachable_last(
     wrapper: FallbackChatModel | FallbackVLM, members: list[int], probes: list[str]
 ) -> tuple[list[int], int]:
     """
-    Move the members an earlier call of this turn could not connect to last.
+    Move the members an earlier call could not connect to last.
+
+    Those an earlier call of this turn could not reach, and those the
+    entry's tracker holds unreachable after failed attempts in a row.
 
     They are still tried when every other member fails, so a fallback that
     cannot answer costs nothing new. Nothing is counted against a member for
@@ -470,16 +473,27 @@ def _unreachable_last(
     not: the member ahead of them gets all that is left, as it did when it
     was tried after them, and they get what it leaves.
     """
-    scope = _open_turn()
-    if scope is None or not scope.unreachable or probes:
+    if probes:
         return members, len(members)
-    unreachable = scope.unreachable
+    scope = _open_turn()
+    tracker = wrapper.stall_tracker
+    unreachable = {
+        provider_id
+        for i in members
+        if (provider_id := wrapper.chain[i][2])
+        and (
+            (scope is not None and provider_id in scope.unreachable)
+            # Across turns and features (#1027): the entry's tracker counted
+            # failed connection attempts in a row, whichever chain made them.
+            or (tracker is not None and tracker.is_unreachable(provider_id))
+        )
+    }
     first = [i for i in members if wrapper.chain[i][2] not in unreachable]
     last = [i for i in members if wrapper.chain[i][2] in unreachable]
     if not first or not last:
         return members, len(members)
     LOGGER.debug(
-        "Not reached earlier in this turn, so tried last: %s",
+        "Not reached earlier, so tried last: %s",
         ", ".join(wrapper.chain[i][2] for i in last),
     )
     return first + last, len(first)
@@ -1173,6 +1187,10 @@ def _handle_member_failure(  # noqa: PLR0913
         and started >= scope.answered_at.get(provider_id, 0.0)
     ):
         scope.unreachable.add(provider_id)
+    if wrapper.stall_tracker is not None and never_connected(err):
+        # A lone provider's attempts count too: another feature's chain may
+        # have a fallback for it.
+        wrapper.stall_tracker.record_unreachable(provider_id)
     # Only a long wait is evidence of a hang: a slow model missing a short
     # Sentinel deadline, or our own connection pool timing out, is not a
     # stalled provider.
