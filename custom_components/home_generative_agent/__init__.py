@@ -2681,6 +2681,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     except Exception:
         LOGGER.exception("Could not check features for retired OpenAI models")
 
+    # Cleared before anything can fail: a provider added while the database
+    # is down must not leave the notice saying there is none (#1118). It is
+    # raised at the end of setup, and kept across a reload for its dismissal.
+    if resolve_model_provider_configs(entry, {}):
+        async_sync_model_provider_issue(hass, entry.entry_id, provider_missing=False)
+
     db_uri = build_database_uri_from_entry(entry)
 
     # "Configured" is a property of the entry, not of the connection: clear
@@ -6364,14 +6370,16 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # (a disable would otherwise leave it standing); the next successful
     # setup re-raises it if the database is still missing.
     async_clear_database_issue(hass, entry.entry_id)
-    async_clear_model_provider_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
     async_clear_embedding_size_issue(hass, entry.entry_id)
     # Same for the left-out and the held embedding fallbacks and the retired
     # OpenAI model issues (#1110): setup re-syncs them, so a reload keeps the
     # user's dismissal; a disable drops them.
+    # The no-provider notice too: an entry kept for speech only may have it
+    # ignored, and a reload that deleted it would bring it back (#1118).
     if entry.disabled_by is not None:
+        async_clear_model_provider_issue(hass, entry.entry_id)
         async_clear_retired_model_issue(hass, entry.entry_id)
         async_clear_other_model_fallback_issue(hass, entry.entry_id)
         async_clear_other_build_fallback_issue(hass, entry.entry_id)

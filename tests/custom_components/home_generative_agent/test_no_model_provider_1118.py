@@ -10,7 +10,7 @@ from types import MappingProxyType
 from typing import Any, cast
 
 import pytest
-from homeassistant.config_entries import ConfigSubentryData
+from homeassistant.config_entries import ConfigEntryDisabler, ConfigSubentryData
 from homeassistant.helpers import issue_registry as ir
 from pytest_homeassistant.common import MockConfigEntry
 
@@ -150,7 +150,7 @@ async def test_deleted_last_provider_raises_the_issue_and_probes_nothing(
 async def test_setup_with_a_provider_clears_the_issue_and_unload_drops_it(
     hass: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Adding a provider and reloading clears it; so does an unload."""
+    """Adding a provider and reloading clears it."""
     entry, probed = _prepare(hass, monkeypatch, providers=True)
     cast("Any", hga_component).async_sync_model_provider_issue(
         hass, entry.entry_id, provider_missing=True
@@ -162,10 +162,38 @@ async def test_setup_with_a_provider_clears_the_issue_and_unload_drops_it(
     assert probed  # a configured server is still checked
     assert _issue(hass, entry.entry_id) is None
 
-    cast("Any", hga_component).async_sync_model_provider_issue(
-        hass, entry.entry_id, provider_missing=True
-    )
-    cast("Any", hga_component).async_clear_model_provider_issue(hass, entry.entry_id)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("disabled_by", "kept"), [(None, True), (ConfigEntryDisabler.USER, False)]
+)
+async def test_unload_keeps_the_notice_unless_disabled(
+    hass: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    disabled_by: ConfigEntryDisabler | None,
+    kept: bool,  # noqa: FBT001
+) -> None:
+    """A reload keeps the notice, so an Ignore on it survives the reload."""
+    entry, _probed = _prepare(hass, monkeypatch)
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+    assert _issue(hass, entry.entry_id) is not None
+    object.__setattr__(entry, "disabled_by", disabled_by)
+
+    assert await cast("Any", hga_component).async_unload_entry(hass, entry) is True
+
+    assert (_issue(hass, entry.entry_id) is not None) is kept
+
+
+@pytest.mark.asyncio
+async def test_removing_the_entry_drops_the_notice(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Removal clears it: the id is keyed by an entry that no longer exists."""
+    entry, _probed = _prepare(hass, monkeypatch)
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+
+    await cast("Any", hga_component).async_remove_entry(hass, entry)
+
     assert _issue(hass, entry.entry_id) is None
 
 
