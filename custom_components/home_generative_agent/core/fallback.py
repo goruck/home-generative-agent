@@ -469,34 +469,40 @@ def _unreachable_last(
     being moved, and a call made of half-open tries keeps its order, which
     the breaker chose (#881).
 
-    Also returns how many members share the caller's time. The moved ones do
-    not: the member ahead of them gets all that is left, as it did when it
-    was tried after them, and they get what it leaves.
+    Also returns how many members share the caller's time. Those moved for
+    the turn do not: the member ahead of them gets all that is left, as it
+    did when it was tried after them, and they get what it leaves. With a
+    member the tracker holds, every member keeps its share.
     """
     if probes:
         return members, len(members)
     scope = _open_turn()
     tracker = wrapper.stall_tracker
-    unreachable = {
-        provider_id
-        for i in members
-        if (provider_id := wrapper.chain[i][2])
-        and (
-            (scope is not None and provider_id in scope.unreachable)
-            # Across turns and features (#1027): the entry's tracker counted
-            # failed connection attempts in a row, whichever chain made them.
-            or (tracker is not None and tracker.is_unreachable(provider_id))
-        )
-    }
+    ids = [wrapper.chain[i][2] for i in members]
+    in_turn = {p for p in ids if scope is not None and p in scope.unreachable}
+    others = [p for p in ids if p not in in_turn]
+    held: set[str] = set()
+    # Across turns and features (#1027): the entry's tracker counted failed
+    # connection attempts in a row, whichever chain made them. It is asked
+    # only when a member could go ahead, as its answer can use up the one
+    # try in place that a wait allows.
+    if tracker is not None and len(others) > 1:
+        held = {p for p in others if not tracker.take_place_in_chain(p)}
+    unreachable = in_turn | held
     first = [i for i in members if wrapper.chain[i][2] not in unreachable]
     last = [i for i in members if wrapper.chain[i][2] in unreachable]
     if not first or not last:
         return members, len(members)
+    # A member moved for this turn gets what the one ahead leaves. One the
+    # tracker holds may be back already, as another feature's failures put
+    # it there, so it keeps its share of the time: a fallback that hangs
+    # ahead of it must not use up the call.
+    sharing = len(members) if held else len(first)
     LOGGER.debug(
         "Not reached earlier, so tried last: %s",
         ", ".join(wrapper.chain[i][2] for i in last),
     )
-    return first + last, len(first)
+    return first + last, sharing
 
 
 def _is_retryable(err: Exception) -> bool:
@@ -1190,7 +1196,7 @@ def _handle_member_failure(  # noqa: PLR0913
     if wrapper.stall_tracker is not None and never_connected(err):
         # A lone provider's attempts count too: another feature's chain may
         # have a fallback for it.
-        wrapper.stall_tracker.record_unreachable(provider_id)
+        wrapper.stall_tracker.record_unreachable(provider_id, started=started)
     # Only a long wait is evidence of a hang: a slow model missing a short
     # Sentinel deadline, or our own connection pool timing out, is not a
     # stalled provider.

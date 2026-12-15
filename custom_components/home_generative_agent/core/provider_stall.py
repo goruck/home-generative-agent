@@ -201,6 +201,9 @@ class _ProviderState:
     # from the stall: an unreachable provider is never skipped.
     connect_failures: int = 0
     unreachable_until: float | None = None
+    # When it last answered, on the event loop's clock: a connection attempt
+    # that began before that and fails after it says nothing new.
+    reached_at: float = 0.0
 
 
 class ProviderStallTracker:
@@ -273,9 +276,30 @@ class ProviderStallTracker:
             and monotonic() < state.unreachable_until
         )
 
-    def record_unreachable(self, provider_id: str) -> None:
+    def take_place_in_chain(self, provider_id: str) -> bool:
+        """
+        Return True if this call should try the provider in its place.
+
+        False while it is held unreachable. When the wait has passed, the
+        one call that asks first tries it in its place and the wait starts
+        anew for the others, so calls arriving together do not all wait on
+        a server that is still asleep. An answer ends the wait at once.
+        """
+        state = self._states.get(provider_id)
+        if state is None or state.unreachable_until is None:
+            return True
+        now = monotonic()
+        if now < state.unreachable_until:
+            return False
+        state.unreachable_until = now + UNREACHABLE_RETRY_S
+        return True
+
+    def record_unreachable(self, provider_id: str, *, started: float) -> None:
         """
         Count a connection that could not be made (#1027).
+
+        *started* is when the attempt began, on the event loop's clock: one
+        that began before the provider last answered is not counted.
 
         Unlike a stall, this never makes a chain skip the provider: a chain
         with another provider to call tries that one first, and a chain with
@@ -283,6 +307,8 @@ class ProviderStallTracker:
         therefore refuses no call in any feature.
         """
         state = self._state(provider_id)
+        if started < state.reached_at:
+            return
         state.connect_failures += 1
         if state.connect_failures < UNREACHABLE_THRESHOLD:
             return
@@ -301,6 +327,7 @@ class ProviderStallTracker:
 
     def _record_reached(self, state: _ProviderState) -> None:
         state.connect_failures = 0
+        state.reached_at = asyncio.get_running_loop().time()
         if state.unreachable_until is None:
             return
         state.unreachable_until = None
