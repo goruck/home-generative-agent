@@ -1532,3 +1532,135 @@ async def test_a_threshold_rule_gives_way_to_the_statistical_reading(hass) -> No
     assert [rule["template_id"] for rule in registry.list_rules()] == [
         "baseline_deviation"
     ]
+
+
+def _statistical_record() -> dict[str, Any]:
+    record = _freeze_proposal_record()
+    record["candidate"]["summary"] = "Crawlspace temperature is unusual."
+    return record
+
+
+def _time_of_day_record() -> dict[str, Any]:
+    record = _freeze_proposal_record()
+    record["candidate"]["summary"] = (
+        "Crawlspace temperature is unusual for the time of day."
+    )
+    return record
+
+
+async def _approve_numeric(
+    hass: Any, record: dict[str, Any]
+) -> tuple[dict[str, Any], DummyRuleRegistry, ProposalStore]:
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(record)
+    registry = DummyRuleRegistry()
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+    response = await _hga_component._approve_rule_proposal(
+        entry, hass=hass, candidate_id="crawlspace_freeze_risk"
+    )
+    return response, registry, proposal_store
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("make_record", "template_id"),
+    [
+        (_freeze_proposal_record, "sensor_threshold_condition"),
+        (_statistical_record, "baseline_deviation"),
+        (_time_of_day_record, "time_of_day_anomaly"),
+    ],
+)
+async def test_approval_refuses_a_numeric_rule_on_a_sensor_that_does_not_exist(
+    hass, make_record, template_id
+) -> None:
+    """A made-up sensor ID registered a rule that never fires (#1198)."""
+    response, registry, proposal_store = await _approve_numeric(hass, make_record())
+
+    assert response["status"] == "unsupported"
+    assert response["reason_code"] == "entities_unresolved"
+    assert response["details"] == {
+        "unresolved_entity_ids": ["sensor.crawlspace_temperature"]
+    }
+    assert registry.added_rules == []
+    stored = proposal_store.find_by_candidate_id("crawlspace_freeze_risk")
+    assert stored is not None
+    assert stored["status"] == "unsupported"
+    assert stored["normalization_reason"] == "entities_unresolved"
+
+    # The same proposal approves once the sensor is there.
+    hass.states.async_set(
+        "sensor.crawlspace_temperature", "4.5", {"device_class": "temperature"}
+    )
+    response, registry, _ = await _approve_numeric(hass, make_record())
+    assert response["status"] == "ok"
+    assert [rule["template_id"] for rule in registry.added_rules] == [template_id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "attributes"),
+    [
+        ("frozen", {}),
+        ("nan", {"device_class": "temperature"}),
+        ("inf", {}),
+        ("2026-12-14T08:00:00+00:00", {"device_class": "timestamp"}),
+        ("unknown", {"device_class": "enum", "options": ["ok", "frozen"]}),
+        ("3", {"device_class": "enum", "options": ["3", "4"]}),
+    ],
+)
+@pytest.mark.parametrize(
+    "make_record", [_freeze_proposal_record, _statistical_record, _time_of_day_record]
+)
+async def test_approval_refuses_a_numeric_rule_on_a_sensor_with_no_number(
+    hass, make_record, state, attributes
+) -> None:
+    """The evaluators skip a state they cannot read as a finite number."""
+    hass.states.async_set("sensor.crawlspace_temperature", state, attributes)
+
+    response, registry, proposal_store = await _approve_numeric(hass, make_record())
+
+    assert response["status"] == "unsupported"
+    assert response["reason_code"] == "not_numeric_sensor"
+    assert registry.added_rules == []
+    stored = proposal_store.find_by_candidate_id("crawlspace_freeze_risk")
+    assert stored is not None
+    assert stored["normalization_reason"] == "not_numeric_sensor"
+    assert stored["unresolved_entity_ids"] == ["sensor.crawlspace_temperature"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["unavailable", "unknown", "0", "-12.5"])
+async def test_approval_accepts_a_numeric_rule_on_an_offline_or_numeric_sensor(
+    hass, state
+) -> None:
+    """A sensor that is only offline at approval is still a real target."""
+    hass.states.async_set(
+        "sensor.crawlspace_temperature", state, {"unit_of_measurement": "°C"}
+    )
+
+    response, registry, _ = await _approve_numeric(hass, _freeze_proposal_record())
+
+    assert response["status"] == "ok"
+    assert len(registry.added_rules) == 1
+
+
+@pytest.mark.asyncio
+async def test_numeric_sensor_check_leaves_other_templates_alone(hass) -> None:
+    """Only the three templates that read one number are checked."""
+    normalized = SimpleNamespace(
+        template_id="entity_staleness", params={"entity_id": "sensor.gone"}
+    )
+    assert (
+        await _hga_component._validate_numeric_sensor_params(
+            hass=hass,
+            proposal_store=SimpleNamespace(async_update_status=AsyncMock()),
+            candidate_id="c",
+            notes="",
+            normalized=normalized,
+        )
+        is None
+    )
