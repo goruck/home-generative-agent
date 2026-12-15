@@ -1173,21 +1173,23 @@ def _warn_deleted_fallbacks(
     its form shows, or none, and nothing else says so: the deleted-provider
     warning above covers only the provider the feature is assigned.
     """
+    # With no provider at all the no-provider notice says what to do, and the
+    # feature form cannot drop the ids until one exists.
+    if not providers_by_id:
+        return
     for feature in features.values():
         if not FEATURE_CATEGORY_MAP.get(feature.feature_type):
             continue
-        ranked = list(dict.fromkeys(feature.fallback_provider_ids or []))
+        ranked = dict.fromkeys(feature.fallback_provider_ids or [])
         missing = [fb_id for fb_id in ranked if fb_id not in providers_by_id]
         if not missing:
             continue
         LOGGER.warning(
             "Feature '%s' ranks %d fallback model provider(s) that no longer "
-            "exist; %d of its %d fallback(s) remain. Reconfigure the feature "
-            "to choose its fallbacks.",
+            "exist; they are skipped. Open the feature and save it to choose "
+            "its fallbacks again.",
             feature.feature_type,
             len(missing),
-            len(ranked) - len(missing),
-            len(ranked),
         )
 
 

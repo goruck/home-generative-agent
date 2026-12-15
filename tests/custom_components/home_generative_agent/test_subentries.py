@@ -4927,7 +4927,7 @@ def test_deleted_fallback_is_named_in_the_log(
     A deleted provider that was only a feature's fallback is not dropped unsaid.
 
     The pin still exists, so the deleted-pin warning does not fire, and the
-    feature is left with one fallback of the two its form showed (#1118).
+    feature is left with one fallback of the two it ranked (#1118).
     """
     entry = _entry_with_fallbacks("prov_a", ["deleted-b", "prov_c"])
 
@@ -4939,8 +4939,8 @@ def test_deleted_fallback_is_named_in_the_log(
     warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
     expected = (
         "Feature 'conversation' ranks 1 fallback model provider(s) that no "
-        "longer exist; 1 of its 2 fallback(s) remain. Reconfigure the feature "
-        "to choose its fallbacks."
+        "longer exist; they are skipped. Open the feature and save it to "
+        "choose its fallbacks again."
     )
     assert warnings == [expected]
     assert [p.entry_id for p in chains["chat"]] == ["prov_a", "prov_c"]
@@ -4959,7 +4959,19 @@ def test_deleted_fallback_warning_beside_the_deleted_pin_one(
     assert len(warnings) == 2, warnings
     assert "is assigned a model provider that no longer exists" in warnings[0]
     assert "ranks 1 fallback model provider(s)" in warnings[1]
-    assert "0 of its 1 fallback(s) remain" in warnings[1]
+
+
+def test_deleted_fallback_is_not_logged_with_no_provider_left(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With every provider gone the form cannot drop the ids, so no advice."""
+    entry = _entry_with_fallbacks("deleted-a", ["deleted-b"])
+    entry.subentries = {"feat": entry.subentries["feat"]}
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(entry)  # type: ignore[arg-type]
+
+    assert not [r for r in caplog.records if "fallback" in r.getMessage()]
 
 
 def test_existing_fallbacks_log_nothing(caplog: pytest.LogCaptureFixture) -> None:
