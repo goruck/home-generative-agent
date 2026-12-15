@@ -1088,8 +1088,8 @@ async def _validate_low_battery_params(
     return normalized, None
 
 
-# A sensor of one of these classes never holds a number, whatever its state
-# shows at the moment of approval.
+# With no reading to go by, a sensor of one of these classes is taken to
+# hold no number.
 _NON_NUMERIC_SENSOR_CLASSES = frozenset({"date", "enum", "timestamp"})
 
 # The param that names the one sensor each numeric template reads.
@@ -1105,29 +1105,35 @@ def _is_numeric_like_state(state: Any) -> bool:
     Return True when a live state can be read as a number.
 
     The baseline and threshold evaluators skip a state they cannot read as a
-    finite number, so a rule on a text sensor would never fire. An
-    unavailable or unknown sensor passes, as it may only be offline, unless
-    its class says it never holds a number.
+    number, so a rule on a text sensor would never fire. Whatever parses as
+    a number passes, as the evaluators read it whatever the sensor's class,
+    and so does "nan": a real sensor reports it for a moment. An unavailable
+    or unknown sensor passes too, as it may only be offline, unless its
+    class says it holds no number.
     """
-    attributes = getattr(state, "attributes", {}) or {}
-    if attributes.get("device_class") in _NON_NUMERIC_SENSOR_CLASSES:
-        return False
     value = getattr(state, "state", None)
     if value in ("unavailable", "unknown"):
-        return True
+        attributes = getattr(state, "attributes", {}) or {}
+        device_class = attributes.get("device_class")
+        return not (
+            isinstance(device_class, str)
+            and device_class in _NON_NUMERIC_SENSOR_CLASSES
+        )
     try:
-        return math.isfinite(float(value))  # type: ignore[arg-type]
+        float(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return False
+    return True
 
 
-async def _validate_numeric_sensor_params(
+async def _validate_numeric_sensor_params(  # noqa: PLR0913
     *,
     hass: HomeAssistant | None,
     proposal_store: Any,
     candidate_id: str,
     notes: str,
     normalized: Any,
+    already_approved: bool = False,
 ) -> dict[str, Any] | None:
     """
     Live-validate the sensor of a baseline or threshold rule (issue #1198).
@@ -1136,6 +1142,10 @@ async def _validate_numeric_sensor_params(
     whose state is text, would register a rule that never fires while it is
     listed as coverage and its key holds back the same proposal. Returns the
     error response when the approval is refused, else None.
+
+    A proposal approved before (*already_approved*) keeps its record: its
+    rule is still registered, and a record turned "unsupported" is removed
+    after 30 days.
     """
     param = _NUMERIC_SENSOR_PARAM_BY_TEMPLATE.get(normalized.template_id)
     entity_id = normalized.params.get(param) if param else None
@@ -1156,15 +1166,16 @@ async def _validate_numeric_sensor_params(
         reason_code,
         entity_id,
     )
-    await proposal_store.async_update_status(
-        candidate_id,
-        "unsupported",
-        notes,
-        extra={
-            "normalization_reason": reason_code,
-            "unresolved_entity_ids": [entity_id],
-        },
-    )
+    if not already_approved:
+        await proposal_store.async_update_status(
+            candidate_id,
+            "unsupported",
+            notes,
+            extra={
+                "normalization_reason": reason_code,
+                "unresolved_entity_ids": [entity_id],
+            },
+        )
     return {
         "status": "unsupported",
         "candidate_id": candidate_id,
@@ -1343,6 +1354,7 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
         candidate_id=candidate_id,
         notes=notes,
         normalized=normalized,
+        already_approved=(record or {}).get("status") == "approved",
     )
     if numeric_error is not None:
         return numeric_error

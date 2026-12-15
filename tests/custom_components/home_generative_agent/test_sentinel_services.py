@@ -1552,7 +1552,8 @@ async def _approve_numeric(
     hass: Any, record: dict[str, Any]
 ) -> tuple[dict[str, Any], DummyRuleRegistry, ProposalStore]:
     proposal_store = ProposalStore(hass)
-    await proposal_store.async_append(record)
+    # A draft: the helper's record is one approved before.
+    await proposal_store.async_append({**record, "status": "draft"})
     registry = DummyRuleRegistry()
     entry = _make_entry(
         proposal_store=proposal_store,
@@ -1605,11 +1606,9 @@ async def test_approval_refuses_a_numeric_rule_on_a_sensor_that_does_not_exist(
     ("state", "attributes"),
     [
         ("frozen", {}),
-        ("nan", {"device_class": "temperature"}),
-        ("inf", {}),
         ("2026-12-14T08:00:00+00:00", {"device_class": "timestamp"}),
         ("unknown", {"device_class": "enum", "options": ["ok", "frozen"]}),
-        ("3", {"device_class": "enum", "options": ["3", "4"]}),
+        ("unavailable", {"device_class": "timestamp"}),
     ],
 )
 @pytest.mark.parametrize(
@@ -1618,7 +1617,7 @@ async def test_approval_refuses_a_numeric_rule_on_a_sensor_that_does_not_exist(
 async def test_approval_refuses_a_numeric_rule_on_a_sensor_with_no_number(
     hass, make_record, state, attributes
 ) -> None:
-    """The evaluators skip a state they cannot read as a finite number."""
+    """The evaluators skip a state they cannot read as a number."""
     hass.states.async_set("sensor.crawlspace_temperature", state, attributes)
 
     response, registry, proposal_store = await _approve_numeric(hass, make_record())
@@ -1633,14 +1632,27 @@ async def test_approval_refuses_a_numeric_rule_on_a_sensor_with_no_number(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("state", ["unavailable", "unknown", "0", "-12.5"])
+@pytest.mark.parametrize(
+    ("state", "attributes"),
+    [
+        ("unavailable", {"unit_of_measurement": "°C"}),
+        ("unknown", {}),
+        ("0", {}),
+        ("-12.5", {"unit_of_measurement": "°C"}),
+        # A real sensor reports this for a moment.
+        ("nan", {"device_class": "temperature"}),
+        # The evaluators read a number whatever the class says.
+        ("3", {"device_class": "enum", "options": ["3", "4"]}),
+        # Metadata an integration got wrong must not break approval.
+        ("3", {"device_class": ["power"]}),
+        ("unknown", {"device_class": ["power"]}),
+    ],
+)
 async def test_approval_accepts_a_numeric_rule_on_an_offline_or_numeric_sensor(
-    hass, state
+    hass, state, attributes
 ) -> None:
     """A sensor that is only offline at approval is still a real target."""
-    hass.states.async_set(
-        "sensor.crawlspace_temperature", state, {"unit_of_measurement": "°C"}
-    )
+    hass.states.async_set("sensor.crawlspace_temperature", state, attributes)
 
     response, registry, _ = await _approve_numeric(hass, _freeze_proposal_record())
 
@@ -1664,3 +1676,38 @@ async def test_numeric_sensor_check_leaves_other_templates_alone(hass) -> None:
         )
         is None
     )
+
+
+@pytest.mark.asyncio
+async def test_a_refused_reapproval_keeps_the_approved_record(hass) -> None:
+    """
+    The old rule is still registered, so its record stays approved.
+
+    A record turned "unsupported" is removed after 30 days, and with it the
+    history of the rule it produced.
+    """
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(_freeze_proposal_record())
+    old_rule = {
+        "rule_id": "crawlspace_freeze_risk",
+        "template_id": "baseline_deviation",
+        "params": {"entity_id": "sensor.crawlspace_temperature"},
+    }
+    registry = DummyRuleRegistry(rules=[old_rule])
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+
+    response = await _hga_component._approve_rule_proposal(
+        entry, hass=hass, candidate_id="crawlspace_freeze_risk"
+    )
+
+    assert response["status"] == "unsupported"
+    assert response["reason_code"] == "entities_unresolved"
+    assert registry.list_rules() == [old_rule]
+    stored = proposal_store.find_by_candidate_id("crawlspace_freeze_risk")
+    assert stored is not None
+    assert stored["status"] == "approved"
+    assert "normalization_reason" not in stored
