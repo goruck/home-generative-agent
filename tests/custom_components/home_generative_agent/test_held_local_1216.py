@@ -15,6 +15,7 @@ from pytest_homeassistant.common import MockConfigEntry
 
 import custom_components.home_generative_agent as hga_component
 from custom_components.home_generative_agent.const import (
+    CONF_CHAT_MODEL_PROVIDER,
     CONF_FEATURE_PROVIDER_DEPLOYMENT,
     DOMAIN,
     SUBENTRY_TYPE_FEATURE,
@@ -321,6 +322,31 @@ async def test_setup_builds_no_model_for_a_held_feature_and_raises_the_issue(
             "Conversation, Camera Image Analysis, Conversation Summary, Embeddings"
         )
     }
+
+
+@pytest.mark.asyncio
+async def test_a_category_nothing_serves_runs_nothing_and_counts_tokens_locally(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    No chain means no model, held or not, and no remote token count.
+
+    Pre-subentry settings can still name Gemini for chat: the conversation
+    graph would count tokens with it before it called the placeholder.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _fallback_setup_data()
+    data.fallback_chains.pop("chat")
+    data.deployments.pop("chat")
+    data.options[CONF_CHAT_MODEL_PROVIDER] = "gemini"
+    _patch_setup_dependencies(hass, monkeypatch, data)
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+
+    assert isinstance(entry.runtime_data.chat_model, hga_component.NullChat)
+    assert entry.runtime_data.options[CONF_CHAT_MODEL_PROVIDER] == "ollama"
+    assert _issues(hass, entry.entry_id) == []
 
 
 @pytest.mark.asyncio

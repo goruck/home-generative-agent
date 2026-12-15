@@ -499,7 +499,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables.base import RunnableSerializable
     from psycopg import AsyncConnection
 
-    from .core.subentry_types import ModelProviderConfig
+    from .core.subentry_types import FeatureConfig, ModelProviderConfig
     from .sentinel.models import AnomalyFinding
     from .sentinel.proposal_templates import NormalizedRule
 
@@ -2008,6 +2008,24 @@ def _remember_feature_provider_deployments(
         )
 
 
+def _sync_held_local_issue(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> dict[str, FeatureConfig]:
+    """Raise or clear the stopped-features issue; return the held features."""
+    held_local = held_local_features(entry)
+    async_sync_feature_held_local_issue(
+        hass,
+        entry.entry_id,
+        features={
+            feature.feature_type: FEATURE_NAMES.get(
+                feature.feature_type, feature.feature_type
+            )
+            for feature in held_local.values()
+        },
+    )
+    return held_local
+
+
 def _assign_first_provider_if_needed(hass: HomeAssistant, entry: ConfigEntry) -> None:
     providers = [
         s
@@ -2726,17 +2744,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # only a cloud one could take over (#1216). From saved settings alone, so
     # it is raised and cleared here, before anything can fail; a reload keeps
     # the user's dismissal.
-    held_local = held_local_features(entry)
-    async_sync_feature_held_local_issue(
-        hass,
-        entry.entry_id,
-        features={
-            feature.feature_type: FEATURE_NAMES.get(
-                feature.feature_type, feature.feature_type
-            )
-            for feature in held_local.values()
-        },
-    )
+    _sync_held_local_issue(hass, entry)
 
     db_uri = build_database_uri_from_entry(entry)
 
@@ -2768,6 +2776,27 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         )
     model_deployments = build_model_deployments(entry, providers, options)
     fallback_chains = resolve_fallback_chains(entry, providers, options)
+    # Read again here, with the providers and chains: nothing is awaited in
+    # between, so a provider deleted while the database was being checked
+    # cannot leave the held features and the chains disagreeing (#1216).
+    held_local = _sync_held_local_issue(hass, entry)
+    # A category no provider serves has no chain, and the model setup would
+    # build for it comes from the options' defaults: an Ollama server at the
+    # default address, if one answers there, or whatever provider type
+    # pre-subentry settings still name. Nobody chose either for it, so it
+    # runs nothing. That is every feature held local, and a category nothing
+    # can serve at all.
+    unserved = {
+        category
+        for category in ("chat", "vlm", "summarization", "embedding")
+        if category not in fallback_chains
+    }
+    if "chat" in unserved:
+        # The conversation graph counts tokens with the chat provider type in
+        # the options before it calls the model, and a leftover "gemini"
+        # there sends the history to Google's countTokens. Ollama's count is
+        # made locally.
+        options[CONF_CHAT_MODEL_PROVIDER] = "ollama"
     # The store holds one model's vectors, so an embedding fallback is left
     # out of the chain unless it is another Ollama server behind an Ollama
     # primary, whose build is checked (#751, #853).
@@ -3821,9 +3850,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         embedding_model = ollama_embeddings
     # The store's re-embed (#855) runs on the primary's own client: a fallback
     # in the chain may hold a build nobody read.
-    if "embedding" in held_local:
-        # No chain was resolved for it, so nothing below replaces this; the
-        # options' default provider is not the user's choice either (#1216).
+    if "embedding" in unserved:
+        # No chain was resolved for it, so nothing below replaces this.
         embedding_model = None
     primary_embeddings = embedding_model
     # Read by the embedding-model repair check at the end of setup.
@@ -4993,14 +5021,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         # failed fast even with no fallback to go to (#828).
         return wrapper_factory(chain)
 
-    # A feature held local has no chain, so the model built above came from
-    # the options' defaults (an Ollama server at the default address, if one
-    # answers there), which nobody chose for it: it runs nothing (#1216).
-    if "chat" in held_local:
+    # No chain: the model built above is nobody's choice (see `unserved`).
+    if "chat" in unserved:
         chat_model = NullChat()
-    if "vlm" in held_local:
+    if "vlm" in unserved:
         vision_model = NullChat()
-    if "summarization" in held_local:
+    if "summarization" in unserved:
         summarization_model = NullChat()
 
     # ----- Wrap chat / VLM / summarization with fallback chains -----
