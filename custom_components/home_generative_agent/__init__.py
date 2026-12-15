@@ -2730,10 +2730,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     async_sync_feature_held_local_issue(
         hass,
         entry.entry_id,
-        feature_names=[
-            FEATURE_NAMES.get(feature.feature_type, feature.feature_type)
+        features={
+            feature.feature_type: FEATURE_NAMES.get(
+                feature.feature_type, feature.feature_type
+            )
             for feature in held_local.values()
-        ],
+        },
     )
 
     db_uri = build_database_uri_from_entry(entry)

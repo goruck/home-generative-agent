@@ -245,10 +245,13 @@ def test_sentinel_is_held_with_a_held_conversation() -> None:
     assert set(held_local_features(entry)) == {"chat", "sentinel"}
 
 
-def _issue(hass: Any, entry_id: str) -> ir.IssueEntry | None:
-    return ir.async_get(hass).async_get_issue(
-        DOMAIN, f"{ISSUE_FEATURE_HELD_LOCAL}_{entry_id}"
-    )
+def _issues(hass: Any, entry_id: str) -> list[ir.IssueEntry]:
+    prefix = f"{ISSUE_FEATURE_HELD_LOCAL}_{entry_id}_"
+    return [
+        issue
+        for (domain, issue_id), issue in ir.async_get(hass).issues.items()
+        if domain == DOMAIN and issue_id.startswith(prefix)
+    ]
 
 
 def _held(*feature_types: str) -> dict[str, FeatureConfig]:
@@ -311,8 +314,7 @@ async def test_setup_builds_no_model_for_a_held_feature_and_raises_the_issue(
     assert isinstance(runtime.chat_model, hga_component.NullChat)
     assert isinstance(runtime.vision_model, hga_component.NullChat)
     assert isinstance(runtime.summarization_model, hga_component.NullChat)
-    issue = _issue(hass, entry.entry_id)
-    assert issue is not None
+    (issue,) = _issues(hass, entry.entry_id)
     assert issue.severity is ir.IssueSeverity.ERROR
     assert issue.translation_placeholders == {
         "features": (
@@ -330,14 +332,41 @@ async def test_setup_clears_the_issue_once_nothing_is_held(
     entry.add_to_hass(hass)
     _patch_setup_dependencies(hass, monkeypatch, _fallback_setup_data())
     cast("Any", hga_component).async_sync_feature_held_local_issue(
-        hass, entry.entry_id, feature_names=["Conversation"]
+        hass, entry.entry_id, features={"conversation": "Conversation"}
     )
-    assert _issue(hass, entry.entry_id) is not None
+    assert len(_issues(hass, entry.entry_id)) == 1
 
     assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
 
-    assert _issue(hass, entry.entry_id) is None
+    assert _issues(hass, entry.entry_id) == []
     assert not isinstance(entry.runtime_data.chat_model, hga_component.NullChat)
+
+
+@pytest.mark.asyncio
+async def test_an_ignored_notice_does_not_hide_the_next_feature_to_stop(
+    hass: Any,
+) -> None:
+    """The same set keeps its Ignore; a new set is a new notice."""
+    sync = cast("Any", hga_component).async_sync_feature_held_local_issue
+    sync(hass, "e1", features={"conversation": "Conversation"})
+    (first,) = _issues(hass, "e1")
+    ir.async_get(hass).async_ignore(DOMAIN, first.issue_id, ignore=True)
+
+    sync(hass, "e1", features={"conversation": "Conversation"})
+    (again,) = _issues(hass, "e1")
+    assert again.dismissed_version is not None
+
+    sync(
+        hass,
+        "e1",
+        features={"conversation": "Conversation", "embedding": "Embeddings"},
+    )
+    (wider,) = _issues(hass, "e1")
+    assert wider.dismissed_version is None
+    assert wider.translation_placeholders == {"features": "Conversation, Embeddings"}
+
+    cast("Any", hga_component).async_clear_feature_held_local_issue(hass, "e1")
+    assert _issues(hass, "e1") == []
 
 
 @pytest.mark.asyncio

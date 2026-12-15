@@ -26,6 +26,8 @@ from homeassistant.helpers import issue_registry as ir
 from ..const import DOMAIN  # noqa: TID252
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from homeassistant.core import HomeAssistant
 
 ISSUE_MODEL_PROVIDER_NOT_CONFIGURED = "model_provider_not_configured"
@@ -62,25 +64,38 @@ def async_clear_model_provider_issue(hass: HomeAssistant, entry_id: str) -> None
     ir.async_delete_issue(hass, DOMAIN, _issue_id(entry_id))
 
 
-def _held_local_issue_id(entry_id: str) -> str:
-    """Per-entry issue id, as for the no-provider issue."""
-    return f"{ISSUE_FEATURE_HELD_LOCAL}_{entry_id}"
+def _held_local_prefix(entry_id: str) -> str:
+    """Prefix of every held-local issue id of one entry."""
+    return f"{ISSUE_FEATURE_HELD_LOCAL}_{entry_id}_"
+
+
+@callback
+def _delete_held_local_issues(
+    hass: HomeAssistant, entry_id: str, *, keep: str | None = None
+) -> None:
+    prefix = _held_local_prefix(entry_id)
+    for domain, issue_id in list(ir.async_get(hass).issues):
+        if domain == DOMAIN and issue_id.startswith(prefix) and issue_id != keep:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
 
 
 @callback
 def async_sync_feature_held_local_issue(
-    hass: HomeAssistant, entry_id: str, *, feature_names: list[str]
+    hass: HomeAssistant, entry_id: str, *, features: Mapping[str, str]
 ) -> None:
     """
-    Raise the issue naming *feature_names*, or clear it when there are none.
+    Raise the issue for *features* ({feature type: name}), or clear it.
 
-    Safe to call on every setup: raising it again with the same features
-    keeps the user's dismissal.
+    The id names the set of stopped features: Home Assistant keeps an Ignore
+    when an issue is raised again under its id, so one id for the entry would
+    let an Ignore of one stopped feature hide the next one to stop. Raising
+    the same set again on a reload keeps the Ignore.
     """
-    issue_id = _held_local_issue_id(entry_id)
-    if not feature_names:
-        ir.async_delete_issue(hass, DOMAIN, issue_id)
+    if not features:
+        _delete_held_local_issues(hass, entry_id)
         return
+    issue_id = _held_local_prefix(entry_id) + "-".join(sorted(features))
+    _delete_held_local_issues(hass, entry_id, keep=issue_id)
     ir.async_create_issue(
         hass,
         DOMAIN,
@@ -88,11 +103,11 @@ def async_sync_feature_held_local_issue(
         is_fixable=False,
         severity=ir.IssueSeverity.ERROR,
         translation_key=ISSUE_FEATURE_HELD_LOCAL,
-        translation_placeholders={"features": ", ".join(feature_names)},
+        translation_placeholders={"features": ", ".join(features.values())},
     )
 
 
 @callback
 def async_clear_feature_held_local_issue(hass: HomeAssistant, entry_id: str) -> None:
     """Drop the issue when the entry is disabled or removed."""
-    ir.async_delete_issue(hass, DOMAIN, _held_local_issue_id(entry_id))
+    _delete_held_local_issues(hass, entry_id)
