@@ -823,22 +823,6 @@ def resolve_model_provider_configs(
     return get_model_provider_subentries(None, entry)
 
 
-def entry_had_model_provider(entry: ConfigEntry) -> bool:
-    """
-    Return whether a feature still names a Model Provider (#1118).
-
-    Setup creates a new entry's features with no provider, and the first
-    provider added is assigned to them. A feature that names one while the
-    entry has none left means the last provider was deleted, which tells that
-    apart from an entry still being set up.
-    """
-    return any(
-        subentry.subentry_type == SUBENTRY_TYPE_FEATURE
-        and bool(subentry.data.get("model_provider_id"))
-        for subentry in entry.subentries.values()
-    )
-
-
 def _feature_from_subentry(subentry: ConfigSubentry) -> FeatureConfig:
     """Convert a stored feature subentry to a dataclass."""
     data = dict(subentry.data)

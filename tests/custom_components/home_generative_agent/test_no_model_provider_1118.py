@@ -25,15 +25,9 @@ from custom_components.home_generative_agent.core.model_provider_guard import (
     ISSUE_MODEL_PROVIDER_NOT_CONFIGURED,
 )
 from custom_components.home_generative_agent.core.subentry_resolver import (
-    entry_had_model_provider,
     resolve_model_provider_configs,
 )
 
-from .test_database_guard import (
-    _async_none,
-    _patch_configured_database,
-    _ReachablePool,
-)
 from .test_fallback_setup import _fallback_setup_data, _patch_setup_dependencies
 
 _COMPONENT = Path(hga_component.__file__).parent
@@ -119,28 +113,17 @@ def test_a_provider_subentry_is_returned() -> None:
     assert [p.provider_type for p in providers.values()] == ["ollama"]
 
 
-def test_a_feature_naming_a_provider_means_one_was_deleted() -> None:
-    """Setup's own features name no provider; an assigned one does."""
-    fresh = MockConfigEntry(domain=DOMAIN, data={}, subentries_data=[_feature(None)])
-    deleted = MockConfigEntry(
-        domain=DOMAIN, data={}, subentries_data=[_feature("gone")]
-    )
-
-    assert entry_had_model_provider(fresh) is False
-    assert entry_had_model_provider(deleted) is True
-
-
 @pytest.mark.asyncio
-async def test_new_entry_probes_nothing_and_raises_no_issue(
+async def test_new_entry_probes_nothing_and_raises_the_issue(
     hass: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Onboarding: no default-URL probe, no Repairs notice, a log warning."""
+    """A new entry: no default-URL probe, the Repairs notice, a log warning."""
     entry, probed = _prepare(hass, monkeypatch, subentries=[_feature(None)])
 
     assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
 
     assert probed == []
-    assert _issue(hass, entry.entry_id) is None
+    assert _issue(hass, entry.entry_id) is not None
     records = [r for r in caplog.records if _NO_PROVIDER_LOG in r.message]
     assert [r.levelno for r in records] == [logging.WARNING]
 
@@ -161,21 +144,6 @@ async def test_deleted_last_provider_raises_the_issue_and_probes_nothing(
     assert issue.translation_key == ISSUE_MODEL_PROVIDER_NOT_CONFIGURED
     records = [r for r in caplog.records if _NO_PROVIDER_LOG in r.message]
     assert [r.levelno for r in records] == [logging.WARNING]
-
-
-@pytest.mark.asyncio
-async def test_database_without_a_provider_raises_the_issue(
-    hass: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """An entry with a database is past onboarding, whatever its features say."""
-    entry, probed = _prepare(hass, monkeypatch, subentries=[_feature(None)])
-    _patch_configured_database(monkeypatch, _ReachablePool)
-    monkeypatch.setattr(hga_component, "_bootstrap_db_once", _async_none)
-
-    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
-
-    assert probed == []
-    assert _issue(hass, entry.entry_id) is not None
 
 
 @pytest.mark.asyncio

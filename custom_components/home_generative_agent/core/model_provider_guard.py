@@ -8,8 +8,9 @@ inventing an Ollama provider at the default URL. It now runs nothing and says
 so here.
 
 A new entry has no provider either, until the user adds one (README steps
-5-6). That is onboarding, so the caller raises the issue only for an entry
-that has a database or a feature still naming a provider.
+5-6), and gets the issue too: an entry that ran on that default server has
+nothing saved that tells it from a new one, and adding a provider is the
+next step for both.
 """
 
 from __future__ import annotations

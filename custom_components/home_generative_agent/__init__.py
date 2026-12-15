@@ -395,7 +395,6 @@ from .core.subentry_resolver import (
     build_model_deployments,
     chosen_fallback_ids,
     configured_sentinel_model,
-    entry_had_model_provider,
     legacy_feature_configs,
     legacy_model_provider_configs,
     provider_credential,
@@ -2701,12 +2700,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     options = resolve_runtime_options(entry)
     conf = dict(options)
     providers = resolve_model_provider_configs(entry, options)
-    provider_missing = not providers and (
-        db_uri is not None or entry_had_model_provider(entry)
-    )
     if not providers:
-        # A warning even on a new entry: no feature has a model, and an entry
-        # that ran on the old default server has no other sign of the change.
         LOGGER.warning(
             "No Model Provider is configured for this entry, so no chat, "
             "vision or embedding model runs: the conversation agent cannot "
@@ -6094,10 +6088,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         entry.entry_id,
         database_missing=db_uri is None and bool(providers),
     )
-    # The mirror image: no provider on an entry that is past onboarding (it
-    # has a database, or a feature still names a provider that was deleted).
+    # No provider, new entry included: an entry that ran on the old default
+    # server has no feature or database to tell it from a new one (#1118).
     async_sync_model_provider_issue(
-        hass, entry.entry_id, provider_missing=provider_missing
+        hass, entry.entry_id, provider_missing=not providers
     )
     # Same placement: a selection holding only APIs the agent skips (the
     # admin-only "Home Assistant" API) fails every turn, and an install that
