@@ -574,6 +574,10 @@
     }
   },
   "issues": {
+    "feature_held_local": {
+      "title": "A feature stopped instead of moving to a cloud model provider",
+      "description": "These features ran on a local Model Provider that has been deleted, and the only providers left that could run them are cloud ones: {features}.\n\nHome Generative Agent does not move a feature from a local provider to a cloud one on its own, because conversation text, camera images or home state would then be sent to a service you did not choose for it. Each feature listed runs no model until you choose its provider: a stopped Conversation cannot answer, Camera Image Analysis does not analyse images, Conversation Summary and Embeddings stop summarising and saving memories, and a stopped Sentinel Model turns off Sentinel's triage, rule discovery and explanations. Sentinel's rules and their notifications keep working.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent**, open each feature listed and choose its Model Provider, or add a local Model Provider. This issue clears once every feature listed has a provider."
+    },
     "model_provider_not_configured": {
       "title": "Home Generative Agent has no Model Provider",
       "description": "This entry has no Model Provider, so no chat, vision or embedding model runs: the conversation agent cannot answer, camera images are not analysed, and Sentinel's triage and rule discovery are off. Sentinel's rules and their notifications keep working, and so do speech-to-text and text-to-speech providers, which are set up separately. Either none has been added yet, or the last one was deleted. Earlier versions then used an Ollama server at the default address (`http://localhost:11434`) without saying so; a server now runs these features only when it is set up as a Model Provider.\n\nTo fix it, open **Settings → Devices & services → Home Generative Agent** and add a **Model Provider**. Features that lost their provider then run on the new one; open a feature (for example **Conversation**) to choose its provider and model yourself. This issue clears as soon as the entry loads with a Model Provider."

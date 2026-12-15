@@ -113,6 +113,7 @@ from .const import (
     CONF_FEATURE_MODEL_NAME,
     CONF_FEATURE_MODEL_REASONING,
     CONF_FEATURE_MODEL_TEMPERATURE,
+    CONF_FEATURE_PROVIDER_DEPLOYMENT,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_CHAT_MODEL,
     CONF_GEMINI_EMBEDDING_MODEL,
@@ -370,7 +371,9 @@ from .core.llm_api_guard import (
 from .core.memories import register_memory_services
 from .core.migrations import migrate_person_gallery
 from .core.model_provider_guard import (
+    async_clear_feature_held_local_issue,
     async_clear_model_provider_issue,
+    async_sync_feature_held_local_issue,
     async_sync_model_provider_issue,
 )
 from .core.openai_client import CompatibleChatOpenAI, StatelessReasoningChatOpenAI
@@ -395,6 +398,8 @@ from .core.subentry_resolver import (
     build_model_deployments,
     chosen_fallback_ids,
     configured_sentinel_model,
+    get_model_provider_subentries,
+    held_local_features,
     legacy_feature_configs,
     legacy_model_provider_configs,
     provider_credential,
@@ -1974,6 +1979,35 @@ def _ensure_default_feature_subentries(hass: HomeAssistant, entry: ConfigEntry) 
         hass.config_entries.async_add_subentry(entry, subentry)
 
 
+def _remember_feature_provider_deployments(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """
+    Save on each feature whether its assigned Model Provider is local or cloud.
+
+    Once the provider is deleted nothing else says which it was, and a feature
+    that ran on a local one must not be moved to a cloud one on its own
+    (#1216). Written here and not by the forms: every save of a feature or a
+    provider reloads the entry, so setup sees each change, and a feature saved
+    by an earlier version gets its record at the first start. A feature whose
+    provider is already gone keeps what was recorded.
+    """
+    providers = get_model_provider_subentries(None, entry)
+    for subentry in list(entry.subentries.values()):
+        if subentry.subentry_type != SUBENTRY_TYPE_FEATURE:
+            continue
+        provider = providers.get(str(subentry.data.get("model_provider_id") or ""))
+        if provider is None or (
+            subentry.data.get(CONF_FEATURE_PROVIDER_DEPLOYMENT) == provider.deployment
+        ):
+            continue
+        data = dict(subentry.data)
+        data[CONF_FEATURE_PROVIDER_DEPLOYMENT] = provider.deployment
+        hass.config_entries.async_update_subentry(  # type: ignore[attr-defined]
+            entry, subentry, data=MappingProxyType(data), title=subentry.title
+        )
+
+
 def _assign_first_provider_if_needed(hass: HomeAssistant, entry: ConfigEntry) -> None:
     providers = [
         s
@@ -2665,6 +2699,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     register_memory_services(hass, entry, _register_entry_service)
     _ensure_default_feature_subentries(hass, entry)
     _assign_first_provider_if_needed(hass, entry)
+    _remember_feature_provider_deployments(hass, entry)
 
     # Setup saved the default model into each feature, so an install made
     # before #1108 still runs gpt-5 / gpt-5-nano after OpenAI shuts them down;
@@ -2686,6 +2721,20 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # raised at the end of setup, and kept across a reload for its dismissal.
     if resolve_model_provider_configs(entry, {}):
         async_sync_model_provider_issue(hass, entry.entry_id, provider_missing=False)
+
+    # Features that run nothing because their local provider was deleted and
+    # only a cloud one could take over (#1216). From saved settings alone, so
+    # it is raised and cleared here, before anything can fail; a reload keeps
+    # the user's dismissal.
+    held_local = held_local_features(entry)
+    async_sync_feature_held_local_issue(
+        hass,
+        entry.entry_id,
+        feature_names=[
+            FEATURE_NAMES.get(feature.feature_type, feature.feature_type)
+            for feature in held_local.values()
+        ],
+    )
 
     db_uri = build_database_uri_from_entry(entry)
 
@@ -3770,6 +3819,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         embedding_model = ollama_embeddings
     # The store's re-embed (#855) runs on the primary's own client: a fallback
     # in the chain may hold a build nobody read.
+    if "embedding" in held_local:
+        # No chain was resolved for it, so nothing below replaces this; the
+        # options' default provider is not the user's choice either (#1216).
+        embedding_model = None
     primary_embeddings = embedding_model
     # Read by the embedding-model repair check at the end of setup.
     ollama_embeddings_selected = embedding_model is not None and (
@@ -4938,6 +4991,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         # failed fast even with no fallback to go to (#828).
         return wrapper_factory(chain)
 
+    # A feature held local has no chain, so the model built above came from
+    # the options' defaults (an Ollama server at the default address, if one
+    # answers there), which nobody chose for it: it runs nothing (#1216).
+    if "chat" in held_local:
+        chat_model = NullChat()
+    if "vlm" in held_local:
+        vision_model = NullChat()
+    if "summarization" in held_local:
+        summarization_model = NullChat()
+
     # ----- Wrap chat / VLM / summarization with fallback chains -----
     # Primary model already carries per-feature config (model_name, temp, etc.).
     # Fallbacks are configured per provider/category before entering the chain.
@@ -5138,6 +5201,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     # Sentinel's model: its own chain when a "Sentinel Model" feature is set
     # up, else the chat model and its deployment, as before (#866).
     sentinel_llm = sentinel_model if sentinel_model is not None else chat_model
+    if "sentinel" in held_local:
+        # The Sentinel Model's local provider was deleted and the Conversation
+        # model is, or can fall back to, a cloud one: home state stays local,
+        # so triage, discovery and explanations run on no model (#1216).
+        LOGGER.warning(
+            "The Sentinel Model feature is assigned a local model provider "
+            "that no longer exists, and the Conversation model can run on a "
+            "cloud provider. Sentinel is not moved to it on its own: triage, "
+            "rule discovery and explanations are off until the feature is "
+            "given a provider. Sentinel's rules and notifications keep working."
+        )
+        sentinel_llm = NullChat()
     sentinel_deployment = (
         model_deployments.get("sentinel", chat_deployment)
         if sentinel_model is not None
@@ -6380,6 +6455,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
     # ignored, and a reload that deleted it would bring it back (#1118).
     if entry.disabled_by is not None:
         async_clear_model_provider_issue(hass, entry.entry_id)
+        async_clear_feature_held_local_issue(hass, entry.entry_id)
         async_clear_retired_model_issue(hass, entry.entry_id)
         async_clear_other_model_fallback_issue(hass, entry.entry_id)
         async_clear_other_build_fallback_issue(hass, entry.entry_id)
@@ -6407,6 +6483,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     forget_entry(entry.entry_id)
     async_clear_database_issue(hass, entry.entry_id)
     async_clear_model_provider_issue(hass, entry.entry_id)
+    async_clear_feature_held_local_issue(hass, entry.entry_id)
     async_clear_llm_api_issue(hass, entry.entry_id)
     async_clear_retired_model_issue(hass, entry.entry_id)
     async_clear_ollama_embedding_model_issue(hass, entry.entry_id)
