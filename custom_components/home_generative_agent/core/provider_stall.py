@@ -66,6 +66,12 @@ STALL_PROBE_TIMEOUT_S = 60.0
 # How soon a skipped probe round is tried again (#866).
 STALL_PROBE_RETRY_S = 10.0
 
+# Failed connection attempts in a row, with no answer between, before a
+# provider counts as unreachable (#1027), and how long it is then tried last
+# before one call tries it in its place again.
+UNREACHABLE_THRESHOLD = 3
+UNREACHABLE_RETRY_S = 60.0
+
 
 class StallProbeDeferredError(Exception):
     """A probe round was skipped because chat or video holds the GPU."""
@@ -190,6 +196,14 @@ class _ProviderState:
     probe_in_flight: bool = False
     probe: Callable[[], Awaitable[Any]] | None = None
     probe_task: asyncio.Task[None] | None = None
+    # Connection attempts that failed in a row, and until when (on the
+    # monotonic clock) the provider is tried last for it (#1027). Kept apart
+    # from the stall: an unreachable provider is never skipped.
+    connect_failures: int = 0
+    unreachable_until: float | None = None
+    # When it last answered, on the event loop's clock: a connection attempt
+    # that began before that and fails after it says nothing new.
+    reached_at: float = 0.0
 
 
 class ProviderStallTracker:
@@ -246,6 +260,82 @@ class ProviderStallTracker:
         state = self._states.get(provider_id)
         return state.stalled_since if state else None
 
+    def is_unreachable(self, provider_id: str) -> bool:
+        """
+        Return True while the provider should be tried last in a chain (#1027).
+
+        After ``UNREACHABLE_THRESHOLD`` failed connection attempts in a row,
+        for ``UNREACHABLE_RETRY_S`` after the last of them. Once that has
+        passed a call tries it in its place again, and one more failed
+        attempt starts the wait anew.
+        """
+        state = self._states.get(provider_id)
+        return (
+            state is not None
+            and state.unreachable_until is not None
+            and monotonic() < state.unreachable_until
+        )
+
+    def take_place_in_chain(self, provider_id: str) -> bool:
+        """
+        Return True if this call should try the provider in its place.
+
+        False while it is held unreachable. When the wait has passed, the
+        one call that asks first tries it in its place and the wait starts
+        anew for the others, so calls arriving together do not all wait on
+        a server that is still asleep. An answer ends the wait at once.
+        """
+        state = self._states.get(provider_id)
+        if state is None or state.unreachable_until is None:
+            return True
+        now = monotonic()
+        if now < state.unreachable_until:
+            return False
+        state.unreachable_until = now + UNREACHABLE_RETRY_S
+        return True
+
+    def record_unreachable(self, provider_id: str, *, started: float) -> None:
+        """
+        Count a connection that could not be made (#1027).
+
+        *started* is when the attempt began, on the event loop's clock: one
+        that began before the provider last answered is not counted.
+
+        Unlike a stall, this never makes a chain skip the provider: a chain
+        with another provider to call tries that one first, and a chain with
+        none still tries this one on every call. A short network drop
+        therefore refuses no call in any feature.
+        """
+        state = self._state(provider_id)
+        if started < state.reached_at:
+            return
+        state.connect_failures += 1
+        if state.connect_failures < UNREACHABLE_THRESHOLD:
+            return
+        first = state.unreachable_until is None
+        state.unreachable_until = monotonic() + UNREACHABLE_RETRY_S
+        if first:
+            LOGGER.warning(
+                "Model provider %s could not be connected to %d times in a "
+                "row. Where another provider can answer it is tried first, "
+                "and this one is tried in its place again every %.0f s until "
+                "it answers.",
+                state.name,
+                state.connect_failures,
+                UNREACHABLE_RETRY_S,
+            )
+
+    def _record_reached(self, state: _ProviderState) -> None:
+        state.connect_failures = 0
+        state.reached_at = asyncio.get_running_loop().time()
+        if state.unreachable_until is None:
+            return
+        state.unreachable_until = None
+        LOGGER.info(
+            "Model provider %s can be connected to again; it is back in its place.",
+            state.name,
+        )
+
     def record_timeout(
         self, provider_id: str, probe: Callable[[], Awaitable[Any]]
     ) -> None:
@@ -299,6 +389,7 @@ class ProviderStallTracker:
         if state is None:
             return
         state.consecutive_timeouts = 0
+        self._record_reached(state)
         if state.stalled_since is None:
             return
         LOGGER.info(
