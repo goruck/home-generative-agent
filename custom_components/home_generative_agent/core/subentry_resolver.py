@@ -1162,6 +1162,35 @@ def _warn_moved_features(
         )
 
 
+def _warn_deleted_fallbacks(
+    features: Mapping[str, FeatureConfig],
+    providers_by_id: Mapping[str, ModelProviderConfig],
+) -> None:
+    """
+    Log each feature whose ranked fallbacks name a deleted provider (#1118).
+
+    _feature_chain skips such an id, so the feature has fewer fallbacks than
+    its form shows, or none, and nothing else says so: the deleted-provider
+    warning above covers only the provider the feature is assigned.
+    """
+    for feature in features.values():
+        if not FEATURE_CATEGORY_MAP.get(feature.feature_type):
+            continue
+        ranked = list(dict.fromkeys(feature.fallback_provider_ids or []))
+        missing = [fb_id for fb_id in ranked if fb_id not in providers_by_id]
+        if not missing:
+            continue
+        LOGGER.warning(
+            "Feature '%s' ranks %d fallback model provider(s) that no longer "
+            "exist; %d of its %d fallback(s) remain. Reconfigure the feature "
+            "to choose its fallbacks.",
+            feature.feature_type,
+            len(missing),
+            len(ranked) - len(missing),
+            len(ranked),
+        )
+
+
 def _resolve_category_providers(
     features: Mapping[str, FeatureConfig],
     providers_by_id: Mapping[str, ModelProviderConfig],
@@ -1180,7 +1209,8 @@ def _resolve_category_providers(
     because the ids appeared to match.
 
     *warn* logs each feature that does not run on its assigned provider: a
-    dropped pin (the provider cannot serve the category) or a deleted one.
+    dropped pin (the provider cannot serve the category) or a deleted one. It
+    also logs a feature whose ranked fallbacks name a deleted provider.
     Only the caller that runs on every reload sets it, so one reconfigure does
     not print the same line three times.
     """
@@ -1224,6 +1254,7 @@ def _resolve_category_providers(
     if warn:
         _warn_unserved_opt_in(features, category_provider, providers_by_id)
         _warn_moved_features(demoted, dangling, category_provider)
+        _warn_deleted_fallbacks(features, providers_by_id)
 
     return category_provider
 
