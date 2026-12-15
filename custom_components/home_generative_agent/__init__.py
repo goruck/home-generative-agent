@@ -1088,6 +1088,102 @@ async def _validate_low_battery_params(
     return normalized, None
 
 
+# With no reading to go by, a sensor of one of these classes is taken to
+# hold no number.
+_NON_NUMERIC_SENSOR_CLASSES = frozenset({"date", "enum", "timestamp"})
+
+# The param that names the one sensor each numeric template reads.
+_NUMERIC_SENSOR_PARAM_BY_TEMPLATE: dict[str, str] = {
+    "baseline_deviation": "entity_id",
+    "time_of_day_anomaly": "entity_id",
+    "sensor_threshold_condition": "sensor_entity_id",
+}
+
+
+def _is_numeric_like_state(state: Any) -> bool:
+    """
+    Return True when a live state can be read as a number.
+
+    The baseline and threshold evaluators skip a state they cannot read as a
+    number, so a rule on a text sensor would never fire. Whatever parses as
+    a number passes, as the evaluators read it whatever the sensor's class,
+    and so does "nan": a real sensor reports it for a moment. An unavailable
+    or unknown sensor passes too, as it may only be offline, unless its
+    class says it holds no number.
+    """
+    value = getattr(state, "state", None)
+    if value in ("unavailable", "unknown"):
+        attributes = getattr(state, "attributes", {}) or {}
+        device_class = attributes.get("device_class")
+        return not (
+            isinstance(device_class, str)
+            and device_class in _NON_NUMERIC_SENSOR_CLASSES
+        )
+    try:
+        float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+async def _validate_numeric_sensor_params(  # noqa: PLR0913
+    *,
+    hass: HomeAssistant | None,
+    proposal_store: Any,
+    candidate_id: str,
+    notes: str,
+    normalized: Any,
+    already_approved: bool = False,
+) -> dict[str, Any] | None:
+    """
+    Live-validate the sensor of a baseline or threshold rule (issue #1198).
+
+    The sensor ID is whatever the model cited. A made-up ID, or a sensor
+    whose state is text, would register a rule that never fires while it is
+    listed as coverage and its key holds back the same proposal. Returns the
+    error response when the approval is refused, else None.
+
+    A proposal approved before (*already_approved*) keeps its record: its
+    rule is still registered, and a record turned "unsupported" is removed
+    after 30 days.
+    """
+    param = _NUMERIC_SENSOR_PARAM_BY_TEMPLATE.get(normalized.template_id)
+    entity_id = normalized.params.get(param) if param else None
+    if hass is None or not isinstance(entity_id, str) or not entity_id:
+        return None
+    state = hass.states.get(entity_id)
+    if state is None:
+        reason_code = "entities_unresolved"
+    elif not _is_numeric_like_state(state):
+        reason_code = "not_numeric_sensor"
+    else:
+        return None
+    LOGGER.info(
+        "Proposal approval rejected for candidate %s: %s rule needs a numeric "
+        "sensor (%s: %s)",
+        candidate_id,
+        normalized.template_id,
+        reason_code,
+        entity_id,
+    )
+    if not already_approved:
+        await proposal_store.async_update_status(
+            candidate_id,
+            "unsupported",
+            notes,
+            extra={
+                "normalization_reason": reason_code,
+                "unresolved_entity_ids": [entity_id],
+            },
+        )
+    return {
+        "status": "unsupported",
+        "candidate_id": candidate_id,
+        "reason_code": reason_code,
+        "details": {"unresolved_entity_ids": [entity_id]},
+    }
+
+
 async def _forget_snooze(entry: HGAConfigEntry, rule_id: str) -> None:
     """
     Drop a snooze held under *rule_id*, for a rule that was just replaced.
@@ -1251,6 +1347,17 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     )
     if battery_error is not None:
         return battery_error
+    # A baseline or threshold rule reads one sensor the model named (#1198).
+    numeric_error = await _validate_numeric_sensor_params(
+        hass=hass,
+        proposal_store=proposal_store,
+        candidate_id=candidate_id,
+        notes=notes,
+        normalized=normalized,
+        already_approved=(record or {}).get("status") == "approved",
+    )
+    if numeric_error is not None:
+        return numeric_error
     # Same-template any-of superset coverage: the key-based check above uses
     # exact entity-set equality, so an existing [kitchen, hall] rule does not
     # cover a kitchen-only candidate there — yet it already alerts on every
