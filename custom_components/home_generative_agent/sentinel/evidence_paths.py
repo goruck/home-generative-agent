@@ -96,11 +96,11 @@ _DERIVED_ALIASES: Final = {
 # quoted.
 _CAMERA_ACTIVITY_PATH_RE = re.compile(
     r"^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )"
-    r"\s*['\"`]?(?:camera\.)?([a-z0-9_]+)['\"`]?\s*\]"
+    r"[ \t]*['\"`]?(?:camera\.)?([a-z0-9_]+)['\"`]?[ \t]*\]"
 )
 _CAMERA_ENTITY_PATH_RE = re.compile(
     r"^entities\[(?:entity_id=|entity_ids contains )?"
-    r"\s*['\"`]?camera\.([a-z0-9_]+)['\"`]?\s*\]"
+    r"[ \t]*['\"`]?camera\.([a-z0-9_]+)['\"`]?[ \t]*\]"
 )
 
 
@@ -119,7 +119,9 @@ def camera_evidence_entity_ids(evidence_paths: object) -> list[str]:
     for path in evidence_paths:
         if not isinstance(path, str):
             continue
-        stripped = path.strip().strip(_QUOTE_CHARS)
+        # Spaces and tabs only, named outright: \s and strip() differ between
+        # Python and the card's JS (U+FEFF, U+0085), and the two must agree.
+        stripped = path.strip(" \t" + _QUOTE_CHARS)
         match = _CAMERA_ACTIVITY_PATH_RE.match(
             stripped
         ) or _CAMERA_ENTITY_PATH_RE.match(stripped)

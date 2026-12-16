@@ -1096,6 +1096,37 @@ def test_normalize_candidate_two_cameras_rule_and_key_name_the_first() -> None:
     assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
 
 
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "entities[entity_id=camera.porch].state",
+        "entities[entity_ids contains camera.porch].state",
+        "camera_activity[camera_entity_id=camera.porch].last_activity",
+    ],
+)
+def test_battery_candidate_citing_a_camera_keeps_its_battery_key(
+    camera_path: str,
+) -> None:
+    """A cited camera alone does not take a battery candidate off its key."""
+    candidate = {
+        "candidate_id": "cam_battery_baseline",
+        "title": "Battery baseline deviation",
+        "summary": "The camera battery reading deviates from its baseline.",
+        "pattern": "baseline deviation",
+        "confidence_hint": 0.6,
+        "evidence_paths": ["entities[entity_id=sensor.cam_battery].state", camera_path],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "low_battery_sensors"
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
 def test_camera_evidence_ignores_what_is_not_a_camera_citation() -> None:
     assert (
         camera_evidence_entity_ids(

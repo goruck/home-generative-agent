@@ -1036,7 +1036,10 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # them (Codex structured review). Mixed motion+battery shapes keep
         # their (pre-existing, base-parity) keying rather than gaining a
         # new mismatch.
-        and not camera_ids
+        # A cited camera alone does not take the candidate off the battery
+        # branch: the normalizer's camera branches need an unknown-person
+        # signal (keyed above) or a motion sensor (issue #1220 review).
+        and not (camera_ids and motion_ids)
         and not lock_ids
         and not alarm_ids
         and all(

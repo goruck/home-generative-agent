@@ -620,14 +620,16 @@ class HgaProposalsCard extends HTMLElement {
       return null;
     }
     const activityRe =
-      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )\s*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?\s*\]/;
+      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
     const entityRe =
-      /^entities\[(?:entity_id=|entity_ids contains )?\s*['"`]?camera\.([a-z0-9_]+)['"`]?\s*\]/;
+      /^entities\[(?:entity_id=|entity_ids contains )?[ \t]*['"`]?camera\.([a-z0-9_]+)['"`]?[ \t]*\]/;
     for (const path of evidencePaths) {
       if (typeof path !== "string") {
         continue;
       }
-      const stripped = path.trim().replace(/^['"`]+|['"`]+$/g, "");
+      // Spaces and tabs only, named outright: \s and trim() differ between
+      // JS and Python (U+FEFF, U+0085), and the two readers must agree.
+      const stripped = path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, "");
       const match = activityRe.exec(stripped) || entityRe.exec(stripped);
       if (match) {
         return `camera.${match[1]}`;
@@ -1060,19 +1062,21 @@ class HgaProposalsCard extends HTMLElement {
       ["person", "people", "face", "occupant", "resident"].some((term) =>
         text.includes(term)
       );
-    const hasCameraEvidence =
-      entityIds.some((entityId) => entityId.startsWith("camera.")) ||
-      (Array.isArray(evidencePaths) &&
-        evidencePaths.some(
-          (path) =>
-            typeof path === "string" && path.startsWith("camera_activity[")
-        ));
+    const cameraId = this._cameraEvidenceEntityId(evidencePaths);
+    const hasCameraEvidence = cameraId !== null;
     if (isAway && motionGuardsPass && !hasUnknownPerson && !hasCameraEvidence) {
       return "motion_detected_while_away";
     }
 
+    // An unknown-person candidate with a presence condition normalizes to an
+    // unknown-person camera rule, whose ID is not inferred here. It must not
+    // be taken for the motion rule below and hidden behind one (issue #1220
+    // review).
+    if (hasUnknownPerson && (isAway || isHome) && (cameraId || text.includes("cam"))) {
+      return null;
+    }
+
     if (!inactive && (text.includes("motion") || text.includes("camera"))) {
-      const cameraId = this._cameraEvidenceEntityId(evidencePaths);
       if (!cameraId) {
         return null;
       }
