@@ -470,6 +470,7 @@ from .sentinel.engine import SentinelEngine, forget_entry, pending_prompt_ttl_fr
 from .sentinel.evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     NETWORK_POSTURE_STATIC_RULES,
+    candidate_pattern_prose,
     network_posture_expected,
     network_posture_keys,
 )
@@ -745,7 +746,7 @@ def _covered_builtin_rule_for_candidate(
         [
             str(candidate.get("title", "")),
             str(candidate.get("summary", "")),
-            str(candidate.get("pattern", "")),
+            candidate_pattern_prose(candidate),
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()

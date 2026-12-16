@@ -24,6 +24,7 @@ from .evidence_paths import (
     PresenceSignal,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
+    candidate_pattern_prose,
     diurnal_class_entity_ids,
     evidence_device_classes,
     has_derived_path,
@@ -461,7 +462,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         [
             str(candidate.get("title", "")),
             str(candidate.get("summary", "")),
-            str(candidate.get("pattern", "")),
+            candidate_pattern_prose(candidate),
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()

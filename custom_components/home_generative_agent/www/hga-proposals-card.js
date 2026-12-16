@@ -616,19 +616,51 @@ class HgaProposalsCard extends HTMLElement {
   // _candidate_text in sentinel/evidence_paths.py).
   _candidateSignalText(candidate) {
     return ["title", "summary", "pattern", "suggested_type"]
-      .map((field) => String(candidate?.[field] ?? ""))
+      .map((field) =>
+        field === "pattern"
+          ? this._candidatePatternProse(candidate, "")
+          : String(candidate?.[field] ?? "")
+      )
       .join(" ")
       .toLowerCase();
   }
 
+  // Mirrors candidate_pattern_prose in sentinel/evidence_paths.py: the
+  // pattern without the motion direction it states, which is a label and
+  // not prose (issue #1174). `missing` is what a missing pattern reads as.
+  _candidatePatternProse(candidate, missing) {
+    const pattern = candidate?.pattern;
+    return String(pattern ?? missing).replace(
+      /(?<![a-z0-9])(?:motion_absent_when|motion_detected_when)(?![a-z0-9])/gi,
+      " "
+    );
+  }
+
+  // Mirrors candidate_states_motion_absent in sentinel/evidence_paths.py:
+  // the direction a motion candidate states in its pattern field (issue
+  // #1174). It only ever adds a refusal.
+  _candidateStatesMotionAbsent(candidate) {
+    const pattern = candidate?.pattern;
+    return (
+      typeof pattern === "string" &&
+      /(?<![a-z0-9])motion_absent_when(?![a-z0-9])/.test(pattern.toLowerCase())
+    );
+  }
+
   // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py.
   _candidateInactivitySignal(candidate) {
-    return this._inactivitySignal(this._candidateSignalText(candidate));
+    return (
+      this._candidateStatesMotionAbsent(candidate) ||
+      this._inactivitySignal(this._candidateSignalText(candidate))
+    );
   }
 
   // Mirrors candidate_attached_inactivity_signal.
   _candidateAttachedInactivitySignal(candidate) {
-    return this._attachedInactivitySignal(this._candidateSignalText(candidate));
+    return (
+      this._candidateStatesMotionAbsent(candidate) ||
+      this._attachedInactivitySignal(this._candidateSignalText(candidate))
+    );
   }
 
   // Mirrors _collapse_spaces: whitespace runs become one space.
@@ -667,7 +699,7 @@ class HgaProposalsCard extends HTMLElement {
       String(candidate?.suggested_type || ""),
       String(candidate?.title || ""),
       String(candidate?.summary || ""),
-      String(candidate?.pattern || ""),
+      this._candidatePatternProse(candidate, ""),
     ]
       .join(" ")
       .toLowerCase();

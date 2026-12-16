@@ -606,6 +606,15 @@ The discovery prompt's CONTEXT REQUIREMENT clause instructs the model to cite th
 
 **Superset coverage in dedup:** an always-on unavailable-sensors rule (`night=any|home=any`) also covers its night/occupancy-scoped variants, so the occupancy-scoped version of a rule you already approved is not re-proposed (approving that duplicate would double-alert on every occupied-hours outage). Coverage is deliberately limited to the unavailable-sensors family — templates whose firing condition lives outside the dedup key (motion-without-camera, alarm-disarmed entry) are never treated as supersets, so genuinely distinct night/away ideas still surface. After upgrading, some previously seen candidates may be re-proposed once while their stored dedup keys migrate to the structured form; they dedup normally afterwards.
 
+### Motion direction
+
+A motion or occupancy sensor supports one kind of rule: an alert when motion **is** detected in some context (nobody home, at night, alarm disarmed). Sentinel has no rule for a lack of motion, so the discovery prompt tells the model not to propose one, and asks it to label every motion candidate in its `pattern` field: `motion_detected_when`, or `motion_absent_when` for one that alerts on a lack of motion anyway ([#1174](https://github.com/goruck/home-generative-agent/issues/1174)).
+
+- A candidate labelled `motion_absent_when` that cites a motion sensor is refused as `unsupported`, whatever its title and summary say and whatever language they are in. Without the label, "Motion hasn't been detected today" or "The hallway sensor has been quiet" became a rule that fires when motion is detected.
+- The label only ever adds a refusal. `motion_detected_when` does not lift a refusal the wording earns, and does not make a rule where there was none.
+- A candidate with no label is read from its wording, as before. A model that ignores the instruction therefore behaves as it did.
+- An unavailable, stale or low-battery motion sensor keeps its own rule, with or without the label.
+
 ### Proposal lifecycle
 
 | Status | Meaning |

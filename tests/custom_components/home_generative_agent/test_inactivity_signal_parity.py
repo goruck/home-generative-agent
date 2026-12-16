@@ -15,11 +15,22 @@ import time
 
 import pytest
 
+from custom_components.home_generative_agent.explain.discovery_prompts import (
+    USER_PROMPT_TEMPLATE,
+)
+from custom_components.home_generative_agent.sentinel.discovery_semantic import (
+    candidate_semantic_key,
+)
 from custom_components.home_generative_agent.sentinel.evidence_paths import (
     _INACTIVITY_DURATION_PATTERN,
     _NEGATED_MOTION_PATTERN,
     candidate_inactivity_signal,
+    candidate_pattern_prose,
+    candidate_states_motion_absent,
     inactivity_signal,
+)
+from custom_components.home_generative_agent.sentinel.proposal_templates import (
+    explain_normalize_candidate,
 )
 
 from .test_proposals_card_i18n import _run_card
@@ -328,3 +339,159 @@ def test_card_previews_no_rule_for_inactivity_beside_a_door() -> None:
     # Inactive, but exempt: the card does not refuse it on that ground.
     assert unavailable_inactive is True
     assert baseline_id == "motion_detected_while_away"
+
+
+# ---- The direction a candidate states in its pattern field (issue #1174) ----
+
+_PATH_MOTION = "entities[entity_ids contains binary_sensor.hallway_motion].state"
+
+# Group 1 of #1174: lack-of-motion wordings the prose rules do not catch.
+UNCAUGHT_INACTIVITY: list[str] = [
+    "Motion hasn't been detected today.",
+    "The hallway sensor has been quiet.",
+    "The motion sensor is inactive while the house is empty.",
+    "Motion sensor never detects motion while away.",
+    "Alert on an absence of detected motion while away.",
+    "No motion while away. The hallway light turns on at dusk.",
+    "Pohybové čidlo v chodbě je celý den bez pohybu.",
+]
+
+
+def _motion_candidate(summary: str, pattern: str) -> dict[str, object]:
+    return {
+        "candidate_id": "hallway_motion_while_away",
+        "suggested_type": "motion",
+        "title": "Hallway motion while away",
+        "summary": summary,
+        "pattern": pattern,
+        "confidence_hint": 0.5,
+        "evidence_paths": [_PATH_MOTION, "not derived.anyone_home"],
+    }
+
+
+def _rule(candidate: dict[str, object]) -> str | None:
+    result = explain_normalize_candidate(dict(candidate))
+    return result.normalized.template_id if result.normalized else None
+
+
+@pytest.mark.parametrize("summary", UNCAUGHT_INACTIVITY)
+def test_absent_pattern_refuses_what_the_prose_misses(summary: str) -> None:
+    """A candidate labelled motion_absent_when gets no motion rule."""
+    labelled = _motion_candidate(summary, "motion_absent_when")
+    assert candidate_inactivity_signal(labelled) is True
+    assert _rule(labelled) is None
+    key = candidate_semantic_key(labelled)
+    assert key is not None
+    assert "predicate=inactivity" in key
+
+
+@pytest.mark.parametrize(("text", "_expected"), CASES)
+def test_detected_pattern_changes_nothing(text: str, _expected: bool) -> None:  # noqa: FBT001
+    """motion_detected_when lifts no refusal and adds no rule: it is a label."""
+    plain = _motion_candidate(text, "")
+    labelled = _motion_candidate(text, "motion_detected_when")
+    assert candidate_inactivity_signal(labelled) is candidate_inactivity_signal(plain)
+    assert _rule(labelled) == _rule(plain)
+    assert candidate_semantic_key(labelled) == candidate_semantic_key(plain)
+
+
+@pytest.mark.parametrize(("text", "_expected"), CASES)
+def test_absent_pattern_only_adds_refusals(text: str, _expected: bool) -> None:  # noqa: FBT001
+    """motion_absent_when never turns a refused proposal into a rule."""
+    plain = _motion_candidate(text, "")
+    labelled = _motion_candidate(text, "motion_absent_when")
+    assert candidate_inactivity_signal(labelled) is True
+    assert _rule(labelled) in (None, _rule(plain))
+    assert not str(_rule(labelled) or "").startswith("motion_detected")
+
+
+def test_direction_label_is_not_prose() -> None:
+    """
+    The label alone does not make a sensor a motion sensor by its class.
+
+    A motion-class sensor named in the home's language counts only when the
+    text says "motion" (#961). The label must not be that text: a proposal
+    in Czech would become a motion rule on the model's word.
+    """
+    czech = {
+        **_motion_candidate("Čidlo v chodbě hlásí pohyb, když nikdo není doma.", ""),
+        "title": "Pohyb v chodbě",
+        "candidate_id": "pohyb_chodba",
+        "suggested_type": "",
+        "evidence_paths": [
+            "entities[entity_ids contains binary_sensor.chodba_pohyb].state",
+            "not derived.anyone_home",
+        ],
+        "evidence_device_classes": {"binary_sensor.chodba_pohyb": "motion"},
+    }
+    labelled = {**czech, "pattern": "motion_detected_when"}
+    assert _rule(labelled) == _rule(czech)
+    assert candidate_semantic_key(labelled) == candidate_semantic_key(czech)
+    assert "motion" not in candidate_pattern_prose(labelled).lower()
+    assert candidate_pattern_prose({"pattern": "Motion_Detected_When at night"}) == (
+        "  at night"
+    )
+
+
+def test_pattern_label_needs_its_own_token() -> None:
+    """Only the exact token counts, and both directions together mean absent."""
+    assert candidate_states_motion_absent({"pattern": "MOTION_ABSENT_WHEN"}) is True
+    assert (
+        candidate_states_motion_absent(
+            {"pattern": "motion_detected_when / motion_absent_when"}
+        )
+        is True
+    )
+    assert candidate_states_motion_absent({"pattern": "xmotion_absent_when"}) is False
+    assert candidate_states_motion_absent({"pattern": "motion absent when"}) is False
+    assert candidate_states_motion_absent({"pattern": None}) is False
+    # The label lives in pattern only, not in the title or summary.
+    assert (
+        candidate_states_motion_absent({"pattern": "", "summary": "motion_absent_when"})
+        is False
+    )
+
+
+def test_absent_pattern_keeps_exempt_routes() -> None:
+    """An unavailable motion sensor keeps its availability rule."""
+    unavailable = {
+        **_motion_candidate(
+            "binary_sensor.hallway_motion is unavailable.", "motion_absent_when"
+        ),
+        "title": "Hallway motion sensor unavailable",
+        "suggested_type": "availability",
+        "evidence_paths": [_PATH_MOTION],
+    }
+    plain = {**unavailable, "pattern": ""}
+    assert _rule(plain) is not None
+    assert _rule(unavailable) == _rule(plain)
+
+
+def test_card_reads_the_direction_label_like_the_server() -> None:
+    """The card mirrors the label: signal, preview and the stripped prose."""
+    candidates = [
+        _motion_candidate(summary, pattern)
+        for summary in (*UNCAUGHT_INACTIVITY, "Motion detected in the hallway.")
+        for pattern in ("", "motion_absent_when", "motion_detected_when")
+    ]
+    calls: list[tuple[str, list[object]]] = [
+        (method, [candidate])
+        for method in ("_candidateInactivitySignal", "_inferRuleIdFromCandidate")
+        for candidate in candidates
+    ]
+    out = _run_card({"language": "en"}, calls)
+    signals = out["results"][: len(candidates)]
+    previews = out["results"][len(candidates) :]
+    assert signals == [candidate_inactivity_signal(c) for c in candidates]
+    for candidate, preview in zip(candidates, previews, strict=True):
+        if _rule(candidate) is None:
+            assert not str(preview or "").startswith("motion_detected"), candidate
+        else:
+            assert preview == _rule(candidate), candidate
+
+
+def test_prompt_states_the_motion_rule() -> None:
+    """The discovery prompt asks for the label and discourages absence ideas."""
+    assert "motion_detected_when" in USER_PROMPT_TEMPLATE
+    assert "motion_absent_when" in USER_PROMPT_TEMPLATE
+    assert "do not propose one" in USER_PROMPT_TEMPLATE

@@ -70,6 +70,7 @@ from .discovery_semantic import (
 )
 from .evidence_paths import (
     EVIDENCE_DEVICE_CLASSES_KEY,
+    candidate_states_motion_direction,
     is_derived_path,
     network_client_keys,
     network_posture_keys,
@@ -912,6 +913,16 @@ class SentinelDiscoveryEngine:
         )
         candidates = [item for item in raw_candidates if isinstance(item, dict)]
         stats["candidates_generated"] = len(candidates)
+        unlabelled = sum(
+            1 for item in candidates if _motion_candidate_without_direction(item)
+        )
+        if unlabelled:
+            # Not an error: such a candidate is read from its prose, as before
+            # the prompt asked for the label (issue #1174).
+            LOGGER.debug(
+                "Discovery: %d motion candidate(s) state no direction in pattern.",
+                unlabelled,
+            )
         candidates, unknown_network = _drop_unknown_network_citations(
             candidates, reduced_snapshot
         )
@@ -1301,6 +1312,22 @@ def _drop_unknown_network_citations(
             continue
         kept.append(candidate)
     return kept, dropped
+
+
+_MOTION_NAMED_EVIDENCE_RE = re.compile(
+    r"binary_sensor\.[a-z0-9_]*(?:motion|occupancy|pir|vmd)"
+)
+
+
+def _motion_candidate_without_direction(candidate: dict[str, Any]) -> bool:
+    """Return True for a candidate citing a motion sensor with no direction label."""
+    paths = candidate.get("evidence_paths")
+    if not isinstance(paths, list) or candidate_states_motion_direction(candidate):
+        return False
+    return any(
+        isinstance(path, str) and _MOTION_NAMED_EVIDENCE_RE.search(path)
+        for path in paths
+    )
 
 
 def _entity_ids_from_evidence_paths(evidence_paths: object) -> set[str]:

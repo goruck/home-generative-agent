@@ -20,6 +20,7 @@ from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
+    candidate_pattern_prose,
     canonicalize_evidence_path,
     inactivity_route_exempt,
     network_client_direction,
@@ -1885,7 +1886,7 @@ def _candidate_text_blob(candidate: dict[str, Any]) -> str:
         [
             str(candidate.get("title", "")),
             str(candidate.get("summary", "")),
-            str(candidate.get("pattern", "")),
+            candidate_pattern_prose(candidate),
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()
