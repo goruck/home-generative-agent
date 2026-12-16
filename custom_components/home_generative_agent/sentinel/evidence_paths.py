@@ -89,6 +89,72 @@ _DERIVED_ALIASES: Final = {
 }
 
 
+# The camera an evidence path cites, in every bracket form the model writes:
+# camera_activity[entity_id=camera.x], camera_activity[camera_entity_id=x]
+# (the domain may be left off there), entities[entity_id=camera.x],
+# entities[entity_ids contains camera.x] and entities[camera.x]. The ID may be
+# quoted.
+_CAMERA_ACTIVITY_PATH_RE = re.compile(
+    r"^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )"
+    r"[ \t]*['\"`]?(?:camera\.)?([a-z0-9_]+)['\"`]?[ \t]*\]"
+)
+_CAMERA_ENTITY_PATH_RE = re.compile(
+    r"^entities\[(?:entity_id=|entity_ids contains )?"
+    r"[ \t]*['\"`]?camera\.([a-z0-9_]+)['\"`]?[ \t]*\]"
+)
+
+
+def _strip_camera_path(path: str) -> str:
+    # Spaces and tabs only, named outright: \s and strip() differ between
+    # Python and the card's JS (U+FEFF, U+0085), and the two must agree.
+    return path.strip(" \t" + _QUOTE_CHARS)
+
+
+def cites_camera_activity(evidence_paths: object) -> bool:
+    """
+    Return True when a path cites a camera's activity, not just the camera.
+
+    A ``camera_activity[...]`` path says the proposal is about what the
+    camera saw. An ``entities[...camera.x]`` path only names the camera
+    beside the proposal's real subject, so a "motion while away" proposal
+    that cites one keeps its plain motion rule (issue #1220).
+    """
+    if not isinstance(evidence_paths, (list, tuple)):
+        return False
+    return any(
+        isinstance(path, str)
+        and _CAMERA_ACTIVITY_PATH_RE.match(_strip_camera_path(path)) is not None
+        for path in evidence_paths
+    )
+
+
+def camera_evidence_entity_ids(evidence_paths: object) -> list[str]:
+    """
+    Return the cameras the evidence paths cite, first cited first.
+
+    The one reader of a candidate's camera, shared by the normalizer (which
+    builds the rule on the first camera) and the dedup key, so the two cannot
+    name different cameras for one proposal (issue #1220). A camera is read
+    from the evidence only; nothing is inferred from the candidate ID.
+    """
+    if not isinstance(evidence_paths, (list, tuple)):
+        return []
+    camera_ids: list[str] = []
+    for path in evidence_paths:
+        if not isinstance(path, str):
+            continue
+        stripped = _strip_camera_path(path)
+        match = _CAMERA_ACTIVITY_PATH_RE.match(
+            stripped
+        ) or _CAMERA_ENTITY_PATH_RE.match(stripped)
+        if match is None:
+            continue
+        camera_id = f"camera.{match.group(1)}"
+        if camera_id not in camera_ids:
+            camera_ids.append(camera_id)
+    return camera_ids
+
+
 def canonicalize_evidence_path(path: str) -> str:
     """
     Normalize an evidence path for membership checks.

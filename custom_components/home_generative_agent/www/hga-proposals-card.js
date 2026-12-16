@@ -612,6 +612,47 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
+  // True when a path cites a camera's activity, not just the camera
+  // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
+  _citesCameraActivity(evidencePaths) {
+    if (!Array.isArray(evidencePaths)) {
+      return false;
+    }
+    const activityRe =
+      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
+    return evidencePaths.some(
+      (path) =>
+        typeof path === "string" &&
+        activityRe.test(path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, ""))
+    );
+  }
+
+  // The first camera the evidence cites, in any bracket form the model
+  // writes (mirrors camera_evidence_entity_ids in
+  // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
+  _cameraEvidenceEntityId(evidencePaths) {
+    if (!Array.isArray(evidencePaths)) {
+      return null;
+    }
+    const activityRe =
+      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
+    const entityRe =
+      /^entities\[(?:entity_id=|entity_ids contains )?[ \t]*['"`]?camera\.([a-z0-9_]+)['"`]?[ \t]*\]/;
+    for (const path of evidencePaths) {
+      if (typeof path !== "string") {
+        continue;
+      }
+      // Spaces and tabs only, named outright: \s and trim() differ between
+      // JS and Python (U+FEFF, U+0085), and the two readers must agree.
+      const stripped = path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, "");
+      const match = activityRe.exec(stripped) || entityRe.exec(stripped);
+      if (match) {
+        return `camera.${match[1]}`;
+      }
+    }
+    return null;
+  }
+
   // The text the normalizer reads, its fields in the same order (mirrors
   // _candidate_text in sentinel/evidence_paths.py).
   _candidateSignalText(candidate) {
@@ -1036,36 +1077,27 @@ class HgaProposalsCard extends HTMLElement {
       ["person", "people", "face", "occupant", "resident"].some((term) =>
         text.includes(term)
       );
-    const hasCameraEvidence =
-      entityIds.some((entityId) => entityId.startsWith("camera.")) ||
-      (Array.isArray(evidencePaths) &&
-        evidencePaths.some(
-          (path) =>
-            typeof path === "string" && path.startsWith("camera_activity[")
-        ));
-    if (isAway && motionGuardsPass && !hasUnknownPerson && !hasCameraEvidence) {
+    const cameraId = this._cameraEvidenceEntityId(evidencePaths);
+    // Only a camera_activity[...] path takes the candidate to the camera
+    // rule; one that just names a camera entity keeps the plain motion rule
+    // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
+    const citesCameraActivity = this._citesCameraActivity(evidencePaths);
+    if (isAway && motionGuardsPass && !hasUnknownPerson && !citesCameraActivity) {
       return "motion_detected_while_away";
     }
 
+    // An unknown-person candidate with a presence condition normalizes to an
+    // unknown-person camera rule, whose ID is not inferred here. It must not
+    // be taken for the motion rule below and hidden behind one (issue #1220
+    // review).
+    if (hasUnknownPerson && (isAway || isHome) && (cameraId || text.includes("cam"))) {
+      return null;
+    }
+
     if (!inactive && (text.includes("motion") || text.includes("camera"))) {
-      const cameraPath = (Array.isArray(evidencePaths) ? evidencePaths : []).find(
-        (path) =>
-          typeof path === "string" &&
-          (path.startsWith("camera_activity[camera_entity_id=") ||
-            path.startsWith("camera_activity[entity_id="))
-      );
-      if (!cameraPath) {
+      if (!cameraId) {
         return null;
       }
-      const cameraMarker = cameraPath.includes("camera_entity_id=")
-        ? "camera_activity[camera_entity_id="
-        : "camera_activity[entity_id=";
-      const rest = cameraPath.slice(cameraMarker.length);
-      const end = rest.indexOf("]");
-      if (end === -1) {
-        return null;
-      }
-      const cameraId = rest.slice(0, end);
       return `motion_without_camera_${cameraId.replaceAll(".", "_")}`;
     }
 

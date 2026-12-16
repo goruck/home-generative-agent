@@ -18,6 +18,7 @@ from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TE
 # home=0, breaking dedup in both directions; issue #524).
 from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
+    camera_evidence_entity_ids,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
     candidate_pattern_prose,
@@ -775,7 +776,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
     )
     if network_key is not None:
         return network_key
-    camera_ids = sorted(_extract_camera_ids(evidence_paths))
+    camera_ids = camera_evidence_entity_ids(evidence_paths)
     lock_ids = sorted(
         entity_id for entity_id in entity_ids if entity_id.startswith("lock.")
     )
@@ -1002,7 +1003,9 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # signals key entities= to match any-camera rules.
         subject = "camera"
         predicate = "unknown_person"
-        entities = camera_ids
+        # The normalizer builds the rule on the first camera cited, so the
+        # key names that one camera too (issue #1220).
+        entities = camera_ids[:1]
     elif _has_low_battery_signal(text, slug_text) or (
         # Second arm mirrors the normalizer's disjunctive battery branch:
         # battery-named sensor evidence plus battery/low/below prose routes
@@ -1033,7 +1036,10 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # them (Codex structured review). Mixed motion+battery shapes keep
         # their (pre-existing, base-parity) keying rather than gaining a
         # new mismatch.
-        and not camera_ids
+        # A cited camera alone does not take the candidate off the battery
+        # branch: the normalizer's camera branches need an unknown-person
+        # signal (keyed above) or a motion sensor (issue #1220 review).
+        and not (camera_ids and motion_ids)
         and not lock_ids
         and not alarm_ids
         and all(
@@ -1456,20 +1462,6 @@ def _key_fields_covered(rule_key: str, candidate_key: str) -> bool:
         ):
             return False
     return True
-
-
-def _extract_camera_ids(evidence_paths: list[str]) -> list[str]:
-    camera_ids: list[str] = []
-    for path in evidence_paths:
-        if path.startswith("camera_activity[entity_id="):
-            camera_ids.append(
-                path.split("camera_activity[entity_id=", 1)[1].split("]", 1)[0]
-            )
-        elif path.startswith("camera_activity[camera_entity_id="):
-            camera_ids.append(
-                path.split("camera_activity[camera_entity_id=", 1)[1].split("]", 1)[0]
-            )
-    return camera_ids
 
 
 def entity_evidence_path(entity_id: str) -> str:

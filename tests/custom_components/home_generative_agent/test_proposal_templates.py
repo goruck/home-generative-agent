@@ -7,7 +7,12 @@ import hashlib
 
 import pytest
 
+from custom_components.home_generative_agent.sentinel.discovery_semantic import (
+    candidate_semantic_key,
+    rule_semantic_key,
+)
 from custom_components.home_generative_agent.sentinel.evidence_paths import (
+    camera_evidence_entity_ids,
     inactivity_signal,
 )
 from custom_components.home_generative_agent.sentinel.proposal_templates import (
@@ -990,9 +995,14 @@ def test_normalize_candidate_unknown_person_camera_when_home_any_camera_indeterm
     assert normalized.params == {"camera_selector": "any"}
 
 
-def test_normalize_candidate_unknown_person_camera_infers_camera_from_candidate_id() -> (
-    None
-):
+def test_normalize_candidate_camera_is_not_guessed_from_candidate_id() -> None:
+    """
+    A camera is read from the evidence, never from the candidate ID (#1220).
+
+    The ID's words once named camera.frontgate here, and camera.activity for
+    an ID ending "..._camera_animal_activity_night". With no camera cited and
+    none in the prose, nothing says which camera to watch.
+    """
     candidate = {
         "candidate_id": "unknown_person_camera_home_frontgate",
         "title": "Unknown person detected while residents are home",
@@ -1002,11 +1012,197 @@ def test_normalize_candidate_unknown_person_camera_infers_camera_from_candidate_
         "confidence_hint": 0.7,
         "evidence_paths": ["derived.anyone_home"],
     }
+    result = explain_normalize_candidate(candidate)
+    assert result.normalized is None
+    assert (result.details or {}).get("camera_id", "missing") is None
+
+    # Prose that says "camera" still gets the rule for any camera.
+    candidate["summary"] = "A camera saw an unknown person while occupants are present."
     normalized = normalize_candidate(candidate)
     assert normalized is not None
-    assert normalized.template_id == "unknown_person_camera_when_home"
-    assert normalized.rule_id == "unknown_person_camera_when_home_camera_frontgate"
-    assert normalized.params == {"camera_entity_id": "camera.frontgate"}
+    assert normalized.rule_id == "unknown_person_camera_when_home_any_camera"
+    assert normalized.params == {"camera_selector": "any"}
+
+
+@pytest.mark.parametrize(
+    "candidate_id",
+    [
+        # The words after "camera" once named camera.activity.
+        "frontporch_camera_stranger_activity_home",
+        # Every word after "camera" a stopword once meant any camera.
+        "unknown_person_frontporch_camera_home",
+    ],
+)
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "entities[entity_ids contains camera.frontporch].recognized_people",
+        "entities[entity_ids contains 'camera.frontporch'].recognized_people",
+        "entities[camera.frontporch].recognized_people",
+        "entities[entity_id=camera.frontporch].state",
+        "camera_activity[camera_entity_id=camera.frontporch].recognized_people",
+        "camera_activity[camera_entity_id=frontporch].recognized_people",
+        "camera_activity[entity_id=camera.frontporch].recognized_people",
+    ],
+)
+def test_normalize_candidate_unknown_person_camera_reads_every_evidence_form(
+    candidate_id: str, camera_path: str
+) -> None:
+    """The rule names the cited camera, and its key matches the proposal's (#1220)."""
+    candidate = {
+        "candidate_id": candidate_id,
+        "title": "Unknown person on front porch camera while home",
+        "summary": "Front porch camera saw an unrecognized person while someone is home.",
+        "pattern": "unknown person while home",
+        "suggested_type": "security",
+        "confidence_hint": 0.7,
+        "evidence_paths": ["derived.anyone_home", camera_path],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.rule_id == "unknown_person_camera_when_home_camera_frontporch"
+    assert normalized.params == {"camera_entity_id": "camera.frontporch"}
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
+def test_normalize_candidate_two_cameras_rule_and_key_name_the_first() -> None:
+    """The rule is built on the first camera cited, and the key names it too."""
+    candidate = {
+        "candidate_id": "unknown_person_two_cameras_home",
+        "title": "Unknown person on camera while home",
+        "summary": "A camera saw an unrecognized person while someone is home.",
+        "pattern": "unknown person while home",
+        "suggested_type": "security",
+        "confidence_hint": 0.7,
+        "evidence_paths": [
+            "entities[entity_ids contains camera.porch].recognized_people",
+            "camera_activity[camera_entity_id=camera.backyard].recognized_people",
+            "derived.anyone_home",
+        ],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.params == {"camera_entity_id": "camera.porch"}
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "entities[entity_id=camera.porch].state",
+        "entities[entity_ids contains camera.porch].state",
+        "camera_activity[camera_entity_id=camera.porch].last_activity",
+    ],
+)
+def test_battery_candidate_citing_a_camera_keeps_its_battery_key(
+    camera_path: str,
+) -> None:
+    """A cited camera alone does not take a battery candidate off its key."""
+    candidate = {
+        "candidate_id": "cam_battery_baseline",
+        "title": "Battery baseline deviation",
+        "summary": "The camera battery reading deviates from its baseline.",
+        "pattern": "baseline deviation",
+        "confidence_hint": 0.6,
+        "evidence_paths": ["entities[entity_id=sensor.cam_battery].state", camera_path],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "low_battery_sensors"
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
+def _away_motion_candidate(camera_path: str) -> dict[str, object]:
+    return {
+        "candidate_id": "hall_motion_away",
+        "title": "Motion while away",
+        "summary": "Motion detected in the hall when nobody is home.",
+        "pattern": "motion while away",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.hall_motion].state",
+            "not derived.anyone_home",
+            camera_path,
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "entities[entity_id=camera.porch].state",
+        "entities[entity_ids contains camera.porch].snapshot_summary",
+        "entities[camera.porch].state",
+    ],
+)
+def test_away_motion_naming_a_camera_entity_keeps_the_plain_motion_rule(
+    camera_path: str,
+) -> None:
+    """
+    A camera named beside the motion sensor does not change the rule (#1220).
+
+    The motion-without-camera rule ignores occupancy, so it could alert
+    while someone is home and stay silent while away.
+    """
+    candidate = _away_motion_candidate(camera_path)
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_while_away"
+    assert normalized.params == {"motion_entity_ids": ["binary_sensor.hall_motion"]}
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "camera_activity[camera_entity_id=camera.porch].last_activity",
+        "camera_activity[entity_id=porch]",
+    ],
+)
+def test_away_motion_citing_camera_activity_keeps_the_camera_rule(
+    camera_path: str,
+) -> None:
+    normalized = normalize_candidate(_away_motion_candidate(camera_path))
+    assert normalized is not None
+    assert normalized.template_id == "motion_without_camera_activity"
+    assert normalized.params["camera_entity_id"] == "camera.porch"
+
+
+def test_camera_evidence_ignores_what_is_not_a_camera_citation() -> None:
+    assert (
+        camera_evidence_entity_ids(
+            [
+                "entities[31].state",
+                "entities[entity_id=sensor.camera_battery].state",
+                "entities[entity_ids contains binary_sensor.porch_motion].state",
+                "camera_activity[3].last_activity",
+                "derived.is_night",
+                None,
+            ]
+        )
+        == []
+    )
+    assert camera_evidence_entity_ids(None) == []
 
 
 # ---------------------------------------------------------------------------
@@ -2145,10 +2341,9 @@ def test_qualitative_hours_still_count_as_duration() -> None:
 def test_find_camera_id_accepts_all_quote_styles() -> None:
     """Codex P2: double-quoted and backticked camera evidence paths resolve."""
     for quote in ("", "'", '"', "`"):
-        candidate = {"candidate_id": "cam_check"}
         paths = [f"entities[entity_id={quote}camera.front_porch{quote}].state"]
-        assert _find_camera_id(paths, candidate) == "camera.front_porch"
-    assert _find_camera_id(['entities[entity_id="sensor.foo"].state'], {}) is None
+        assert _find_camera_id(paths) == "camera.front_porch"
+    assert _find_camera_id(['entities[entity_id="sensor.foo"].state']) is None
 
 
 def _issue_516_candidate() -> dict[str, object]:

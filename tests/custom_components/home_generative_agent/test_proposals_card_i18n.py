@@ -286,3 +286,127 @@ def test_card_threshold_reading_escapes_names_and_units() -> None:
     assert "<b>" not in line
     assert "&lt;img src=x onerror=alert(1)&gt;" in line
     assert "klesne pod" in line
+
+
+# ---------------------------------------------------------------------------
+# The card reads a candidate's camera as the server does (issue #1220)
+# ---------------------------------------------------------------------------
+
+_CAMERA_PATH_SETS: list[list[object]] = [
+    ["entities[entity_ids contains camera.porch].recognized_people"],
+    ["entities[entity_ids contains 'camera.porch'].state"],
+    ["entities[camera.porch].state"],
+    ["entities[entity_id=camera.porch].state"],
+    ["camera_activity[camera_entity_id=porch].last_activity"],
+    ["camera_activity[entity_id=camera.porch]"],
+    ["'entities[camera.porch].state'"],
+    ["  entities[ camera.porch ].state"],
+    ["derived.is_night", "entities[camera.garage].state", "entities[camera.porch]"],
+    # JS \s takes U+FEFF and Python \s does not: neither reader may.
+    [
+        "camera_activity[entity_id=﻿camera.porch].last_activity",
+        "camera_activity[entity_id=camera.garage].last_activity",
+    ],
+    ["﻿entities[camera.porch].state"],
+    ["\u0085entities[camera.porch].state"],
+    ["entities[31].state", "camera_activity[3].x", "entities[camera.porch.state]"],
+    ["entities[entity_id=sensor.camera_battery].state", None, 7],
+    [],
+]
+
+
+def test_card_reads_the_camera_as_the_server_does() -> None:
+    from custom_components.home_generative_agent.sentinel.evidence_paths import (  # noqa: PLC0415
+        camera_evidence_entity_ids,
+    )
+
+    out = _run_card(
+        {"language": "en"},
+        [("_cameraEvidenceEntityId", [paths]) for paths in _CAMERA_PATH_SETS],
+    )
+    expected = [
+        (camera_evidence_entity_ids(paths) or [None])[0] for paths in _CAMERA_PATH_SETS
+    ]
+    assert out["results"] == expected
+    assert expected[0] == "camera.porch"
+    assert expected[9] == "camera.garage"
+
+
+def test_card_does_not_take_an_unknown_person_draft_for_a_motion_rule() -> None:
+    """
+    An unknown-person draft was hidden behind a motion-without-camera rule.
+
+    The server normalizes it to an unknown-person camera rule; inferring the
+    motion rule's ID made the pending filter drop it once that rule was
+    active (issue #1220 review).
+    """
+    paths = [
+        "entities[entity_id=binary_sensor.hall_motion].state",
+        "entities[camera.porch].state",
+        "not derived.anyone_home",
+    ]
+    out = _run_card(
+        {"language": "en"},
+        [
+            (
+                "_inferRuleIdFromCandidate",
+                [
+                    {
+                        "candidate_id": "c1",
+                        "title": "Unknown person motion while away",
+                        "summary": "An unknown person triggers motion.",
+                        "evidence_paths": paths,
+                    }
+                ],
+            ),
+            (
+                "_inferRuleIdFromCandidate",
+                [
+                    {
+                        "candidate_id": "c2",
+                        "title": "Motion with an idle camera",
+                        "summary": "Motion with no camera activity.",
+                        "evidence_paths": paths[:2],
+                    }
+                ],
+            ),
+        ],
+    )
+    assert out["results"] == [None, "motion_without_camera_camera_porch"]
+
+
+def test_card_keeps_the_plain_motion_rule_for_a_named_camera() -> None:
+    """Only a camera_activity path takes away-motion to the camera rule."""
+    from custom_components.home_generative_agent.sentinel.evidence_paths import (  # noqa: PLC0415
+        cites_camera_activity,
+    )
+
+    def candidate(camera_path: str) -> dict[str, object]:
+        return {
+            "candidate_id": "hall_motion_away",
+            "title": "Motion while away",
+            "summary": "Motion detected in the hall when nobody is home.",
+            "evidence_paths": [
+                "entities[entity_id=binary_sensor.hall_motion].state",
+                "not derived.anyone_home",
+                camera_path,
+            ],
+        }
+
+    named = "entities[entity_ids contains camera.porch].snapshot_summary"
+    activity = "camera_activity[camera_entity_id=camera.porch].last_activity"
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_inferRuleIdFromCandidate", [candidate(named)]),
+            ("_inferRuleIdFromCandidate", [candidate(activity)]),
+            *[("_citesCameraActivity", [paths]) for paths in _CAMERA_PATH_SETS],
+        ],
+    )
+    assert out["results"][:2] == [
+        "motion_detected_while_away",
+        "motion_without_camera_camera_porch",
+    ]
+    assert out["results"][2:] == [
+        cites_camera_activity(paths) for paths in _CAMERA_PATH_SETS
+    ]
