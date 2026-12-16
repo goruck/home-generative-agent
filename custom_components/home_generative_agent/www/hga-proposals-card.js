@@ -618,7 +618,7 @@ class HgaProposalsCard extends HTMLElement {
     return ["title", "summary", "pattern", "suggested_type"]
       .map((field) =>
         field === "pattern"
-          ? this._candidatePatternProse(candidate, "")
+          ? this._candidatePatternProse(candidate)
           : String(candidate?.[field] ?? "")
       )
       .join(" ")
@@ -627,10 +627,9 @@ class HgaProposalsCard extends HTMLElement {
 
   // Mirrors candidate_pattern_prose in sentinel/evidence_paths.py: the
   // pattern without the motion direction it states, which is a label and
-  // not prose (issue #1174). `missing` is what a missing pattern reads as.
-  _candidatePatternProse(candidate, missing) {
-    const pattern = candidate?.pattern;
-    return String(pattern ?? missing).replace(
+  // not prose (issue #1174).
+  _candidatePatternProse(candidate) {
+    return String(candidate?.pattern ?? "").replace(
       /(?<![a-z0-9])(?:motion_absent_when|motion_detected_when)(?![a-z0-9])/gi,
       " "
     );
@@ -699,7 +698,7 @@ class HgaProposalsCard extends HTMLElement {
       String(candidate?.suggested_type || ""),
       String(candidate?.title || ""),
       String(candidate?.summary || ""),
-      this._candidatePatternProse(candidate, ""),
+      this._candidatePatternProse(candidate),
     ]
       .join(" ")
       .toLowerCase();
