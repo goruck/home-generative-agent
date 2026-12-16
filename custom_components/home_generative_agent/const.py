@@ -532,6 +532,11 @@ FEATURE_CATEGORY_MAP: dict[str, str] = {
 }
 
 # ---- Feature model config (per-feature subentry) ----
+# Deployment of the feature's assigned Model Provider ("edge" or "cloud"),
+# written by setup while the provider exists. It is all that is left to say
+# a deleted provider was local, so the feature is not moved to a cloud one
+# on its own (#1216).
+CONF_FEATURE_PROVIDER_DEPLOYMENT = "model_provider_deployment"
 CONF_FEATURE_MODEL = "model"
 CONF_FEATURE_MODEL_NAME = "model_name"
 CONF_FEATURE_MODEL_TEMPERATURE = "temperature"

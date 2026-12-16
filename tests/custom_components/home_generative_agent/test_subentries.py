@@ -1013,6 +1013,9 @@ async def test_feature_flow_links_provider(hass: HomeAssistant) -> None:
     assert result.get("type") == "abort"
     assert feature.data["model_provider_id"] == "prov1"
     assert feature.data[CONF_FEATURE_MODEL][CONF_FEATURE_MODEL_NAME] == "gpt-oss"
+    # Saved with the assignment, so it is there if the provider is deleted
+    # before the next setup (#1216).
+    assert feature.data["model_provider_deployment"] == "edge"
 
 
 def test_resolve_runtime_options_prefers_subentries() -> None:

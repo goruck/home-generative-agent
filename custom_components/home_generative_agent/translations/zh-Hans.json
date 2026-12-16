@@ -574,9 +574,13 @@
     }
   },
   "issues": {
+    "feature_held_local": {
+      "title": "某项功能已停止，而不是转到云端模型提供方",
+      "description": "以下功能原本运行在一个已被删除的本地模型提供方（Model Provider）上，而剩下能够运行它们的提供方只有云端提供方：{features}。\n\nHome Generative Agent 不会自行把功能从本地提供方转到云端提供方，因为那样会把对话文本、摄像头图像或家庭状态发送到您未为该功能选择的服务。在您为其选择提供方之前，列出的每项功能都不运行任何模型：停止的 Conversation 无法回答，Camera Image Analysis 不分析图像，Conversation Summary 和 Embeddings 停止总结和保存记忆，停止的 Sentinel Model 会关闭 Sentinel 的分诊、规则发现和解释。Sentinel 的规则及其通知仍然正常工作。\n\n修复方法：打开 **设置 → 设备与服务 → Home Generative Agent**，打开列出的每项功能并选择其 Model Provider，或添加一个本地 Model Provider。列出的每项功能都有提供方后，此问题即会清除。"
+    },
     "model_provider_not_configured": {
       "title": "Home Generative Agent 没有模型提供方",
-      "description": "此条目没有模型提供方（Model Provider），因此没有任何对话、视觉或嵌入模型在运行：对话代理无法回答，摄像头图像不会被分析，Sentinel 的分诊和规则发现均已关闭。Sentinel 的规则及其通知仍然正常工作，单独设置的语音转文字和文字转语音提供方也不受影响。原因可能是尚未添加任何模型提供方，或最后一个已被删除。早期版本此时会在不提示的情况下使用默认地址（`http://localhost:11434`）上的 Ollama 服务器；现在只有设置为模型提供方的服务器才会运行这些功能。\n\n修复方法：打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个 **Model Provider**。失去提供方的功能随后会在新的提供方上运行；如需自行选择提供方和模型，请打开相应功能（例如 **Conversation**）。条目加载时带有模型提供方后，此问题即会清除。"
+      "description": "此条目没有模型提供方（Model Provider），因此没有任何对话、视觉或嵌入模型在运行：对话代理无法回答，摄像头图像不会被分析，Sentinel 的分诊和规则发现均已关闭。Sentinel 的规则及其通知仍然正常工作，单独设置的语音转文字和文字转语音提供方也不受影响。原因可能是尚未添加任何模型提供方，或最后一个已被删除。早期版本此时会在不提示的情况下使用默认地址（`http://localhost:11434`）上的 Ollama 服务器；现在只有设置为模型提供方的服务器才会运行这些功能。\n\n修复方法：打开 **设置 → 设备与服务 → Home Generative Agent**，添加一个 **Model Provider**。失去提供方的功能随后会在新的提供方上运行，但原本运行在本地提供方上的功能不会被转到云端提供方：另一条通知会列出这些功能，需要您自行为其选择提供方。如需选择提供方和模型，请打开相应功能（例如 **Conversation**）。条目加载时带有模型提供方后，此问题即会清除。"
     },
     "database_not_configured": {
       "title": "Home Generative Agent 正在没有数据库的情况下运行",

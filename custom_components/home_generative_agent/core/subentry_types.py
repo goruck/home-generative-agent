@@ -42,3 +42,6 @@ class FeatureConfig:
     model: Mapping[str, object]
     config: Mapping[str, object]
     fallback_provider_ids: list[str] | None = None
+    # Deployment ("edge" or "cloud") of the assigned provider when setup last
+    # saw it; outlives the provider's deletion (#1216).
+    provider_deployment: str | None = None

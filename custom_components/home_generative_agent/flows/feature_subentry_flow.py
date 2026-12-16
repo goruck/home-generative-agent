@@ -51,6 +51,7 @@ from ..const import (  # noqa: TID252
     CONF_FEATURE_MODEL_REASONING_BY_MODEL,
     CONF_FEATURE_MODEL_TEMPERATURE,
     CONF_FEATURE_MODEL_TOP_P,
+    CONF_FEATURE_PROVIDER_DEPLOYMENT,
     CONF_VECTORS_BOOTSTRAPPED,
     EMBEDDING_MODEL_DIMS,
     FEATURE_CATEGORY_MAP,
@@ -81,6 +82,7 @@ from ..core.db_utils import build_postgres_uri  # noqa: TID252
 from ..core.embedding_model_guard import async_store_vector_dims  # noqa: TID252
 from ..core.subentry_resolver import (  # noqa: TID252
     build_database_uri_from_entry,
+    get_model_provider_subentries,
     with_implied_capabilities,
 )
 from ..core.utils import (  # noqa: TID252
@@ -652,6 +654,14 @@ class FeatureSubentryFlow(ConfigSubentryFlow):
         }
         if fallback_provider_ids:
             payload[CONF_FEATURE_FALLBACK_PROVIDER_IDS] = fallback_provider_ids
+        # Saved with the assignment, not only by the next setup: a disabled
+        # entry is not set up after a save, and the provider may be deleted
+        # before it is (#1216).
+        provider = get_model_provider_subentries(None, self._get_entry()).get(
+            provider_id or ""
+        )
+        if provider is not None:
+            payload[CONF_FEATURE_PROVIDER_DEPLOYMENT] = provider.deployment
         return payload
 
     async def async_step_user(

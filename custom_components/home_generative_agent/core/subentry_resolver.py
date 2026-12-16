@@ -36,6 +36,7 @@ from ..const import (  # noqa: TID252
     CONF_FEATURE_MODEL_REASONING_BY_MODEL,
     CONF_FEATURE_MODEL_TEMPERATURE,
     CONF_FEATURE_MODEL_TOP_P,
+    CONF_FEATURE_PROVIDER_DEPLOYMENT,
     CONF_GEMINI_API_KEY,
     CONF_GEMINI_CHAT_MODEL,
     CONF_GEMINI_EMBEDDING_MODEL,
@@ -840,6 +841,12 @@ def _feature_from_subentry(subentry: ConfigSubentry) -> FeatureConfig:
         model=dict(data.get(CONF_FEATURE_MODEL, {})),
         config=dict(data.get("config", {})),
         fallback_provider_ids=fallback_provider_ids,
+        provider_deployment=(
+            stored
+            if (stored := data.get(CONF_FEATURE_PROVIDER_DEPLOYMENT))
+            in ("edge", "cloud")
+            else None
+        ),
     )
 
 
@@ -1123,6 +1130,7 @@ def _warn_moved_features(
     demoted: list[tuple[FeatureConfig, str, ModelProviderConfig]],
     dangling: list[tuple[FeatureConfig, str]],
     category_provider: Mapping[str, ModelProviderConfig],
+    kept_local: Mapping[str, FeatureConfig],
 ) -> None:
     """Log each feature that does not run on the provider it is assigned."""
     for feature, cat, pinned in demoted:
@@ -1143,13 +1151,25 @@ def _warn_moved_features(
             cat,
         )
     # Deleting a provider reloads at once (#1115), and the feature moves to
-    # the first provider that can serve it, which may be a cloud one when a
-    # local server was deleted: say where it went. An opt-in category with
-    # no ranked fallback left is not filled from other providers, and
-    # _warn_unserved_opt_in already says it runs on the Conversation model.
+    # the first provider that can serve it: say where it went. A feature whose
+    # deleted provider was local moves only to another local one (#1216);
+    # with none, it runs nothing, and setup says so in Repairs. An opt-in
+    # category with no ranked fallback left is not filled from other
+    # providers, and _warn_unserved_opt_in already says it runs on the
+    # Conversation model.
     for feature, cat in dangling:
         replacement = category_provider.get(cat)
         if cat in OPT_IN_CATEGORIES and replacement is None:
+            continue
+        if replacement is None and cat in kept_local:
+            LOGGER.warning(
+                "Feature '%s' is assigned a local model provider that no "
+                "longer exists, and no other local provider can serve %s. It "
+                "is not moved to a cloud provider on its own, so it does not "
+                "run. Reconfigure the feature to choose its provider.",
+                feature.feature_type,
+                cat,
+            )
             continue
         LOGGER.warning(
             "Feature '%s' is assigned a model provider that no longer exists; "
@@ -1193,6 +1213,38 @@ def _warn_deleted_fallbacks(
         )
 
 
+def _kept_local(
+    features: Mapping[str, FeatureConfig],
+    providers_by_id: Mapping[str, ModelProviderConfig],
+) -> dict[str, FeatureConfig]:
+    """
+    Return {category: feature} for features that must not move to the cloud.
+
+    A feature whose assigned provider was deleted, was local when setup last
+    saw it, and has no ranked fallback left to serve the category (#1216).
+    Automatic selection would otherwise hand it to the first capable provider,
+    and with only cloud ones left, conversation text, camera images or home
+    state would go to a service the user never chose for the feature. A ranked
+    fallback is the user's own choice, cloud or not, and is not touched here.
+
+    A feature with no record of its provider's deployment (the provider was
+    deleted before a version that records it ran) is not kept: nothing says
+    it was local.
+    """
+    kept: dict[str, FeatureConfig] = {}
+    for feature in features.values():
+        cat = FEATURE_CATEGORY_MAP.get(feature.feature_type)
+        if (
+            cat
+            and feature.model_provider_id
+            and feature.model_provider_id not in providers_by_id
+            and feature.provider_deployment == "edge"
+            and not _feature_chain(feature, providers_by_id, cat)
+        ):
+            kept.setdefault(cat, feature)
+    return kept
+
+
 def _resolve_category_providers(
     features: Mapping[str, FeatureConfig],
     providers_by_id: Mapping[str, ModelProviderConfig],
@@ -1234,28 +1286,37 @@ def _resolve_category_providers(
         elif feature.model_provider_id and not pinned:
             dangling.append((feature, cat))
 
+    kept_local = _kept_local(features, providers_by_id)
+
+    def _may_serve(provider: ModelProviderConfig, cat: str) -> bool:
+        """Return whether automatic selection may give *cat* to *provider*."""
+        return (
+            cat in provider.capabilities
+            and _provider_supports_category(provider, cat)
+            # A feature whose local provider was deleted stays local (#1216).
+            and not (cat in kept_local and provider.deployment == "cloud")
+        )
+
     for cat in MODEL_CATEGORIES:
         if cat in category_provider or cat in OPT_IN_CATEGORIES:
             continue
         # Without an embedding feature of its own, embeddings ride along with
         # the chat provider when it can serve them (legacy behaviour).
-        if cat == "embedding" and "chat" in category_provider:
-            chat_provider = category_provider["chat"]
-            if "embedding" in chat_provider.capabilities and (
-                _provider_supports_category(chat_provider, "embedding")
-            ):
-                category_provider[cat] = chat_provider
-                continue
+        if (
+            cat == "embedding"
+            and "chat" in category_provider
+            and _may_serve(category_provider["chat"], cat)
+        ):
+            category_provider[cat] = category_provider["chat"]
+            continue
         for provider in providers_by_id.values():
-            if cat in provider.capabilities and _provider_supports_category(
-                provider, cat
-            ):
+            if _may_serve(provider, cat):
                 category_provider[cat] = provider
                 break
 
     if warn:
         _warn_unserved_opt_in(features, category_provider, providers_by_id)
-        _warn_moved_features(demoted, dangling, category_provider)
+        _warn_moved_features(demoted, dangling, category_provider, kept_local)
         _warn_deleted_fallbacks(features, providers_by_id)
 
     return category_provider
@@ -1446,6 +1507,14 @@ def configured_sentinel_model(entry: ConfigEntry) -> str:
     return configured.get("sentinel") or configured.get("chat") or ""
 
 
+def held_local_features(entry: ConfigEntry) -> dict[str, FeatureConfig]:
+    """Return features_held_local for *entry*, from its saved settings alone."""
+    options = _options_for(entry)
+    providers = resolve_model_provider_configs(entry, options)
+    features = resolve_feature_configs(entry, providers, options)
+    return features_held_local(features, providers)
+
+
 def resolve_runtime_options(entry: ConfigEntry) -> dict[str, Any]:
     """
     Return effective options merging subentries with legacy values.
@@ -1555,6 +1624,7 @@ def fallback_chains_for(
     """
     providers_by_id = dict(providers)
     category_provider = _resolve_category_providers(features, providers_by_id)
+    kept_local = _kept_local(features, providers_by_id)
 
     chains: dict[str, list[ModelProviderConfig]] = {}
 
@@ -1587,10 +1657,54 @@ def fallback_chains_for(
             and cat in provider.capabilities
             and _provider_supports_category(provider, cat)
             and not _another_account_of(provider, head)
+            # Moved to another local provider after its own was deleted: no
+            # cloud provider behind it either (#1216).
+            and not (cat in kept_local and provider.deployment == "cloud")
         )
         chains[cat] = chain
 
     return chains
+
+
+def features_held_local(
+    features: Mapping[str, FeatureConfig],
+    providers: Mapping[str, ModelProviderConfig],
+) -> dict[str, FeatureConfig]:
+    """
+    Return {category: feature} for features that run nothing to stay local.
+
+    The feature's local provider was deleted and the only way left to run it
+    is a cloud provider the user did not choose for it (#1216): a capable
+    cloud provider for automatic selection, or, for the Sentinel Model, a
+    Conversation model that is or can fall back to a cloud one. Setup builds
+    no model for these and raises a Repairs issue naming them.
+
+    A category nothing at all can serve is not listed: there is nowhere it
+    could have moved to.
+    """
+    providers_by_id = dict(providers)
+    category_provider = _resolve_category_providers(features, providers_by_id)
+    kept_local = _kept_local(features, providers_by_id)
+    held: dict[str, FeatureConfig] = {}
+    for cat, feature in kept_local.items():
+        if cat in category_provider or cat in OPT_IN_CATEGORIES:
+            continue
+        if any(
+            provider.deployment == "cloud"
+            and cat in provider.capabilities
+            and _provider_supports_category(provider, cat)
+            for provider in providers_by_id.values()
+        ):
+            held[cat] = feature
+    # Sentinel is never filled by automatic selection: without a provider of
+    # its own it runs on the Conversation model, and through that model's
+    # fallbacks, which is the same move when any of them is a cloud one.
+    sentinel = kept_local.get("sentinel")
+    if sentinel is not None and "sentinel" not in category_provider:
+        chat_chain = fallback_chains_for(features, providers).get("chat", [])
+        if "chat" in held or any(p.deployment == "cloud" for p in chat_chain):
+            held["sentinel"] = sentinel
+    return held
 
 
 def split_embedding_chain(
