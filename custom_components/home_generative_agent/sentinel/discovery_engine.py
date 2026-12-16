@@ -70,6 +70,7 @@ from .discovery_semantic import (
 )
 from .evidence_paths import (
     EVIDENCE_DEVICE_CLASSES_KEY,
+    candidate_pattern_prose,
     candidate_states_motion_direction,
     is_derived_path,
     network_client_keys,
@@ -1376,8 +1377,12 @@ def _candidate_text_entity_mismatches(
     """
     if not evidence_entity_ids or not entity_descriptor_index:
         return set()
+    # The motion direction label in pattern is not a description of any
+    # entity: its "motion" would complete the name of an uncited sensor.
     text = " ".join(
-        str(candidate.get(field, ""))
+        candidate_pattern_prose(candidate)
+        if field == "pattern"
+        else str(candidate.get(field, ""))
         for field in ("candidate_id", "title", "summary", "pattern")
     ).lower()
     text_tokens = _normalized_descriptor_tokens(text)

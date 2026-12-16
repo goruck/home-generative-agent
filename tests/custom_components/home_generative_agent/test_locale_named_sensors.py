@@ -442,9 +442,11 @@ def test_card_mirrors_the_motion_class_gate() -> None:
     ).read_text(encoding="utf-8")
     assert "candidate?.evidence_device_classes" in card
     assert 'recordedClasses[entityId] === "motion"' in card
+    # The motion_absent_when label counts too: it only refuses (#1174).
     assert (
-        'text.includes("motion") || text.includes("vmd")\n        ? allMotionClassIds'
-        in card
+        'text.includes("motion") ||\n      text.includes("vmd") ||\n'
+        "      this._candidateStatesMotionAbsent(candidate)\n"
+        "        ? allMotionClassIds" in card
     )
     assert "!allMotionClassIds.has(entityId)" in card
     assert card.count(" motionClassIds.has(") + card.count("!motionClassIds.has(") == 3

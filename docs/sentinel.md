@@ -613,7 +613,8 @@ A motion or occupancy sensor supports one kind of rule: an alert when motion **i
 - A candidate labelled `motion_absent_when` that cites a motion sensor is refused as `unsupported`, whatever its title and summary say and whatever language they are in. Without the label, "Motion hasn't been detected today" or "The hallway sensor has been quiet" became a rule that fires when motion is detected.
 - The label only ever adds a refusal. `motion_detected_when` does not lift a refusal the wording earns, and does not make a rule where there was none.
 - A candidate with no label is read from its wording, as before. A model that ignores the instruction therefore behaves as it did.
-- An unavailable, stale or low-battery motion sensor keeps its own rule, with or without the label.
+- An unavailable, stale or low-battery motion sensor keeps its own rule, with or without the label, unless the candidate also cites a door, a lock or an alarm: a labelled one is then refused, as one worded that way already is.
+- The label is not read as wording. It does not count as the word "motion", and it does not set a network candidate's direction.
 
 ### Proposal lifecycle
 

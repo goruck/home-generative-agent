@@ -445,8 +445,20 @@ def usable_motion_class_entity_ids(candidate: object, text: str) -> frozenset[st
     text. Without it a cited motion sensor is context, and treating it as
     the subject would key a temperature proposal as a motion one (review of
     #961). ``text`` is the lowercased prose the caller routes on.
+
+    A candidate labelled ``motion_absent_when`` is about motion whatever
+    language its prose is in (#1174). That label only refuses, so counting
+    the sensor cannot give it a motion rule; without it the refusal would
+    not see the sensor, and the candidate would go on to a rule about
+    something else it cites.
     """
-    if "motion" not in text and "vmd" not in text:
+    if (
+        "motion" not in text
+        and "vmd" not in text
+        and not (
+            isinstance(candidate, dict) and candidate_states_motion_absent(candidate)
+        )
+    ):
         return frozenset()
     return motion_class_entity_ids(candidate)
 
@@ -727,8 +739,7 @@ _MOTION_DETECTED_PATTERN_RE: Final = re.compile(
 
 
 _MOTION_DIRECTION_PATTERN_RE: Final = re.compile(
-    rf"(?<![a-z0-9])(?:{MOTION_ABSENT_PATTERN}|{MOTION_DETECTED_PATTERN})(?![a-z0-9])",
-    re.IGNORECASE | re.ASCII,
+    rf"(?<![a-z0-9])(?:{MOTION_ABSENT_PATTERN}|{MOTION_DETECTED_PATTERN})(?![a-z0-9])"
 )
 
 
@@ -746,8 +757,13 @@ def candidate_pattern_prose(candidate: Mapping[str, object]) -> str:
     only then (#961). The direction words are a label, not prose. Left in,
     ``motion_detected_when`` alone would turn a proposal written in the
     home's language into a motion rule, on the model's word (#1174).
+
+    Lowercased first, as the label is read: a token that is not a label
+    there is not taken out here either.
     """
-    return _MOTION_DIRECTION_PATTERN_RE.sub(" ", str(candidate.get("pattern", "")))
+    return _MOTION_DIRECTION_PATTERN_RE.sub(
+        " ", str(candidate.get("pattern", "")).lower()
+    )
 
 
 def candidate_states_motion_absent(candidate: Mapping[str, object]) -> bool:

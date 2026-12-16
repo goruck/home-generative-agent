@@ -2366,7 +2366,7 @@ def _normalize_network_candidate(  # noqa: PLR0911
     confidence = float(candidate.get("confidence_hint", 0.7))
     if client_keys:
         key = client_keys[0]
-        direction = network_client_direction(str(candidate.get("pattern", "")), text)
+        direction = network_client_direction(candidate_pattern_prose(candidate), text)
         if direction is None:
             return NormalizationResult(
                 normalized=None,

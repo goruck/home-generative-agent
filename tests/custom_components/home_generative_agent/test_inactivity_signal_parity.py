@@ -12,11 +12,15 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 
 import pytest
 
 from custom_components.home_generative_agent.explain.discovery_prompts import (
     USER_PROMPT_TEMPLATE,
+)
+from custom_components.home_generative_agent.sentinel.discovery_engine import (
+    _candidate_text_entity_mismatches,
 )
 from custom_components.home_generative_agent.sentinel.discovery_semantic import (
     candidate_semantic_key,
@@ -495,3 +499,107 @@ def test_prompt_states_the_motion_rule() -> None:
     assert "motion_detected_when" in USER_PROMPT_TEMPLATE
     assert "motion_absent_when" in USER_PROMPT_TEMPLATE
     assert "do not propose one" in USER_PROMPT_TEMPLATE
+
+
+_CZECH_MOTION = {
+    "candidate_id": "chodba_bez_pohybu",
+    "title": "Čidlo v chodbě nehlásí pohyb",
+    "summary": "Čidlo v chodbě je celý den bez pohybu.",
+    "pattern": "motion_absent_when",
+    "confidence_hint": 0.5,
+    "evidence_paths": [
+        "entities[entity_ids contains binary_sensor.chodba].state",
+        "entities[entity_ids contains sensor.room_temperature].state",
+    ],
+    "evidence_device_classes": {
+        "binary_sensor.chodba": "motion",
+        "sensor.room_temperature": "temperature",
+    },
+}
+
+
+def test_absent_label_refuses_a_locale_named_motion_sensor() -> None:
+    """
+    A labelled proposal in the home's language is refused, not rerouted.
+
+    Its prose has no "motion", so the sensor Home Assistant classes as a
+    motion sensor did not count, and the proposal became a baseline rule on
+    the temperature sensor it also cites (review of #1174).
+    """
+    assert _rule(_CZECH_MOTION) is None
+    key = candidate_semantic_key(dict(_CZECH_MOTION))
+    assert key is not None
+    assert "predicate=inactivity" in key
+    out = _run_card(
+        {"language": "en"}, [("_inferRuleIdFromCandidate", [_CZECH_MOTION])]
+    )
+    assert out["results"] == [None]
+
+
+@pytest.mark.parametrize("label", ["motion_absent_when", "motion_detected_when"])
+def test_label_does_not_set_a_network_direction(label: str) -> None:
+    """The label's "absent" is not a network candidate's direction."""
+    network = {
+        "candidate_id": "device_connected_other_offline",
+        "title": "Device is connected while another is offline",
+        "summary": "A device is connected while another is offline.",
+        "pattern": "",
+        "confidence_hint": 0.5,
+        "evidence_paths": ["network.clients[key=3fa2c1b0].connected"],
+    }
+    labelled = {**network, "pattern": label}
+    plain_result = explain_normalize_candidate(dict(network))
+    labelled_result = explain_normalize_candidate(dict(labelled))
+    assert labelled_result.normalized == plain_result.normalized
+    assert labelled_result.reason_code == plain_result.reason_code
+    assert candidate_semantic_key(labelled) == candidate_semantic_key(network)
+
+
+def test_label_is_read_and_removed_on_the_same_text() -> None:
+    """A token that is no label once lowercased is left in the prose."""
+    kelvin = {"pattern": "\u212amotion_detected_when"}
+    assert "motion_detected_when" in candidate_pattern_prose(kelvin)
+    assert candidate_pattern_prose({"pattern": "MOTION_ABSENT_WHEN"}).strip() == ""
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_candidatePatternProse", [kelvin]),
+            ("_candidatePatternProse", [{"pattern": "MOTION_ABSENT_WHEN x"}]),
+            ("_candidatePatternProse", [{"pattern": "a motion_absent_when"}]),
+        ],
+    )
+    assert out["results"] == [
+        candidate_pattern_prose(kelvin),
+        candidate_pattern_prose({"pattern": "MOTION_ABSENT_WHEN x"}),
+        candidate_pattern_prose({"pattern": "a motion_absent_when"}),
+    ]
+
+
+def test_label_is_not_an_entity_description() -> None:
+    """The label's "motion" does not complete an uncited sensor's name."""
+    candidate = {
+        "candidate_id": "hall_power_deviation",
+        "title": "Hall power deviation",
+        "summary": "Power differs from normal",
+        "pattern": "motion_detected_when",
+        "evidence_paths": ["entities[entity_ids contains sensor.hall_power].state"],
+    }
+    index = {
+        "sensor.hall_power": frozenset({"hall", "power"}),
+        "sensor.hall_motion_power": frozenset({"hall", "motion", "power"}),
+    }
+    assert not _candidate_text_entity_mismatches(
+        candidate, {"sensor.hall_power"}, index
+    )
+
+
+def test_card_has_no_lookbehind() -> None:
+    """Safari before 16.4 cannot parse one, and the card would not load."""
+    source = (
+        Path(__file__).parents[3]
+        / "custom_components/home_generative_agent/www/hga-proposals-card.js"
+    ).read_text(encoding="utf-8")
+    code = "\n".join(
+        line for line in source.splitlines() if not line.lstrip().startswith("//")
+    )
+    assert "(?<" not in code
