@@ -188,6 +188,15 @@ async def test_cut_reply_inside_reasoning_still_names_the_model(
         ({"finish_reason": "MAX_TOKENS"}, True),
         ({"stop_reason": "max_tokens"}, True),
         ({"stop_reason": "end_turn"}, False),
+        (
+            {
+                "status": "incomplete",
+                "incomplete_details": {"reason": "max_output_tokens"},
+            },
+            True,
+        ),
+        ({"status": "incomplete", "incomplete_details": None}, False),
+        ({"status": "completed"}, False),
         ({"done_reason": "stop"}, False),
         ({}, False),
         (None, False),

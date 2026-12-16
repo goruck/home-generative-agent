@@ -1103,7 +1103,15 @@ def reply_cut_at_output_limit(result: Any) -> bool:
         or metadata.get("finish_reason")
         or metadata.get("stop_reason")
     )
-    return str(reason).lower() in {"length", "max_tokens"}
+    if str(reason).lower() in {"length", "max_tokens"}:
+        return True
+    # The Responses API reports it as an incomplete status, not a reason.
+    incomplete = metadata.get("incomplete_details")
+    return (
+        metadata.get("status") == "incomplete"
+        and isinstance(incomplete, dict)
+        and incomplete.get("reason") == "max_output_tokens"
+    )
 
 
 async def run_sentinel_model_call(  # noqa: PLR0913
