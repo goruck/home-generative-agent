@@ -22,6 +22,7 @@ from .evidence_paths import (
     NOT_ANYONE_HOME_PATH,
     NOT_ANYONE_HOME_TEXT_PATTERN,
     PresenceSignal,
+    camera_evidence_entity_ids,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
     candidate_pattern_prose,
@@ -315,7 +316,6 @@ _PERSON_TERMS = (
     "residents",
 )
 _CAMERA_TERMS = ("camera", "cam")
-_MIN_CAMERA_TOKEN_LEN = 3
 # Explicit someone-is-home phrasing. Availability prose routinely contains
 # incidental home wording ("sensors around the home"), which must not scope
 # an outage rule to occupied hours — the while_home evaluator is silent
@@ -544,7 +544,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # are not some other recognizable sensor kind (same tolerant
         # pattern as the issue #504 entry fallback).
         battery_sensor_ids = _find_text_battery_sensor_entity_ids(evidence_paths)
-    camera_id = _find_camera_id(evidence_paths, candidate)
+    camera_id = _find_camera_id(evidence_paths)
     has_night = _has_night_signal(evidence_paths, text)
     presence = _presence_signal(evidence_paths, text)
     # Text-derived kind only for text-derived entry IDs — keyword-derived IDs
@@ -2000,57 +2000,15 @@ def _entry_kind(entry_ids: list[str], text: str = "") -> str:
     return "entry"
 
 
-def _find_camera_id(  # noqa: PLR0911
-    evidence_paths: list[str], candidate: dict[str, Any]
-) -> str | None:
-    for path in evidence_paths:
-        if path.startswith("camera_activity[entity_id="):
-            token = path.split("camera_activity[entity_id=", 1)[1].split("]", 1)[0]
-            return token.strip(_EVIDENCE_QUOTE_CHARS) or None
-        if path.startswith("camera_activity[camera_entity_id="):
-            token = path.split("camera_activity[camera_entity_id=", 1)[1].split("]", 1)[
-                0
-            ]
-            return token.strip(_EVIDENCE_QUOTE_CHARS) or None
-        if path.startswith("entities[entity_id="):
-            token = path.split("entities[entity_id=", 1)[1].split("]", 1)[0]
-            token = token.strip(_EVIDENCE_QUOTE_CHARS)
-            if token.startswith("camera."):
-                return token
-    candidate_id = candidate.get("candidate_id")
-    if not isinstance(candidate_id, str):
-        return None
-    normalized = re.sub(r"[^a-z0-9_]+", "_", candidate_id.lower())
-    tokens = [token for token in normalized.split("_") if token]
-    try:
-        camera_idx = tokens.index("camera")
-    except ValueError:
-        return None
-    suffix = tokens[camera_idx + 1 :]
-    stopwords = {
-        "home",
-        "away",
-        "while",
-        "when",
-        "day",
-        "night",
-        "during",
-        "outside",
-        "inside",
-        "unknown",
-        "person",
-        "people",
-        "and",
-        "motion",
-    }
-    object_candidates = [
-        token
-        for token in suffix
-        if token and token not in stopwords and len(token) >= _MIN_CAMERA_TOKEN_LEN
-    ]
-    if not object_candidates:
-        return None
-    return f"camera.{object_candidates[-1]}"
+def _find_camera_id(evidence_paths: list[str]) -> str | None:
+    """
+    Return the first camera the evidence cites, or None.
+
+    Nothing is inferred from the candidate ID: its words named cameras that
+    do not exist (issue #1220), and a rule on one never fires.
+    """
+    camera_ids = camera_evidence_entity_ids(evidence_paths)
+    return camera_ids[0] if camera_ids else None
 
 
 def _extract_threshold_hours(

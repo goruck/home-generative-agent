@@ -89,6 +89,48 @@ _DERIVED_ALIASES: Final = {
 }
 
 
+# The camera an evidence path cites, in every bracket form the model writes:
+# camera_activity[entity_id=camera.x], camera_activity[camera_entity_id=x]
+# (the domain may be left off there), entities[entity_id=camera.x],
+# entities[entity_ids contains camera.x] and entities[camera.x]. The ID may be
+# quoted.
+_CAMERA_ACTIVITY_PATH_RE = re.compile(
+    r"^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )"
+    r"\s*['\"`]?(?:camera\.)?([a-z0-9_]+)['\"`]?\s*\]"
+)
+_CAMERA_ENTITY_PATH_RE = re.compile(
+    r"^entities\[(?:entity_id=|entity_ids contains )?"
+    r"\s*['\"`]?camera\.([a-z0-9_]+)['\"`]?\s*\]"
+)
+
+
+def camera_evidence_entity_ids(evidence_paths: object) -> list[str]:
+    """
+    Return the cameras the evidence paths cite, first cited first.
+
+    The one reader of a candidate's camera, shared by the normalizer (which
+    builds the rule on the first camera) and the dedup key, so the two cannot
+    name different cameras for one proposal (issue #1220). A camera is read
+    from the evidence only; nothing is inferred from the candidate ID.
+    """
+    if not isinstance(evidence_paths, (list, tuple)):
+        return []
+    camera_ids: list[str] = []
+    for path in evidence_paths:
+        if not isinstance(path, str):
+            continue
+        stripped = path.strip().strip(_QUOTE_CHARS)
+        match = _CAMERA_ACTIVITY_PATH_RE.match(
+            stripped
+        ) or _CAMERA_ENTITY_PATH_RE.match(stripped)
+        if match is None:
+            continue
+        camera_id = f"camera.{match.group(1)}"
+        if camera_id not in camera_ids:
+            camera_ids.append(camera_id)
+    return camera_ids
+
+
 def canonicalize_evidence_path(path: str) -> str:
     """
     Normalize an evidence path for membership checks.

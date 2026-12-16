@@ -612,6 +612,30 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
+  // The first camera the evidence cites, in any bracket form the model
+  // writes (mirrors camera_evidence_entity_ids in
+  // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
+  _cameraEvidenceEntityId(evidencePaths) {
+    if (!Array.isArray(evidencePaths)) {
+      return null;
+    }
+    const activityRe =
+      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )\s*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?\s*\]/;
+    const entityRe =
+      /^entities\[(?:entity_id=|entity_ids contains )?\s*['"`]?camera\.([a-z0-9_]+)['"`]?\s*\]/;
+    for (const path of evidencePaths) {
+      if (typeof path !== "string") {
+        continue;
+      }
+      const stripped = path.trim().replace(/^['"`]+|['"`]+$/g, "");
+      const match = activityRe.exec(stripped) || entityRe.exec(stripped);
+      if (match) {
+        return `camera.${match[1]}`;
+      }
+    }
+    return null;
+  }
+
   // The text the normalizer reads, its fields in the same order (mirrors
   // _candidate_text in sentinel/evidence_paths.py).
   _candidateSignalText(candidate) {
@@ -1048,24 +1072,10 @@ class HgaProposalsCard extends HTMLElement {
     }
 
     if (!inactive && (text.includes("motion") || text.includes("camera"))) {
-      const cameraPath = (Array.isArray(evidencePaths) ? evidencePaths : []).find(
-        (path) =>
-          typeof path === "string" &&
-          (path.startsWith("camera_activity[camera_entity_id=") ||
-            path.startsWith("camera_activity[entity_id="))
-      );
-      if (!cameraPath) {
+      const cameraId = this._cameraEvidenceEntityId(evidencePaths);
+      if (!cameraId) {
         return null;
       }
-      const cameraMarker = cameraPath.includes("camera_entity_id=")
-        ? "camera_activity[camera_entity_id="
-        : "camera_activity[entity_id=";
-      const rest = cameraPath.slice(cameraMarker.length);
-      const end = rest.indexOf("]");
-      if (end === -1) {
-        return null;
-      }
-      const cameraId = rest.slice(0, end);
       return `motion_without_camera_${cameraId.replaceAll(".", "_")}`;
     }
 

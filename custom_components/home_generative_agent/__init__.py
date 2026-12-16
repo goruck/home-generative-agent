@@ -1176,6 +1176,26 @@ async def _validate_numeric_sensor_params(  # noqa: PLR0913
         reason_code,
         entity_id,
     )
+    return await _refuse_unresolved_entity(
+        proposal_store=proposal_store,
+        candidate_id=candidate_id,
+        notes=notes,
+        reason_code=reason_code,
+        entity_id=entity_id,
+        already_approved=already_approved,
+    )
+
+
+async def _refuse_unresolved_entity(  # noqa: PLR0913
+    *,
+    proposal_store: Any,
+    candidate_id: str,
+    notes: str,
+    reason_code: str,
+    entity_id: str,
+    already_approved: bool,
+) -> dict[str, Any]:
+    """Mark a proposal unsupported over one entity, and return the response."""
     if not already_approved:
         await proposal_store.async_update_status(
             candidate_id,
@@ -1192,6 +1212,58 @@ async def _validate_numeric_sensor_params(  # noqa: PLR0913
         "reason_code": reason_code,
         "details": {"unresolved_entity_ids": [entity_id]},
     }
+
+
+# The templates whose rule reads one named camera.
+_CAMERA_PARAM_TEMPLATES = frozenset(
+    {
+        "motion_without_camera_activity",
+        "unknown_person_camera_no_home",
+        "unknown_person_camera_when_home",
+    }
+)
+
+
+async def _validate_camera_param(  # noqa: PLR0913
+    *,
+    hass: HomeAssistant | None,
+    proposal_store: Any,
+    candidate_id: str,
+    notes: str,
+    normalized: Any,
+    already_approved: bool = False,
+) -> dict[str, Any] | None:
+    """
+    Live-validate the camera of a camera rule (issue #1220).
+
+    The camera ID is whatever the model cited. A rule on a camera that does
+    not exist never fires, while it is listed as coverage and its key holds
+    back the same proposal. An unavailable camera still has a state and
+    passes. A rule for any camera names none and is not checked. Returns the
+    error response when the approval is refused, else None.
+    """
+    if normalized.template_id not in _CAMERA_PARAM_TEMPLATES:
+        return None
+    camera_id = normalized.params.get("camera_entity_id")
+    if hass is None or not isinstance(camera_id, str) or not camera_id:
+        return None
+    if hass.states.get(camera_id) is not None:
+        return None
+    LOGGER.info(
+        "Proposal approval rejected for candidate %s: %s rule names a camera "
+        "that does not exist (%s)",
+        candidate_id,
+        normalized.template_id,
+        camera_id,
+    )
+    return await _refuse_unresolved_entity(
+        proposal_store=proposal_store,
+        candidate_id=candidate_id,
+        notes=notes,
+        reason_code="entities_unresolved",
+        entity_id=camera_id,
+        already_approved=already_approved,
+    )
 
 
 async def _forget_snooze(entry: HGAConfigEntry, rule_id: str) -> None:
@@ -1368,6 +1440,17 @@ async def _approve_rule_proposal(  # noqa: PLR0911, PLR0912, PLR0915
     )
     if numeric_error is not None:
         return numeric_error
+    # A camera rule reads the one camera the model named (#1220).
+    camera_error = await _validate_camera_param(
+        hass=hass,
+        proposal_store=proposal_store,
+        candidate_id=candidate_id,
+        notes=notes,
+        normalized=normalized,
+        already_approved=(record or {}).get("status") == "approved",
+    )
+    if camera_error is not None:
+        return camera_error
     # Same-template any-of superset coverage: the key-based check above uses
     # exact entity-set equality, so an existing [kitchen, hall] rule does not
     # cover a kitchen-only candidate there — yet it already alerts on every

@@ -700,6 +700,7 @@ async def test_approve_rule_proposal_cover_requires_template_match(hass) -> None
     it as already-active (issue #518 verification review P1).
     """
     hass.states.async_set("binary_sensor.kitchen_motion", "off")
+    hass.states.async_set("camera.kitchen", "idle")
     record = {
         "candidate_id": "kitchen_motion_no_camera",
         "candidate": {
@@ -1658,6 +1659,82 @@ async def test_approval_accepts_a_numeric_rule_on_an_offline_or_numeric_sensor(
 
     assert response["status"] == "ok"
     assert len(registry.added_rules) == 1
+
+
+def _camera_proposal_record(camera_path: str) -> dict[str, Any]:
+    candidate = {
+        "candidate_id": "frontporch_camera_stranger_activity_home",
+        "title": "Unknown person on front porch camera while home",
+        "summary": "Front porch camera saw an unrecognized person while someone is home.",
+        "pattern": "unknown person while home",
+        "suggested_type": "security",
+        "confidence_hint": 0.7,
+        "evidence_paths": ["derived.anyone_home", camera_path],
+    }
+    return {
+        "candidate_id": candidate["candidate_id"],
+        "candidate": candidate,
+        "notes": "",
+        "status": "draft",
+    }
+
+
+async def _approve_camera(
+    hass: Any, record: dict[str, Any]
+) -> tuple[dict[str, Any], DummyRuleRegistry, ProposalStore]:
+    proposal_store = ProposalStore(hass)
+    await proposal_store.async_append(record)
+    registry = DummyRuleRegistry()
+    entry = _make_entry(
+        proposal_store=proposal_store,
+        rule_registry=registry,
+        sentinel=SimpleNamespace(async_run_now=AsyncMock(return_value=True)),
+    )
+    response = await _hga_component._approve_rule_proposal(
+        entry, hass=hass, candidate_id=record["candidate_id"]
+    )
+    return response, registry, proposal_store
+
+
+@pytest.mark.asyncio
+async def test_approval_refuses_a_camera_rule_on_a_camera_that_does_not_exist(
+    hass,
+) -> None:
+    """A rule on a made-up camera never fires (#1220)."""
+    record = _camera_proposal_record(
+        "entities[entity_ids contains camera.frontporch].recognized_people"
+    )
+    response, registry, proposal_store = await _approve_camera(hass, record)
+
+    assert response["status"] == "unsupported"
+    assert response["reason_code"] == "entities_unresolved"
+    assert response["details"] == {"unresolved_entity_ids": ["camera.frontporch"]}
+    assert registry.added_rules == []
+    stored = proposal_store.find_by_candidate_id(record["candidate_id"])
+    assert stored is not None
+    assert stored["status"] == "unsupported"
+    assert stored["normalization_reason"] == "entities_unresolved"
+
+    # The same proposal approves once the camera is there, even offline.
+    hass.states.async_set("camera.frontporch", "unavailable")
+    response, registry, _ = await _approve_camera(hass, record)
+    assert response["status"] == "ok"
+    assert [rule["params"] for rule in registry.added_rules] == [
+        {"camera_entity_id": "camera.frontporch"}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_approval_of_an_any_camera_rule_checks_no_camera(hass) -> None:
+    """A rule for any camera names none, so there is nothing to look up."""
+    response, registry, _ = await _approve_camera(
+        hass, _camera_proposal_record("derived.is_night")
+    )
+
+    assert response["status"] == "ok"
+    assert [rule["params"] for rule in registry.added_rules] == [
+        {"camera_selector": "any"}
+    ]
 
 
 @pytest.mark.asyncio
