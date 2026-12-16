@@ -1097,7 +1097,12 @@ def reply_cut_at_output_limit(result: Any) -> bool:
     metadata = getattr(result, "response_metadata", None)
     if not isinstance(metadata, dict):
         return False
-    reason = metadata.get("done_reason") or metadata.get("finish_reason")
+    # Ollama, OpenAI and Gemini, then Anthropic.
+    reason = (
+        metadata.get("done_reason")
+        or metadata.get("finish_reason")
+        or metadata.get("stop_reason")
+    )
     return str(reason).lower() in {"length", "max_tokens"}
 
 
