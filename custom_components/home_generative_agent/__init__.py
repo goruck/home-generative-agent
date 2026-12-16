@@ -391,6 +391,7 @@ from .core.retired_model_guard import (
     async_clear_retired_model_issue,
     async_setup_retired_model_issue,
 )
+from .core.rule_sensor_guard import async_clear_rule_cannot_fire_issue
 from .core.runtime import HGAConfigEntry, HGAData
 from .core.subentry_resolver import (
     KEYED_PROVIDER_TYPES,
@@ -5397,6 +5398,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     ):
         # Off now: no run is left to clear a notice that it kept failing.
         async_clear_triage_issue(hass, entry.entry_id)
+    if not options.get(CONF_SENTINEL_ENABLED, RECOMMENDED_SENTINEL_ENABLED):
+        # Off now: no run is left to clear a notice about a rule (#960).
+        async_clear_rule_cannot_fire_issue(hass, entry.entry_id)
     # Issue #265: optional baseline updater (requires PostgreSQL pool).
     # Baseline collection is gated on sentinel_enabled acting as master switch.
     baseline_updater: SentinelBaselineUpdater | None = None
@@ -6582,6 +6586,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool
         async_clear_unknown_person_issue(hass, entry.entry_id)
         async_clear_discovery_issue(hass, entry.entry_id)
         async_clear_triage_issue(hass, entry.entry_id)
+        async_clear_rule_cannot_fire_issue(hass, entry.entry_id)
     return True
 
 
@@ -6608,6 +6613,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> None
     async_clear_unknown_person_issue(hass, entry.entry_id)
     async_clear_discovery_issue(hass, entry.entry_id)
     async_clear_triage_issue(hass, entry.entry_id)
+    async_clear_rule_cannot_fire_issue(hass, entry.entry_id)
 
 
 async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:  # noqa: C901, PLR0912, PLR0915

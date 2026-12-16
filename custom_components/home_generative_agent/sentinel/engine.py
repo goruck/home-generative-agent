@@ -41,6 +41,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_BASELINE_WEEKLY_PATTERNS,
     CONF_SENTINEL_CAMERA_ENTRY_LINKS,
     CONF_SENTINEL_COOLDOWN_MINUTES,
+    CONF_SENTINEL_ENABLED,
     CONF_SENTINEL_ENTITY_COOLDOWN_MINUTES,
     CONF_SENTINEL_HA_TOKEN_STALE_DAYS,
     CONF_SENTINEL_INTERVAL_SECONDS,
@@ -69,6 +70,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
     RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
     RECOMMENDED_SENTINEL_BASELINE_WEEKLY_PATTERNS,
+    RECOMMENDED_SENTINEL_ENABLED,
     RECOMMENDED_SENTINEL_HA_TOKEN_STALE_DAYS,
     RECOMMENDED_SENTINEL_NETWORK_AUDIT_SHARE_DETAILS,
     RECOMMENDED_SENTINEL_NETWORK_ENABLED,
@@ -83,6 +85,9 @@ from custom_components.home_generative_agent.const import (
     SENTINEL_SEVERITIES,
     SENTINEL_TRIAGE_CALL_GAP_S,
     SIGNAL_SENTINEL_RUN_COMPLETE,
+)
+from custom_components.home_generative_agent.core.rule_sensor_guard import (
+    async_sync_rule_cannot_fire_issue,
 )
 from custom_components.home_generative_agent.core.stop_latch import StopLatch
 from custom_components.home_generative_agent.core.utils import (
@@ -3235,6 +3240,17 @@ class SentinelEngine:
                         dynamic_findings, now, sustained_minutes
                     )
                 all_findings.extend(dynamic_findings)
+
+        if self._entry_id is not None and self._options.get(
+            CONF_SENTINEL_ENABLED, RECOMMENDED_SENTINEL_ENABLED
+        ):
+            # After the evaluation: the record then holds this run's result,
+            # and is empty when no dynamic rule is left (#960). Not with
+            # Sentinel off: approving a proposal still runs once, and no
+            # later run would clear what that one raised.
+            async_sync_rule_cannot_fire_issue(
+                self._hass, self._entry_id, self._rule_sensor_logs.unresolved
+            )
 
         self.run_stats["inactive_rules"] = inactive_rules
         self.run_stats["failed_rules"] = evaluation.failed_rules

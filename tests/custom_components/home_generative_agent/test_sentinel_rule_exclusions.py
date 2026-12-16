@@ -673,6 +673,66 @@ async def test_engine_reports_a_dead_dynamic_rule_once_and_forgets_it(
 
 
 @pytest.mark.asyncio
+async def test_engine_hands_each_run_s_dead_rules_to_the_repairs_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every run reports its dead rules, and an empty result when none is left."""
+    _patch_snapshot(monkeypatch, _open_door_snapshot())
+    seen: list[tuple[str, dict[str, tuple[str, ...]]]] = []
+    monkeypatch.setattr(
+        "custom_components.home_generative_agent.sentinel.engine."
+        "async_sync_rule_cannot_fire_issue",
+        lambda _hass, entry_id, unresolved: seen.append((entry_id, dict(unresolved))),
+    )
+    engine = _make_engine({})
+    engine._entry_id = "entry1"
+    registry = _ListRegistry()
+    engine._rule_registry = cast("Any", registry)
+    registry.rules = [
+        {
+            "rule_id": "dead_rule_engine",
+            "template_id": "unavailable_sensors",
+            "params": {"sensor_entity_ids": ["sensor.gone_after_repair"]},
+            "severity": "low",
+            "confidence": 0.8,
+            "is_sensitive": False,
+            "suggested_actions": ["check_sensor"],
+        }
+    ]
+
+    await engine._run_once()
+    registry.rules = []
+    await engine._run_once()
+
+    assert seen == [
+        ("entry1", {"dead_rule_engine": ("sensor.gone_after_repair",)}),
+        ("entry1", {}),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("entry_id", "options"),
+    [(None, {}), ("entry1", {"sentinel_enabled": False})],
+)
+async def test_engine_without_an_entry_or_switched_off_raises_no_repairs_issue(
+    monkeypatch: pytest.MonkeyPatch, entry_id: str | None, options: dict[str, object]
+) -> None:
+    """Approving a proposal runs once with Sentinel off; no run would clear it."""
+    _patch_snapshot(monkeypatch, _open_door_snapshot())
+    seen: list[Any] = []
+    monkeypatch.setattr(
+        "custom_components.home_generative_agent.sentinel.engine."
+        "async_sync_rule_cannot_fire_issue",
+        lambda *args: seen.append(args),
+    )
+    engine = _make_engine(options)
+    engine._entry_id = entry_id
+    await engine._run_once()
+    assert seen == []
+
+
+@pytest.mark.asyncio
 async def test_engine_reports_an_unreadable_battery_sensor_once_and_forgets_it(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
