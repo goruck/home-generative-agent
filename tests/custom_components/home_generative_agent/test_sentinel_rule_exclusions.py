@@ -711,9 +711,14 @@ async def test_engine_hands_each_run_s_dead_rules_to_the_repairs_guard(
 
 
 @pytest.mark.asyncio
-async def test_engine_without_an_entry_raises_no_repairs_issue(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("entry_id", "options"),
+    [(None, {}), ("entry1", {"sentinel_enabled": False})],
+)
+async def test_engine_without_an_entry_or_switched_off_raises_no_repairs_issue(
+    monkeypatch: pytest.MonkeyPatch, entry_id: str | None, options: dict[str, object]
 ) -> None:
+    """Approving a proposal runs once with Sentinel off; no run would clear it."""
     _patch_snapshot(monkeypatch, _open_door_snapshot())
     seen: list[Any] = []
     monkeypatch.setattr(
@@ -721,7 +726,9 @@ async def test_engine_without_an_entry_raises_no_repairs_issue(
         "async_sync_rule_cannot_fire_issue",
         lambda *args: seen.append(args),
     )
-    await _make_engine({})._run_once()
+    engine = _make_engine(options)
+    engine._entry_id = entry_id
+    await engine._run_once()
     assert seen == []
 
 

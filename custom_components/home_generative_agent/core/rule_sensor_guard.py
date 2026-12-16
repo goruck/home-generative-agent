@@ -107,8 +107,10 @@ def async_sync_rule_cannot_fire_issue(
     The id names the set of rules: Home Assistant keeps an Ignore when an
     issue is raised again under its id, so one id for the entry would let an
     Ignore of one dead rule hide the next rule to die. The same set raised
-    again keeps the Ignore, and so does a change in which of a listed rule's
-    sensors are missing.
+    again on the next run keeps the Ignore, and so does a change in which of
+    a listed rule's sensors are missing. A rule that fired again and then
+    stops for another hour is a new event: its issue was deleted, and the
+    Ignore with it.
     """
     now = _now()
     since = _UNRESOLVED_SINCE.setdefault(entry_id, {})
