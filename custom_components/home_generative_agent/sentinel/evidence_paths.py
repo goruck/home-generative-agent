@@ -445,8 +445,20 @@ def usable_motion_class_entity_ids(candidate: object, text: str) -> frozenset[st
     text. Without it a cited motion sensor is context, and treating it as
     the subject would key a temperature proposal as a motion one (review of
     #961). ``text`` is the lowercased prose the caller routes on.
+
+    A candidate labelled ``motion_absent_when`` is about motion whatever
+    language its prose is in (#1174). That label only refuses, so counting
+    the sensor cannot give it a motion rule; without it the refusal would
+    not see the sensor, and the candidate would go on to a rule about
+    something else it cites.
     """
-    if "motion" not in text and "vmd" not in text:
+    if (
+        "motion" not in text
+        and "vmd" not in text
+        and not (
+            isinstance(candidate, dict) and candidate_states_motion_absent(candidate)
+        )
+    ):
         return frozenset()
     return motion_class_entity_ids(candidate)
 
@@ -704,15 +716,91 @@ def inactivity_route_exempt(text: str) -> bool:
 def _candidate_text(candidate: Mapping[str, object]) -> str:
     # The same text the normalizer reads.
     return " ".join(
-        str(candidate.get(field, "")) for field in _CANDIDATE_TEXT_FIELDS
+        candidate_pattern_prose(candidate)
+        if field == "pattern"
+        else str(candidate.get(field, ""))
+        for field in _CANDIDATE_TEXT_FIELDS
     ).lower()
+
+
+# The direction a motion candidate states in its ``pattern`` field, as the
+# discovery prompt's MOTION RULE asks (issue #1174), the way a network
+# candidate names network_client_absent_when. Reading the prose for more
+# wordings kept fixing one and breaking another (#1167), and prose in the
+# home's language cannot be read at all.
+MOTION_ABSENT_PATTERN: Final = "motion_absent_when"
+MOTION_DETECTED_PATTERN: Final = "motion_detected_when"
+_MOTION_ABSENT_PATTERN_RE: Final = re.compile(
+    rf"(?<![a-z0-9]){MOTION_ABSENT_PATTERN}(?![a-z0-9])"
+)
+_MOTION_DETECTED_PATTERN_RE: Final = re.compile(
+    rf"(?<![a-z0-9]){MOTION_DETECTED_PATTERN}(?![a-z0-9])"
+)
+
+
+_MOTION_DIRECTION_PATTERN_RE: Final = re.compile(
+    rf"(?<![a-z0-9])(?:{MOTION_ABSENT_PATTERN}|{MOTION_DETECTED_PATTERN})(?![a-z0-9])"
+)
+
+
+def _pattern_field(candidate: Mapping[str, object]) -> str:
+    pattern = candidate.get("pattern")
+    return pattern.lower() if isinstance(pattern, str) else ""
+
+
+def candidate_pattern_prose(candidate: Mapping[str, object]) -> str:
+    """
+    Return a candidate's ``pattern`` without the motion direction it states.
+
+    Every route reads the pattern as prose, and several ask whether the text
+    says "motion": a sensor Home Assistant classes as a motion sensor counts
+    only then (#961). The direction words are a label, not prose. Left in,
+    ``motion_detected_when`` alone would turn a proposal written in the
+    home's language into a motion rule, on the model's word (#1174).
+
+    Lowercased first, as the label is read: a token that is not a label
+    there is not taken out here either.
+    """
+    return _MOTION_DIRECTION_PATTERN_RE.sub(
+        " ", str(candidate.get("pattern", "")).lower()
+    )
+
+
+def candidate_states_motion_absent(candidate: Mapping[str, object]) -> bool:
+    """
+    Return True when a candidate's ``pattern`` says it is about a lack of motion.
+
+    It only ever adds a refusal. A pattern naming both directions counts as
+    absent, and ``motion_detected_when`` lifts no refusal the prose earns: a
+    model that mislabels an inactivity proposal must not get a rule that
+    fires when motion is detected (#1162).
+    """
+    return bool(_MOTION_ABSENT_PATTERN_RE.search(_pattern_field(candidate)))
+
+
+def candidate_states_motion_direction(candidate: Mapping[str, object]) -> bool:
+    """Return True when a candidate's ``pattern`` names either motion direction."""
+    pattern = _pattern_field(candidate)
+    return bool(
+        _MOTION_ABSENT_PATTERN_RE.search(pattern)
+        or _MOTION_DETECTED_PATTERN_RE.search(pattern)
+    )
 
 
 def candidate_inactivity_signal(candidate: Mapping[str, object]) -> bool:
     """Return True when a discovery candidate asks to alert on a lack of motion."""
-    return inactivity_signal(_candidate_text(candidate))
+    return candidate_states_motion_absent(candidate) or inactivity_signal(
+        _candidate_text(candidate)
+    )
 
 
 def candidate_attached_inactivity_signal(candidate: Mapping[str, object]) -> bool:
-    """Return True when a candidate ties a lack of motion to a motion sensor."""
-    return attached_inactivity_signal(_candidate_text(candidate))
+    """
+    Return True when a candidate ties a lack of motion to a motion sensor.
+
+    By its prose, or by saying so in ``pattern``: callers count it only for a
+    candidate that cites a motion sensor.
+    """
+    return candidate_states_motion_absent(candidate) or attached_inactivity_signal(
+        _candidate_text(candidate)
+    )

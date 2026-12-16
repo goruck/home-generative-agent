@@ -24,6 +24,7 @@ from .evidence_paths import (
     PresenceSignal,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
+    candidate_pattern_prose,
     diurnal_class_entity_ids,
     evidence_device_classes,
     has_derived_path,
@@ -461,7 +462,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         [
             str(candidate.get("title", "")),
             str(candidate.get("summary", "")),
-            str(candidate.get("pattern", "")),
+            candidate_pattern_prose(candidate),
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()
@@ -2365,7 +2366,7 @@ def _normalize_network_candidate(  # noqa: PLR0911
     confidence = float(candidate.get("confidence_hint", 0.7))
     if client_keys:
         key = client_keys[0]
-        direction = network_client_direction(str(candidate.get("pattern", "")), text)
+        direction = network_client_direction(candidate_pattern_prose(candidate), text)
         if direction is None:
             return NormalizationResult(
                 normalized=None,

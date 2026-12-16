@@ -70,6 +70,8 @@ from .discovery_semantic import (
 )
 from .evidence_paths import (
     EVIDENCE_DEVICE_CLASSES_KEY,
+    candidate_pattern_prose,
+    candidate_states_motion_direction,
     is_derived_path,
     network_client_keys,
     network_posture_keys,
@@ -912,6 +914,16 @@ class SentinelDiscoveryEngine:
         )
         candidates = [item for item in raw_candidates if isinstance(item, dict)]
         stats["candidates_generated"] = len(candidates)
+        unlabelled = sum(
+            1 for item in candidates if _motion_candidate_without_direction(item)
+        )
+        if unlabelled:
+            # Not an error: such a candidate is read from its prose, as before
+            # the prompt asked for the label (issue #1174).
+            LOGGER.debug(
+                "Discovery: %d motion candidate(s) state no direction in pattern.",
+                unlabelled,
+            )
         candidates, unknown_network = _drop_unknown_network_citations(
             candidates, reduced_snapshot
         )
@@ -1303,6 +1315,22 @@ def _drop_unknown_network_citations(
     return kept, dropped
 
 
+_MOTION_NAMED_EVIDENCE_RE = re.compile(
+    r"binary_sensor\.[a-z0-9_]*(?:motion|occupancy|pir|vmd)"
+)
+
+
+def _motion_candidate_without_direction(candidate: dict[str, Any]) -> bool:
+    """Return True for a candidate citing a motion sensor with no direction label."""
+    paths = candidate.get("evidence_paths")
+    if not isinstance(paths, list) or candidate_states_motion_direction(candidate):
+        return False
+    return any(
+        isinstance(path, str) and _MOTION_NAMED_EVIDENCE_RE.search(path)
+        for path in paths
+    )
+
+
 def _entity_ids_from_evidence_paths(evidence_paths: object) -> set[str]:
     """Extract concrete entity IDs from LLM evidence path strings."""
     if not isinstance(evidence_paths, list):
@@ -1349,8 +1377,12 @@ def _candidate_text_entity_mismatches(
     """
     if not evidence_entity_ids or not entity_descriptor_index:
         return set()
+    # The motion direction label in pattern is not a description of any
+    # entity: its "motion" would complete the name of an uncited sensor.
     text = " ".join(
-        str(candidate.get(field, ""))
+        candidate_pattern_prose(candidate)
+        if field == "pattern"
+        else str(candidate.get(field, ""))
         for field in ("candidate_id", "title", "summary", "pattern")
     ).lower()
     text_tokens = _normalized_descriptor_tokens(text)

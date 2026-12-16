@@ -20,6 +20,7 @@ from .evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
+    candidate_pattern_prose,
     canonicalize_evidence_path,
     inactivity_route_exempt,
     network_client_direction,
@@ -770,7 +771,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         return _is_motion_named(entity_id) or entity_id in motion_class_ids
 
     network_key = _network_candidate_key(
-        evidence_paths, text, str(candidate.get("pattern", ""))
+        evidence_paths, text, candidate_pattern_prose(candidate)
     )
     if network_key is not None:
         return network_key
@@ -1885,7 +1886,7 @@ def _candidate_text_blob(candidate: dict[str, Any]) -> str:
         [
             str(candidate.get("title", "")),
             str(candidate.get("summary", "")),
-            str(candidate.get("pattern", "")),
+            candidate_pattern_prose(candidate),
             str(candidate.get("suggested_type", "")),
         ]
     ).lower()

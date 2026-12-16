@@ -616,19 +616,54 @@ class HgaProposalsCard extends HTMLElement {
   // _candidate_text in sentinel/evidence_paths.py).
   _candidateSignalText(candidate) {
     return ["title", "summary", "pattern", "suggested_type"]
-      .map((field) => String(candidate?.[field] ?? ""))
+      .map((field) =>
+        field === "pattern"
+          ? this._candidatePatternProse(candidate)
+          : String(candidate?.[field] ?? "")
+      )
       .join(" ")
       .toLowerCase();
   }
 
+  // Mirrors candidate_pattern_prose in sentinel/evidence_paths.py: the
+  // pattern without the motion direction it states, which is a label and
+  // not prose (issue #1174). Lowercased first, as the label is read. The
+  // character before the label is kept, not looked behind at: Safari < 16.4
+  // has no lookbehind, and one in a literal stops the whole card loading.
+  _candidatePatternProse(candidate) {
+    return String(candidate?.pattern ?? "")
+      .toLowerCase()
+      .replace(
+        /(^|[^a-z0-9])(?:motion_absent_when|motion_detected_when)(?![a-z0-9])/g,
+        "$1 "
+      );
+  }
+
+  // Mirrors candidate_states_motion_absent in sentinel/evidence_paths.py:
+  // the direction a motion candidate states in its pattern field (issue
+  // #1174). It only ever adds a refusal.
+  _candidateStatesMotionAbsent(candidate) {
+    const pattern = candidate?.pattern;
+    return (
+      typeof pattern === "string" &&
+      /(?:^|[^a-z0-9])motion_absent_when(?![a-z0-9])/.test(pattern.toLowerCase())
+    );
+  }
+
   // Mirrors candidate_inactivity_signal in sentinel/evidence_paths.py.
   _candidateInactivitySignal(candidate) {
-    return this._inactivitySignal(this._candidateSignalText(candidate));
+    return (
+      this._candidateStatesMotionAbsent(candidate) ||
+      this._inactivitySignal(this._candidateSignalText(candidate))
+    );
   }
 
   // Mirrors candidate_attached_inactivity_signal.
   _candidateAttachedInactivitySignal(candidate) {
-    return this._attachedInactivitySignal(this._candidateSignalText(candidate));
+    return (
+      this._candidateStatesMotionAbsent(candidate) ||
+      this._attachedInactivitySignal(this._candidateSignalText(candidate))
+    );
   }
 
   // Mirrors _collapse_spaces: whitespace runs become one space.
@@ -667,7 +702,7 @@ class HgaProposalsCard extends HTMLElement {
       String(candidate?.suggested_type || ""),
       String(candidate?.title || ""),
       String(candidate?.summary || ""),
-      String(candidate?.pattern || ""),
+      this._candidatePatternProse(candidate),
     ]
       .join(" ")
       .toLowerCase();
@@ -689,9 +724,12 @@ class HgaProposalsCard extends HTMLElement {
         : []
     );
     // A motion sensor by class is the subject only when the text is about
-    // motion; mirrors usable_motion_class_entity_ids.
+    // motion, by its prose or by its motion_absent_when label; mirrors
+    // usable_motion_class_entity_ids.
     const motionClassIds =
-      text.includes("motion") || text.includes("vmd")
+      text.includes("motion") ||
+      text.includes("vmd") ||
+      this._candidateStatesMotionAbsent(candidate)
         ? allMotionClassIds
         : new Set();
     // Word-bounded so "indoor"/"outdoor"/"doorbell" don't read as entries;
@@ -1202,7 +1240,7 @@ class HgaProposalsCard extends HTMLElement {
     const text = [
       String(candidate?.title || ""),
       String(candidate?.summary || ""),
-      String(candidate?.pattern || ""),
+      this._candidatePatternProse(candidate),
       String(candidate?.suggested_type || ""),
     ]
       .join(" ")
