@@ -155,6 +155,7 @@ The model Sentinel's triage, discovery and explanation calls run on when a **Sen
 | `RECOMMENDED_OLLAMA_SENTINEL_URL` | `ollama_sentinel_url` | `http://localhost:11434` | The feature's Ollama server, written from its provider |
 | `SENTINEL_MODEL_TOP_P` | — | `1.0` | Top P for Sentinel when the feature's **Top P** is empty, on OpenAI, Gemini and Ollama (not OpenAI-compatible) |
 | `SENTINEL_MODEL_PREDICT` / `SENTINEL_MODEL_REPEAT_PENALTY` / `SENTINEL_MIRO_STAT` | — | `None` / `1.05` / `0` | Ollama generation settings, as for summarization |
+| `SENTINEL_EXPLAIN_NUM_PREDICT` / `SENTINEL_TRIAGE_NUM_PREDICT` | — | `300` / `200` (tokens) | Reply limit for an explanation / a triage call on an Ollama model with reasoning off, on the Sentinel Model or the Conversation model. It ends the reply of a model that reasons anyway before it holds the GPU until the timeout (#1065). Not set for discovery, `gpt-oss`, reasoning on, or other providers. A reply that reaches it is not used |
 
 ## Embeddings
 

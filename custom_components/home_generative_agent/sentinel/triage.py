@@ -85,6 +85,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_TRIAGE_MAX_PER_RUN,
     SENTINEL_TRIAGE_BATTERY_FLOOR_PCT,
     SENTINEL_TRIAGE_CALL_GAP_S,
+    SENTINEL_TRIAGE_NUM_PREDICT,
 )
 from custom_components.home_generative_agent.core.discovery_guard import (
     OUTCOME_DEFERRED,
@@ -508,6 +509,7 @@ class SentinelTriageService:
                 admission_timeout_s=SENTINEL_ADMISSION_TIMEOUT_S,
                 call_timeout_s=float(self._timeout_seconds),
                 health_stats=self._health_stats,
+                output_limit=SENTINEL_TRIAGE_NUM_PREDICT,
             )
             elapsed_ms = int((time.monotonic() - start) * 1000)
             self._log_limiter.recovered(
