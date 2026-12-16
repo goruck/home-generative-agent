@@ -612,6 +612,21 @@ class HgaProposalsCard extends HTMLElement {
     return entityIds;
   }
 
+  // True when a path cites a camera's activity, not just the camera
+  // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
+  _citesCameraActivity(evidencePaths) {
+    if (!Array.isArray(evidencePaths)) {
+      return false;
+    }
+    const activityRe =
+      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
+    return evidencePaths.some(
+      (path) =>
+        typeof path === "string" &&
+        activityRe.test(path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, ""))
+    );
+  }
+
   // The first camera the evidence cites, in any bracket form the model
   // writes (mirrors camera_evidence_entity_ids in
   // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
@@ -1063,8 +1078,11 @@ class HgaProposalsCard extends HTMLElement {
         text.includes(term)
       );
     const cameraId = this._cameraEvidenceEntityId(evidencePaths);
-    const hasCameraEvidence = cameraId !== null;
-    if (isAway && motionGuardsPass && !hasUnknownPerson && !hasCameraEvidence) {
+    // Only a camera_activity[...] path takes the candidate to the camera
+    // rule; one that just names a camera entity keeps the plain motion rule
+    // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
+    const citesCameraActivity = this._citesCameraActivity(evidencePaths);
+    if (isAway && motionGuardsPass && !hasUnknownPerson && !citesCameraActivity) {
       return "motion_detected_while_away";
     }
 

@@ -373,3 +373,40 @@ def test_card_does_not_take_an_unknown_person_draft_for_a_motion_rule() -> None:
         ],
     )
     assert out["results"] == [None, "motion_without_camera_camera_porch"]
+
+
+def test_card_keeps_the_plain_motion_rule_for_a_named_camera() -> None:
+    """Only a camera_activity path takes away-motion to the camera rule."""
+    from custom_components.home_generative_agent.sentinel.evidence_paths import (  # noqa: PLC0415
+        cites_camera_activity,
+    )
+
+    def candidate(camera_path: str) -> dict[str, object]:
+        return {
+            "candidate_id": "hall_motion_away",
+            "title": "Motion while away",
+            "summary": "Motion detected in the hall when nobody is home.",
+            "evidence_paths": [
+                "entities[entity_id=binary_sensor.hall_motion].state",
+                "not derived.anyone_home",
+                camera_path,
+            ],
+        }
+
+    named = "entities[entity_ids contains camera.porch].snapshot_summary"
+    activity = "camera_activity[camera_entity_id=camera.porch].last_activity"
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_inferRuleIdFromCandidate", [candidate(named)]),
+            ("_inferRuleIdFromCandidate", [candidate(activity)]),
+            *[("_citesCameraActivity", [paths]) for paths in _CAMERA_PATH_SETS],
+        ],
+    )
+    assert out["results"][:2] == [
+        "motion_detected_while_away",
+        "motion_without_camera_camera_porch",
+    ]
+    assert out["results"][2:] == [
+        cites_camera_activity(paths) for paths in _CAMERA_PATH_SETS
+    ]

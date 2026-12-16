@@ -26,6 +26,7 @@ from .evidence_paths import (
     candidate_attached_inactivity_signal,
     candidate_inactivity_signal,
     candidate_pattern_prose,
+    cites_camera_activity,
     diurnal_class_entity_ids,
     evidence_device_classes,
     has_derived_path,
@@ -723,12 +724,20 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # shipped v3.22 capture to avoid rule-key churn — see TODOS.md):
     # unknown-person candidates keep routing to the camera templates below
     # (is_sensitive high-confidence must not silently downgrade to a low
-    # advisory rule), and camera-evidence candidates keep their
-    # motion_without_camera_activity correlation semantics (issue #518
-    # adversarial review). Severity and confidence follow the proposal
+    # advisory rule), and candidates that cite a camera's activity
+    # (camera_activity[...]) keep their motion_without_camera_activity
+    # correlation semantics (issue #518 adversarial review). A candidate
+    # that only names a camera entity beside its motion sensor stays here:
+    # the camera rule ignores occupancy, so it could alert while someone is
+    # home and stay silent while away (issue #1220). Severity and
+    # confidence follow the proposal
     # (daytime motion while away has more benign explanations than night
     # motion, hence low/0.6 vs medium/0.8).
-    if is_away_motion and not has_unknown_person_signal and camera_id is None:
+    if (
+        is_away_motion
+        and not has_unknown_person_signal
+        and not cites_camera_activity(evidence_paths)
+    ):
         return NormalizationResult(
             normalized=NormalizedRule(
                 rule_id=_candidate_rule_id(

@@ -1127,6 +1127,67 @@ def test_battery_candidate_citing_a_camera_keeps_its_battery_key(
     assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
 
 
+def _away_motion_candidate(camera_path: str) -> dict[str, object]:
+    return {
+        "candidate_id": "hall_motion_away",
+        "title": "Motion while away",
+        "summary": "Motion detected in the hall when nobody is home.",
+        "pattern": "motion while away",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.hall_motion].state",
+            "not derived.anyone_home",
+            camera_path,
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "entities[entity_id=camera.porch].state",
+        "entities[entity_ids contains camera.porch].snapshot_summary",
+        "entities[camera.porch].state",
+    ],
+)
+def test_away_motion_naming_a_camera_entity_keeps_the_plain_motion_rule(
+    camera_path: str,
+) -> None:
+    """
+    A camera named beside the motion sensor does not change the rule (#1220).
+
+    The motion-without-camera rule ignores occupancy, so it could alert
+    while someone is home and stay silent while away.
+    """
+    candidate = _away_motion_candidate(camera_path)
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "motion_detected_while_away"
+    assert normalized.params == {"motion_entity_ids": ["binary_sensor.hall_motion"]}
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    assert rule_semantic_key(rule) == candidate_semantic_key(candidate)
+
+
+@pytest.mark.parametrize(
+    "camera_path",
+    [
+        "camera_activity[camera_entity_id=camera.porch].last_activity",
+        "camera_activity[entity_id=porch]",
+    ],
+)
+def test_away_motion_citing_camera_activity_keeps_the_camera_rule(
+    camera_path: str,
+) -> None:
+    normalized = normalize_candidate(_away_motion_candidate(camera_path))
+    assert normalized is not None
+    assert normalized.template_id == "motion_without_camera_activity"
+    assert normalized.params["camera_entity_id"] == "camera.porch"
+
+
 def test_camera_evidence_ignores_what_is_not_a_camera_citation() -> None:
     assert (
         camera_evidence_entity_ids(

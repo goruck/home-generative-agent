@@ -104,6 +104,30 @@ _CAMERA_ENTITY_PATH_RE = re.compile(
 )
 
 
+def _strip_camera_path(path: str) -> str:
+    # Spaces and tabs only, named outright: \s and strip() differ between
+    # Python and the card's JS (U+FEFF, U+0085), and the two must agree.
+    return path.strip(" \t" + _QUOTE_CHARS)
+
+
+def cites_camera_activity(evidence_paths: object) -> bool:
+    """
+    Return True when a path cites a camera's activity, not just the camera.
+
+    A ``camera_activity[...]`` path says the proposal is about what the
+    camera saw. An ``entities[...camera.x]`` path only names the camera
+    beside the proposal's real subject, so a "motion while away" proposal
+    that cites one keeps its plain motion rule (issue #1220).
+    """
+    if not isinstance(evidence_paths, (list, tuple)):
+        return False
+    return any(
+        isinstance(path, str)
+        and _CAMERA_ACTIVITY_PATH_RE.match(_strip_camera_path(path)) is not None
+        for path in evidence_paths
+    )
+
+
 def camera_evidence_entity_ids(evidence_paths: object) -> list[str]:
     """
     Return the cameras the evidence paths cite, first cited first.
@@ -119,9 +143,7 @@ def camera_evidence_entity_ids(evidence_paths: object) -> list[str]:
     for path in evidence_paths:
         if not isinstance(path, str):
             continue
-        # Spaces and tabs only, named outright: \s and strip() differ between
-        # Python and the card's JS (U+FEFF, U+0085), and the two must agree.
-        stripped = path.strip(" \t" + _QUOTE_CHARS)
+        stripped = _strip_camera_path(path)
         match = _CAMERA_ACTIVITY_PATH_RE.match(
             stripped
         ) or _CAMERA_ENTITY_PATH_RE.match(stripped)
