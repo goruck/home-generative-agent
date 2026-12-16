@@ -12,7 +12,7 @@ import logging
 import re
 import secrets
 import time
-from functools import lru_cache
+from functools import lru_cache, partial
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import parse_qs, urljoin, urlparse, urlsplit, urlunsplit
 
@@ -55,6 +55,7 @@ from .fallback import (
     ainvoke_dropping_unsupported_params,
     echoes_request_headers,
     invoke_dropping_unsupported_params,
+    with_member_configurable,
 )
 from .provider_stall import (
     PROBE_GATE_CLOSED,
@@ -1042,6 +1043,64 @@ def reset_reasoning_despite_off_warnings() -> None:
     _REASONING_OFF_TIMEOUTS.clear()
 
 
+def _sentinel_output_limit_configurable(
+    member: Any, _deployment: str, *, output_limit: int
+) -> dict[str, Any]:
+    """
+    Return one model's configurable values with a Sentinel output limit.
+
+    Only an Ollama model with reasoning off, or one that cannot reason, gets
+    the limit: its config carries ``num_predict`` (the other providers' do
+    not), and ``reasoning_field`` leaves no truthy ``reasoning`` on it. With
+    reasoning on, the reasoning counts against ``num_predict``, so a limit
+    sized for the answer would end the reply before the answer began. gpt-oss
+    is left out for the same reason: it reasons at some effort whatever the
+    setting says.
+    """
+    config = getattr(member, "config", None)
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    cfg = dict(configurable) if isinstance(configurable, dict) else {}
+    if "num_predict" not in cfg or cfg.get("reasoning"):
+        return cfg
+    if _guess_ollama_reasoning(str(cfg.get("model") or ""))[1] == OLLAMA_GPT_EFFORT:
+        return cfg
+    cfg["num_predict"] = output_limit
+    return cfg
+
+
+def with_sentinel_output_limit(
+    model: Any, deployment: str, output_limit: int | None
+) -> Any:
+    """
+    Return *model* with a short reply limit for one kind of Sentinel call.
+
+    An Ollama model that reasons although reasoning is off can write
+    thousands of tokens before a two-sentence answer, holding the GPU until
+    the call times out (#1065). The limit ends such a reply early. It does not
+    rescue the answer: a reply cut inside its reasoning is still no answer.
+    A model with no bound config (nothing to read the provider from) is
+    returned as it is.
+    """
+    if output_limit is None:
+        return model
+    if not isinstance(getattr(model, "config", None), dict):
+        return model
+    return with_member_configurable(
+        model,
+        partial(_sentinel_output_limit_configurable, output_limit=output_limit),
+        deployment,
+    )
+
+
+def reply_cut_at_output_limit(result: Any) -> bool:
+    """Return True when a model reply ended because it ran out of output."""
+    metadata = getattr(result, "response_metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    reason = metadata.get("done_reason") or metadata.get("finish_reason")
+    return str(reason).lower() in {"length", "max_tokens"}
+
+
 async def run_sentinel_model_call(  # noqa: PLR0913
     model: Any,
     messages: Any,
@@ -1051,8 +1110,16 @@ async def run_sentinel_model_call(  # noqa: PLR0913
     admission_timeout_s: float,
     call_timeout_s: float,
     health_stats: MutableMapping[str, Any] | None = None,
+    output_limit: int | None = None,
 ) -> Any:
-    """Run a Sentinel model call, preferring sync ``invoke`` off the event loop."""
+    """
+    Run a Sentinel model call, preferring sync ``invoke`` off the event loop.
+
+    ``output_limit`` caps the reply length of an Ollama model with reasoning
+    off (see ``with_sentinel_output_limit``); None leaves it to the server.
+    """
+    noted_model = model
+    model = with_sentinel_output_limit(model, deployment, output_limit)
     invoke = getattr(model, "invoke", None)
     try:
         if callable(invoke):
@@ -1074,9 +1141,9 @@ async def run_sentinel_model_call(  # noqa: PLR0913
                 health_stats=health_stats,
             )
     except TimeoutError:
-        _note_reasoning_despite_off(model, category, timed_out=True)
+        _note_reasoning_despite_off(noted_model, category, timed_out=True)
         raise
-    _note_reasoning_despite_off(model, category, result=result)
+    _note_reasoning_despite_off(noted_model, category, result=result)
     return result
 
 

@@ -9,11 +9,15 @@ from typing import TYPE_CHECKING, Any, Final
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from custom_components.home_generative_agent.const import LOW_BATTERY_SENSORS_TEMPLATE
+from custom_components.home_generative_agent.const import (
+    LOW_BATTERY_SENSORS_TEMPLATE,
+    SENTINEL_EXPLAIN_NUM_PREDICT,
+)
 from custom_components.home_generative_agent.core.utils import (
     SENTINEL_ADMISSION_TIMEOUT_S,
     SentinelLLMDeferredError,
     extract_final,
+    reply_cut_at_output_limit,
     run_sentinel_model_call,
 )
 from custom_components.home_generative_agent.sentinel.models import (
@@ -119,6 +123,7 @@ class LLMExplainer:
                 admission_timeout_s=SENTINEL_ADMISSION_TIMEOUT_S,
                 call_timeout_s=_EXPLAIN_LLM_TIMEOUT_S,
                 health_stats=self._health_stats,
+                output_limit=SENTINEL_EXPLAIN_NUM_PREDICT,
             )
         except SentinelLLMDeferredError as err:
             LOGGER.debug("LLM explanation deferred: %s", err)
@@ -141,7 +146,14 @@ class LLMExplainer:
         if not content:
             return None
         text = extract_final(content).replace("**", "").replace("`", "")
-        if not text or len(text) > MAX_EXPLANATION_CHARS:
+        # A reply that ran out of output stops mid-sentence, or inside
+        # reasoning the model should not have written (#1065): treated like
+        # an over-long one, never shown cut short.
+        if (
+            not text
+            or len(text) > MAX_EXPLANATION_CHARS
+            or reply_cut_at_output_limit(result)
+        ):
             # _compact_fallback is English. When a response language is set it
             # is not a translation, and returning it would let vague English
             # outrank the notifier's precise deterministic copy. Report the

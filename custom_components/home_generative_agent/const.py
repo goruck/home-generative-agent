@@ -1035,6 +1035,16 @@ CONF_OLLAMA_SENTINEL_KEEPALIVE = "ollama_sentinel_keepalive"
 RECOMMENDED_OLLAMA_SENTINEL_KEEPALIVE: KeepAliveSeconds = 300
 CONF_OLLAMA_SENTINEL_CONTEXT_SIZE = "ollama_sentinel_context_size"
 SENTINEL_MODEL_PREDICT = None  # Ollama only; None = the server's default
+# Reply limits for Sentinel's two short calls on an Ollama model with
+# reasoning off (#1065). Some Ollama models and builds reason anyway and
+# write thousands of tokens before the answer, holding the GPU until the call
+# times out; the limit ends such a reply in a few seconds. An explanation is
+# at most two short sentences (220 characters) and a triage verdict one small
+# JSON object, so both fit with room to spare. Discovery replies are long
+# and keep the server's default. Not applied with reasoning on, where the
+# reasoning counts against the limit.
+SENTINEL_EXPLAIN_NUM_PREDICT: int = 300
+SENTINEL_TRIAGE_NUM_PREDICT: int = 200
 SENTINEL_MODEL_REPEAT_PENALTY = 1.05  # Ollama only
 SENTINEL_MIRO_STAT = 0  # Ollama only
 
