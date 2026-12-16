@@ -723,6 +723,10 @@
     "sentinel_triage_failing_no_model": {
       "title": "Sentinel 的提醒过滤没有可用的模型",
       "description": "Sentinel 的提醒过滤（triage）最近多次没有模型可用：Home Generative Agent 加载时，其提供方没有响应或拒绝了 API 密钥。在此期间，每条提醒都会不经过滤直接发送：不会丢失任何提醒，但你可能会收到本会被过滤掉的提醒。规则提议和提醒说明使用同一个模型，因此也可能受到影响。\n\n请打开 **设置 → 设备与服务 → Home Generative Agent**，检查 **Sentinel Model** 功能（如果没有 Sentinel Model 功能，则为 **Conversation**）的提供方。没有响应的提供方会自动重试。修改错误的 API 密钥后，集成会使用新密钥重新加载。\n\n在下一次 Sentinel 运行中过滤对某条提醒作出判断后，此问题会自动清除。Sentinel Health 传感器的 `triage_last_success` 属性显示上次作出判断的时间。如果你不需要过滤提醒，可以在 Sentinel 的高级设置中关闭 **启用 LLM 对异常的过滤**。"
+    },
+    "sentinel_rule_cannot_fire": {
+      "title": "已批准的 Sentinel 规则无法触发",
+      "description": "以下已批准的 Sentinel 规则至少一小时无法触发，因为 Home Assistant 中没有每条规则所列某个传感器的状态：\n\n{rules}\n\n只有当规则所列的每个传感器都重新有状态时，规则才会触发。被重命名、重新配对、禁用或移除的实体没有状态，而规则保留的是批准时的实体 ID。\n\n修复方法：恢复该实体（改回原名，或重新启用）。如果传感器现在使用另一个实体 ID 或已永久移除，请打开 Sentinel 卡片，停用该规则，并为当前的传感器批准一条新规则。当列出的每条规则都能再次触发或已被停用后，此通知会在 Sentinel 下一次运行时消失。"
     }
   }
 }
