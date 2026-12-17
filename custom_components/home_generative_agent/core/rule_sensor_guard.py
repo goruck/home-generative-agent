@@ -7,6 +7,10 @@ re-paired under a new ID, disabled, removed) does not fire, by design. Since
 rule stays listed as active. A rule that has been in that state for an hour
 is now named in Repairs too, with the sensors it is missing.
 
+Since #1224 the record covers every rule that names an entity, of any domain.
+A rule that watches several entry or motion sensors is in it when it has lost
+one of them and can still fire for the rest.
+
 The hour keeps a restart, an integration still loading its entities and a
 device being re-paired from raising it. The count survives a reload of this
 integration (every Sentinel config save) and starts again after a restart of

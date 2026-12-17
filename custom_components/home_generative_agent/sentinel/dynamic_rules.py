@@ -80,7 +80,7 @@ class RuleSensorLogs:
     """
     The engine's record of rules it has logged as unable to check a sensor.
 
-    *unresolved* holds rules that list a sensor with no state (#960),
+    *unresolved* holds rules that name an entity with no state (#960, #1224),
     *unreadable* low-battery rules with a sensor they cannot read (#1082).
     Pass them to evaluate_dynamic_rules as unresolved_log and unreadable_log.
     """
@@ -140,8 +140,8 @@ def evaluate_dynamic_rules(  # noqa: PLR0913
     """
     Evaluate generated rules deterministically.
 
-    *unresolved_log* is the caller's record of rules that list a sensor with
-    no state, ``{rule_id: missing sensor IDs}``. The Sentinel engine passes
+    *unresolved_log* is the caller's record of rules that name an entity
+    with no state, ``{rule_id: missing entity IDs}``. The Sentinel engine passes
     its own, and each such rule is then logged once while it stays that way
     (#960). Without it nothing is logged or recorded, which is what a preview
     of a rule that is not active yet needs.
@@ -325,6 +325,7 @@ def evaluate_dynamic_rules(  # noqa: PLR0913
         evaluator = template_evaluators.get(template_id)
         if evaluator is None:
             continue
+        _note_missing_entities(rule, template_id, entity_map, run_unresolved)
         findings.extend(evaluator(rule))
     if unresolved_log is not None:
         _report_unresolved_sensors(unresolved_log, run_unresolved)
@@ -1043,11 +1044,95 @@ def _resolve_listed_sensors(
     return None
 
 
+# The params that name the entities a rule reads, per template (#1224). The
+# sensor-list templates are not here: _resolve_listed_sensors notes theirs,
+# with its own reading of an ID that has no domain. Templates that name no
+# entity (any open window, any camera, the network ones) have nothing to lose.
+_ENTRY_PARAMS = ("entry_entity_ids",)
+_MOTION_PARAMS = ("motion_entity_ids",)
+_RULE_ENTITY_PARAMS: dict[str, tuple[str, ...]] = {
+    "alarm_disarmed_open_entry": ("alarm_entity_id", "entry_entity_ids"),
+    "motion_detected_at_night_while_alarm_disarmed": (
+        "alarm_entity_id",
+        "motion_entity_ids",
+        "required_entity_ids",
+    ),
+    "motion_detected_at_night_while_away": _MOTION_PARAMS,
+    "motion_detected_while_away": _MOTION_PARAMS,
+    "motion_while_alarm_disarmed_and_home_present": (
+        "alarm_entity_id",
+        "motion_entity_ids",
+        "home_entity_ids",
+    ),
+    "open_entry_when_home": _ENTRY_PARAMS,
+    "open_entry_while_away": _ENTRY_PARAMS,
+    "open_entry_at_night": _ENTRY_PARAMS,
+    "open_entry_at_night_when_home": _ENTRY_PARAMS,
+    "open_entry_at_night_while_away": _ENTRY_PARAMS,
+    "unlocked_lock_when_home": ("lock_entity_id",),
+    "unlocked_lock_while_away": ("lock_entity_id",),
+    "motion_without_camera_activity": ("motion_entity_ids", "camera_entity_id"),
+    "unknown_person_camera_no_home": ("camera_entity_id",),
+    "unknown_person_camera_when_home": ("camera_entity_id",),
+    "baseline_deviation": ("entity_id",),
+    "time_of_day_anomaly": ("entity_id",),
+    "alarm_state_mismatch": ("alarm_entity_id",),
+    "entity_state_duration": ("entity_id",),
+    "sensor_threshold_condition": ("sensor_entity_id",),
+    "entity_staleness": ("entity_id",),
+    "multiple_entries_open_count": _ENTRY_PARAMS,
+}
+
+
+def _note_missing_entities(
+    rule: dict[str, Any],
+    template_id: str,
+    entity_map: Mapping[str, SnapshotEntity],
+    unresolved: dict[str, set[str]],
+) -> None:
+    """
+    Note the entities a rule names that Home Assistant has no state for.
+
+    The evaluators look an entity up and return nothing, or skip it, when it
+    is not in the snapshot, so a rule whose lock, sensor or camera was
+    renamed, re-paired, disabled or removed after approval went quiet with
+    nothing said (#1224). This runs beside the evaluator, not in it: a rule
+    that only applies at night or while away is then reported at any hour,
+    and the hour the Repairs notice waits is not restarted each morning.
+
+    The snapshot holds every entity with a state, cameras included, so one
+    lookup serves every kind.
+    """
+    param_names = _RULE_ENTITY_PARAMS.get(template_id)
+    if param_names is None:
+        return
+    params = _rule_params(rule)
+    missing: set[str] = set()
+    for name in param_names:
+        value = params.get(name)
+        if (
+            name == "camera_entity_id"
+            and not isinstance(value, str)
+            and params.get("camera_selector") == "any"
+        ):
+            # _iter_target_cameras reads this as a rule for any camera.
+            continue
+        for entity_id in value if isinstance(value, list) else [value]:
+            if entity_id is None or entity_id == "":
+                continue
+            # An ID that is not text (an old or hand-edited store) matches
+            # nothing and is reported as it is stored.
+            if not isinstance(entity_id, str) or entity_id not in entity_map:
+                missing.add(str(entity_id))
+    if missing:
+        unresolved.setdefault(str(rule.get("rule_id")), set()).update(missing)
+
+
 def _report_unresolved_sensors(
     logged: dict[str, tuple[str, ...]], run_unresolved: dict[str, set[str]]
 ) -> None:
     """
-    Log each rule that lists a sensor with no state, once while that lasts.
+    Log each rule that names an entity with no state, once while that lasts.
 
     *logged* is replaced by this run's result, so a rule that resolved, was
     deactivated or was removed is forgotten and is reported again if it
@@ -1066,12 +1151,14 @@ def _report_unresolved_sensors(
         if len(missing) > _UNRESOLVED_IDS_SHOWN:
             shown += f" and {len(missing) - _UNRESOLVED_IDS_SHOWN} more"
         LOGGER.warning(
-            "Sentinel rule %r cannot fire: Home Assistant has no state for "
-            "%s. The rule stays inactive until every sensor it lists has a "
-            "state again (a renamed, re-paired, disabled or removed entity "
-            "has none). Restore the entity, or deactivate the rule in the "
-            "Sentinel card and approve a new one for the current sensors "
-            "(#960).",
+            "Sentinel rule %r names an entity Home Assistant has no state "
+            "for: %s. Most rules need every entity they name and cannot fire "
+            "until each has a state again; a rule for open doors or windows, "
+            "or for motion while everyone is away, goes on watching only its "
+            "other sensors (a renamed, re-paired, disabled or removed entity "
+            "has no state). Restore "
+            "the entity, or deactivate the rule in the Sentinel card and "
+            "approve a new one for the current entities (#960, #1224).",
             rule_id[:_UNRESOLVED_ID_MAX_CHARS],
             shown,
         )
