@@ -18,6 +18,8 @@ import pytest
 from homeassistant.helpers import llm
 from homeassistant.util import dt as dt_util
 from langchain_core.messages import ToolMessage
+from langchain_core.runnables import RunnableConfig, RunnableLambda
+from langgraph.store.memory import InMemoryStore
 
 from custom_components.home_generative_agent.agent import graph
 from custom_components.home_generative_agent.agent import tools as tools_module
@@ -375,6 +377,76 @@ async def test_without_an_id_another_conversations_action_is_ignored() -> None:
     assert isinstance(reply, dict)
     assert reply["status"] == "completed"
     assert reply["action_id"] == own
+
+
+@pytest.mark.parametrize("held_thread", ["conv1", None])
+async def test_a_caller_without_a_conversation_confirms_nothing(
+    held_thread: str | None,
+) -> None:
+    """
+    With no conversation to match, no action is confirmed: by id or without one.
+
+    Not even an action that was itself held without a conversation, whose
+    missing id would otherwise equal the caller's missing one.
+    """
+    api = _FakeAPI()
+    turns = _Turns(api)
+    action_id = turns.request_unlock()
+    turns.say(PIN)
+    turns.pending[action_id]["thread_id"] = held_thread
+    del turns.config["configurable"]["thread_id"]
+
+    by_id = await turns.confirm(action_id)
+    without_id = await turns.confirm("")
+
+    assert by_id == "Pending action not found or expired."
+    assert without_id == "Pending action not found or expired."
+    assert api.calls == []
+    assert turns.pending[action_id]["attempts"] == 0
+    assert turns.config["configurable"]["pin_reply"].spent is False
+
+
+async def test_a_confirmation_run_by_the_graph_inside_a_runnable_is_bound() -> None:
+    """
+    The graph's tool runner hands the tool this turn's message and store.
+
+    LangChain copies the config on its way into a runnable and again into the
+    tool. The copies must still hold the turn's own `PinReply` and pending
+    store, not copies of them: the action leaves the shared store, and the
+    user's message is spent where the handler reads it.
+    """
+    api = _FakeAPI()
+    turns = _Turns(api)
+    action_id = turns.request_unlock()
+    turns.say(PIN)
+    pin_reply = turns.config["configurable"]["pin_reply"]
+    tool_call = {
+        "name": "confirm_sensitive_action",
+        "args": {"action_id": action_id, "pin": PIN},
+        "id": "call2",
+        "type": "tool_call",
+    }
+    lc_tools = {"confirm_sensitive_action": confirm_sensitive_action}
+
+    async def _node(_state: Any, config: RunnableConfig) -> ToolMessage:
+        return await graph._run_langchain_tool(
+            "confirm_sensitive_action", tool_call, lc_tools, InMemoryStore(), config
+        )
+
+    runner = RunnableLambda(_node)
+    first = await runner.ainvoke({}, config=cast("RunnableConfig", turns.config))
+    reissued = turns.request_unlock()
+    tool_call["args"]["action_id"] = reissued
+    second = await runner.ainvoke({}, config=cast("RunnableConfig", turns.config))
+
+    assert json.loads(cast("str", first.content))["status"] == "completed"
+    assert api.calls == ["HassTurnOff"]
+    assert action_id not in turns.pending
+    assert pin_reply.spent is True
+    assert pin_reply.confirmed
+    # The same message cannot run the request made again in this turn.
+    assert json.loads(cast("str", second.content))["status"] == PIN_AWAITING_USER_REPLY
+    assert tool_call["args"] == {"action_id": reissued, "pin": PIN}
 
 
 async def test_a_confirmation_without_the_users_message_is_refused() -> None:

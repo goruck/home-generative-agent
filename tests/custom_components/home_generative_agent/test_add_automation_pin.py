@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -693,6 +694,41 @@ async def test_a_confirmed_automation_cannot_be_installed_twice(
     assert first_reply.outcome == PIN_OUTCOME_DONE
     assert second == "Pending action not found or expired."
     assert len(_written(tmp_path)) == 1
+
+
+@pytest.mark.asyncio
+async def test_one_pin_message_installs_one_held_automation(tmp_path: Path) -> None:
+    """
+    Two automations the same reply could answer: its PIN installs only one.
+
+    A conversation holds one prompt at a time, so the second is placed in the
+    store by hand, as if that rule had failed. Both confirmations use the one
+    `PinReply` of the user's message; the first spends it.
+    """
+    hass = _fake_hass(tmp_path)
+    config = _config(hass, _pin_options())
+    configurable = config["configurable"]
+    pending = configurable["pending_actions"]
+
+    first_id = json.loads(
+        await add_automation_tool(automation_yaml=UNLOCK_YAML, config=config)
+    )["action_id"]
+    second_action = copy.deepcopy(pending[first_id])
+    second_action["automation_config"]["alias"] = "Unlock the back door too"
+    pending["second"] = second_action
+
+    first = await confirm_tool(first_id, PIN, config=config, store=None)
+    reply = configurable["pin_reply"]
+    assert pending["second"]["reply_turn"] == reply.turn_id
+    second = await _confirm("second", PIN, config=config, store=None)
+
+    assert json.loads(first)["status"] == "completed"
+    refused = json.loads(second)
+    assert refused["status"] == PIN_AWAITING_USER_REPLY
+    assert "already used" in refused["reason"]
+    assert configurable["pin_reply"] is reply
+    assert [item["alias"] for item in _written(tmp_path)] == ["Unlock when I get home"]
+    assert list(pending) == ["second"]
 
 
 @pytest.mark.asyncio
