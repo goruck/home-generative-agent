@@ -335,9 +335,8 @@ def evaluate_dynamic_rules(  # noqa: PLR0913
     # reverted (issue #518 verification round 5): the evaluator runs before
     # snooze/exclusion/pending-prompt suppression, so dropping the day
     # finding while the night rule is snoozed silently loses the alert
-    # entirely. Dispatch-level dedup is tracked in TODOS.md; until then the
-    # docs advise replacing the night rule when approving the day-agnostic
-    # sibling over the same sensors.
+    # entirely. Both are returned; the correlator groups findings that share
+    # a triggering entity, so they go out as one alert (#963).
     return findings
 
 
