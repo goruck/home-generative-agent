@@ -692,20 +692,6 @@ v3.41.1 rather than deferred; see the TODO above.
 
 ---
 
-### Integration tests for streaming conversation path (HA fixture level)
-
-**What:** Add four HA-fixture-level integration tests using a real (mocked) LangGraph + HA conversation entity: (1) single-turn text-only streaming, (2) multi-turn with tool calls, (3) PIN flow multi-turn with confirmation, (4) `schema_first_yaml=True` fallback fires `ainvoke` path correctly.
-
-**Why:** Current test coverage (58%) is dominated by pure-function unit tests. The `HGAConversationEntity` integration methods (`_async_run_astream`, `_async_handle_message`, `_async_render_system_prompt`, `_async_init_llm_apis`) have zero unit test coverage. These tests were listed as required in the streaming design plan but deferred at ship time. Accepted risk per user override.
-
-**How to apply:** Use the existing `test_conversation.py` integration test harness as a model. Create `tests/custom_components/home_generative_agent/test_conversation_stream_integration.py`. Mock `app.astream_events` to return a controlled sequence of events, verify delta sequence delivered to HA ChatLog.
-
-**Effort:** M
-**Priority:** P2
-**Depends on:** feat/streaming-chatlog
-
----
-
 ### An intent script named like another tool holds that tool
 
 **What:** `intent_script_handlers` (`agent/indirect_pin.py`) compares every `__`-suffix of a tool name with every intent script's name and slug, so an intent script named like an action (`turn_on`) whose own action is critical holds every `<domain>__turn_on` tool call too.
