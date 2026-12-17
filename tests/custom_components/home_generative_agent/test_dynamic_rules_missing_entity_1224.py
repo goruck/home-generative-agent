@@ -156,6 +156,12 @@ def test_a_rule_for_any_camera_reports_nothing() -> None:
     assert _missing("unknown_person_camera_no_home", {"camera_selector": "any"}) == {}
 
 
+def test_a_camera_id_that_is_not_text_still_means_any_camera() -> None:
+    """The evaluator falls back to every camera, so nothing is lost."""
+    params = {"camera_selector": "any", "camera_entity_id": 5}
+    assert _missing("unknown_person_camera_when_home", params) == {}
+
+
 def test_an_id_that_is_not_text_is_reported_not_raised() -> None:
     log = _missing("open_entry_when_home", {"entry_entity_ids": [_HERE, 5]}, _HERE)
     assert log == {"rule_open_entry_when_home": ("5",)}

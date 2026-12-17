@@ -1110,6 +1110,13 @@ def _note_missing_entities(
     missing: set[str] = set()
     for name in param_names:
         value = params.get(name)
+        if (
+            name == "camera_entity_id"
+            and not isinstance(value, str)
+            and params.get("camera_selector") == "any"
+        ):
+            # _iter_target_cameras reads this as a rule for any camera.
+            continue
         for entity_id in value if isinstance(value, list) else [value]:
             if entity_id is None or entity_id == "":
                 continue
@@ -1145,10 +1152,11 @@ def _report_unresolved_sensors(
             shown += f" and {len(missing) - _UNRESOLVED_IDS_SHOWN} more"
         LOGGER.warning(
             "Sentinel rule %r names an entity Home Assistant has no state "
-            "for: %s. A rule that needs every entity it names cannot fire "
-            "until each has a state again; one that watches several doors "
-            "or motion sensors goes on watching only the others (a renamed, "
-            "re-paired, disabled or removed entity has no state). Restore "
+            "for: %s. Most rules need every entity they name and cannot fire "
+            "until each has a state again; a rule for open doors or windows, "
+            "or for motion while everyone is away, goes on watching only its "
+            "other sensors (a renamed, re-paired, disabled or removed entity "
+            "has no state). Restore "
             "the entity, or deactivate the rule in the Sentinel card and "
             "approve a new one for the current entities (#960, #1224).",
             rule_id[:_UNRESOLVED_ID_MAX_CHARS],
