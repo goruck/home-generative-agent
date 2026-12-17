@@ -200,20 +200,6 @@
 
 ---
 
-### PIN confirmation test gaps left after PR #769
-
-**What:** The second review pass's testing specialist named five gaps, each with a stub; the third pass's fix cycle closed two (a wrong PIN now spends the message, pinned by `test_a_wrong_pin_uses_up_the_message`; mixed single-digit and whole-number rows are in the `pin_in_text` table). Three remain: (1) one PIN message installing two held automations (no automation test keeps one `PinReply` across confirmations, so moving the spend off the automation path stays green); (2) a test sending confirmations through `graph._run_langchain_tool` inside a runnable, which checks that `PinReply` and `pending_actions` keep their identity through LangChain's config handling (verified by a scratch probe in the review, not by a test); (3) a caller with no `thread_id` confirming by id and without one.
-
-**Why:** Full review of PR #769 (2026-10-14). The maintainer chose to defer the test gaps.
-
-**How to apply:** Add the three tests to `tests/custom_components/home_generative_agent/test_pin_reply_binding.py` and `test_add_automation_pin.py` from the stubs in the review; mutation-check each against the behavior it pins.
-
-**Effort:** S
-**Priority:** P2
-**Depends on:** None
-
----
-
 ### PIN prompt store: states left untested and a claim that trusts the id after #1004
 
 **What:** Since #1004, `register_pending_action` keeps a re-issued request's id, so a prompt replaced by the same request has the same key as the one it replaced. Two follow-ups.
