@@ -2092,6 +2092,15 @@ def _localized_network_summary(  # noqa: PLR0911
     """
     ev = finding.evidence
     ftype = finding.type
+    if ev.get("template_id"):
+        # A dynamic rule's type is its candidate id, which may spell a
+        # built-in rule's name (``network_ddns_enabled`` watching DDNS off):
+        # only the built-in rules store a sentence these templates match.
+        return None
+    if ev.get(SEEN_WHILE_SILENCED):
+        # An owed replay (#799): its summary is the rule's sentence behind a
+        # "Seen while ... may have been undone" note the template lacks.
+        return None
     if ftype == "security_device_unavailable":
         return _security_device_summary(finding, hass)
     if ftype in _FIXED_NETWORK_SUMMARY_KEYS:

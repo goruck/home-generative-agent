@@ -17,6 +17,7 @@ import pytest
 
 from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
 from custom_components.home_generative_agent.sentinel.notifier import _network_summary
+from custom_components.home_generative_agent.sentinel.owed import SEEN_WHILE_SILENCED
 from custom_components.home_generative_agent.sentinel.rules.ha_cloud_remote_ui_enabled import (
     HaCloudRemoteUiEnabledRule,
 )
@@ -307,3 +308,40 @@ def test_missing_figures_fall_back_to_the_stored_sentence(
         is_sensitive=True,
     )
     assert _network_summary(finding, _hass("cs")) == "Old sentence."
+
+
+def test_owed_replay_keeps_its_stored_sentence() -> None:
+    """A replay's "Seen while ..." note must survive (owed.py, #799)."""
+    finding = _one(
+        NetworkPublicIpChangedRule().evaluate(
+            _network_snapshot(
+                posture={"public_ip_changed": True, "public_ip_key": "ip_abc"}
+            )
+        )
+    )
+    replay = "Seen while its alert was held back (10:00); it may have been undone."
+    finding.evidence["summary"] = f"{replay} {finding.evidence['summary']}"
+    finding.evidence[SEEN_WHILE_SILENCED] = True
+    for language in ("en", "cs"):
+        assert _network_summary(finding, _hass(language)) == finding.evidence["summary"]
+
+
+def test_dynamic_rule_named_like_a_built_in_keeps_its_own_sentence() -> None:
+    """A posture template rule's type may spell a built-in rule's id (#956)."""
+    finding = AnomalyFinding(
+        anomaly_id="dyn",
+        type="network_ddns_enabled",
+        severity="low",
+        confidence=0.9,
+        triggering_entities=[],
+        evidence={
+            "template_id": "network_posture_equals",
+            "summary": "Dynamic DNS is off at the router.",
+        },
+        suggested_actions=[],
+        is_sensitive=True,
+    )
+    for language in ("en", "cs"):
+        assert _network_summary(finding, _hass(language)) == (
+            "Dynamic DNS is off at the router."
+        )
