@@ -31,9 +31,11 @@ from custom_components.home_generative_agent.const import (
     CONF_STT_HALLUCINATION_EXACT_PATTERNS,
     CONF_STT_HALLUCINATION_PATTERNS,
     CONF_TOOL_EXCLUSIONS,
+    CONF_VIDEO_ANALYZER_EVENT_RECORDING_ENABLED,
     CONF_VIDEO_ANALYZER_HOUSE_NOTIFICATION_COOLDOWN_S,
     CONF_VIDEO_ANALYZER_MODE,
     CONF_VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_S,
+    CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
     CONF_VOICE_TOOL_ACK,
     DOMAIN,
     VIDEO_ANALYZER_HOUSE_NOTIFICATION_COOLDOWN_MAX_S,
@@ -466,3 +468,37 @@ async def test_options_schema_hides_notification_cooldown_with_analyzer_off(
     schema = await _schema_for_options(hass, {CONF_VIDEO_ANALYZER_MODE: "disable"})
 
     assert key not in _schema_keys(schema)
+
+
+@pytest.mark.asyncio
+async def test_options_schema_offers_recording_frame_cap_under_recording_switch(
+    hass: Any,
+) -> None:
+    """The frame cap sits under the recording switch: a number 1-8, default 8."""
+    schema = await _schema_for_options(hass, {})
+    keys = _schema_keys(schema)
+    switch_idx = keys.index(CONF_VIDEO_ANALYZER_EVENT_RECORDING_ENABLED)
+    assert keys[switch_idx + 1] == CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES
+
+    marker = _schema_key(schema, CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES)
+    selector = schema[marker]
+    assert marker.default() == 8
+    assert isinstance(selector, NumberSelector)
+    assert selector.config["min"] == 1
+    assert selector.config["max"] == 8
+    validate = cast("Any", selector)
+    with pytest.raises(vol.Invalid):
+        validate(0)
+    with pytest.raises(vol.Invalid):
+        validate(9)
+
+
+@pytest.mark.asyncio
+async def test_options_schema_recording_frame_cap_shows_stored_value(
+    hass: Any,
+) -> None:
+    schema = await _schema_for_options(
+        hass, {CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES: 3.0}
+    )
+    marker = _schema_key(schema, CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES)
+    assert marker.default() == 3.0

@@ -1319,6 +1319,12 @@ RECOMMENDED_VIDEO_ANALYZER_UNIQUENESS_ENABLED = False
 # official Home Assistant image ships.
 CONF_VIDEO_ANALYZER_EVENT_RECORDING_ENABLED = "video_analyzer_event_recording_enabled"
 RECOMMENDED_VIDEO_ANALYZER_EVENT_RECORDING_ENABLED = False
+# How many frames of one event recording are analyzed (issue #1074). Each frame
+# is one VLM call, so on a GPU shared with voice a lower cap frees it sooner.
+# Upper bound = the long-standing cap, so raising the cost is not offered.
+CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES = "video_analyzer_recording_max_frames"
+RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES = 8
+VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX = 8
 # Opt-in per-camera notification cooldown (issue #672), in seconds; 0 disables
 # it. After a sounding push for a camera, later pushes from that camera inside
 # the window replace the same notification card quietly instead of sounding

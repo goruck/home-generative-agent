@@ -46,12 +46,14 @@ from ..const import (  # noqa: TID252
     CONF_VIDEO_ANALYZER_MODE,
     CONF_VIDEO_ANALYZER_MOTION_CAMERA_MAP,
     CONF_VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_S,
+    CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
     CONF_VIDEO_ANALYZER_UNIQUENESS_ENABLED,
     CONF_VIDEO_MODEL_SEMAPHORE,
     CONF_VLM_PROMPT_EXTRA,
     CONF_VLM_RESPONSE_LANGUAGE,
     RECOMMENDED_VIDEO_ANALYZER_HOUSE_NOTIFICATION_COOLDOWN_S,
     RECOMMENDED_VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_S,
+    RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
     RECOMMENDED_VIDEO_MODEL_SEMAPHORE,
     RECOMMENDED_VLM_PROMPT_EXTRA,
     RECOMMENDED_VLM_RESPONSE_LANGUAGE,
@@ -70,6 +72,7 @@ from ..const import (  # noqa: TID252
     VIDEO_ANALYZER_MOTION_SCAN_INTERVAL,
     VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_MAX_S,
     VIDEO_ANALYZER_PROMPT,
+    VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX,
     VIDEO_ANALYZER_SCAN_INTERVAL,
     VIDEO_ANALYZER_SIMILARITY_THRESHOLD,
     VIDEO_ANALYZER_SNAPSHOT_ROOT,
@@ -1835,6 +1838,23 @@ class VideoAnalyzer:
             # OverflowError: a stored "inf" or "1e999"; junk like any other.
             return 0
         return min(maximum, max(0, seconds))
+
+    def _recording_max_frames(self) -> int:
+        """
+        Return how many frames of one event recording to analyze (#1074).
+
+        A malformed stored value falls back to the default, never to 0: zero
+        frames would drop the recording and analyze nothing for the event.
+        """
+        raw = self.entry.runtime_data.options.get(
+            CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
+            RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
+        )
+        try:
+            frames = int(float(raw))
+        except (TypeError, ValueError, OverflowError):
+            return RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES
+        return min(VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX, max(1, frames))
 
     def _notification_cooldown_s(self) -> int:
         """Return the per-camera cooldown in seconds; 0 when off or malformed."""
@@ -3954,7 +3974,11 @@ class VideoAnalyzer:
                 )
                 frames = await extract_frames(binary, clip, work_dir)
                 kept = await self._stamp_recording_frames(
-                    camera_id, snapshot_dir, started, len(frames), thin_frames(frames)
+                    camera_id,
+                    snapshot_dir,
+                    started,
+                    len(frames),
+                    thin_frames(frames, self._recording_max_frames()),
                 )
             except RecordingError as err:
                 self._record_recording_failure(camera_id, event_id, str(err))

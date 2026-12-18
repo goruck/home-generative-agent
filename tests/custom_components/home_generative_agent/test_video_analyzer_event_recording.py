@@ -37,6 +37,9 @@ from custom_components.home_generative_agent.config_flow import DEFAULT_OPTIONS
 from custom_components.home_generative_agent.const import (
     CONF_VIDEO_ANALYZER_EVENT_RECORDING_ENABLED,
     CONF_VIDEO_ANALYZER_MOTION_CAMERA_MAP,
+    CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
+    RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
+    VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX,
 )
 from custom_components.home_generative_agent.core.event_recording import (
     RecordingError,
@@ -221,7 +224,9 @@ def test_thin_frames_spreads_evenly_first_and_last() -> None:
 def test_thin_frames_edges() -> None:
     assert thin_frames([], 8) == []
     assert thin_frames([1, 2, 3], 0) == []
-    assert thin_frames([1, 2, 3], 1) == [(0, 1)]
+    assert thin_frames([1, 2, 3], 1) == [(1, 2)]
+    assert thin_frames([1, 2, 3, 4], 1) == [(1, 2)]
+    assert thin_frames([7], 1) == [(0, 7)]
 
 
 def test_ffmpeg_binary_prefers_ha_manager(hass: MagicMock) -> None:
@@ -1653,3 +1658,73 @@ def test_ingest_keeps_the_generation_read_before_the_window_cap(
     va._handle_event_select_change(_select_event(_state("222"), new_state))  # type: ignore[attr-defined]
     assert va._window_generation[CAMERA] == 1  # type: ignore[attr-defined]
     assert va._event_recording_task_gen[f"{CAMERA}:333"] == 0  # type: ignore[attr-defined]
+
+
+# ---------------------------------------------------------------------------
+# Configurable frame cap (#1074)
+# ---------------------------------------------------------------------------
+
+
+def test_frame_cap_default_is_the_long_standing_cap() -> None:
+    """An install that never sets the option analyzes what it always did."""
+    assert (
+        RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES == er_mod.RECORDING_MAX_FRAMES
+    )
+    assert VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX == er_mod.RECORDING_MAX_FRAMES
+    assert (
+        DEFAULT_OPTIONS[CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES]
+        == RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (3, 3),
+        (3.0, 3),  # the number selector stores a float
+        ("2", 2),  # a string survives a restore
+        (1, 1),
+        (0, 1),  # zero frames would analyze nothing for the event
+        (-4, 1),
+        (99, VIDEO_ANALYZER_RECORDING_MAX_FRAMES_MAX),
+        (None, RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES),
+        ("abc", RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES),
+        ("nan", RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES),
+        ("inf", RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES),
+    ],
+)
+def test_frame_cap_option_is_read_and_clamped(
+    va: VideoAnalyzer, entry: MagicMock, value: object, expected: int
+) -> None:
+    entry.runtime_data.options[CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES] = value
+
+    assert va._recording_max_frames() == expected  # type: ignore[attr-defined]
+
+
+def test_frame_cap_unset_uses_the_default(va: VideoAnalyzer) -> None:
+    assert (
+        va._recording_max_frames()  # type: ignore[attr-defined]
+        == RECOMMENDED_VIDEO_ANALYZER_RECORDING_MAX_FRAMES
+    )
+
+
+@pytest.mark.usefixtures("ffmpeg_present")
+async def test_ingest_analyzes_only_the_configured_frame_count(
+    va: VideoAnalyzer, hass: MagicMock, entry: MagicMock
+) -> None:
+    """A lower cap keeps fewer frames, still spread from first to last."""
+    entry.runtime_data.options[CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES] = 3.0
+    hass.states.get.return_value = _state("222")
+    va._active_motion_cameras[CAMERA] = MagicMock()  # type: ignore[attr-defined]
+    va._event_snapshot_buffers[CAMERA] = deque()  # type: ignore[attr-defined]
+
+    with (
+        patch.object(va_mod, "download_recording", _fake_download),
+        patch.object(va_mod, "extract_frames", _fake_extract(12)),
+    ):
+        await _run_ingest(va)
+
+    buffer = list(va._event_snapshot_buffers[CAMERA])  # type: ignore[attr-defined]
+    assert [p.name[-8:] for p in buffer] == ["_r00.jpg", "_r06.jpg", "_r11.jpg"]
+    metrics = va._metrics[CAMERA]  # type: ignore[attr-defined]
+    assert metrics.recording_frames == 3
