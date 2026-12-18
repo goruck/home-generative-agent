@@ -3054,6 +3054,10 @@ async def test_async_notify_czech_title_and_subtitle() -> None:
     call = hass.services.calls[0]
     assert call["data"]["title"] == "Bezpečnostní výstraha"
     assert call["data"]["data"]["subtitle"] == "Zámek ponechán odemčený"
+    titles = [a["title"] for a in call["data"]["data"]["actions"]]
+    assert "Planý poplach" in titles
+    assert "Ztlumit trvale" in titles
+    assert not {"False Alarm", "Snooze Always", "Execute"} & set(titles)
 
 
 @pytest.mark.asyncio
@@ -3155,6 +3159,10 @@ async def test_snooze_confirmation_czech() -> None:
     assert call["data"]["title"] == "Potvrdit trvalé ztlumení"
     # The friendly type label inside the message is Czech too.
     assert "Otevřený vstup v nepřítomnosti" in call["data"]["message"]
+    # The buttons that guide the destructive choice are Czech too (#965).
+    actions = call["data"]["data"]["actions"]
+    assert [a["title"] for a in actions] == ["Potvrdit", "Zrušit"]
+    assert actions[0]["authenticationRequired"] is True
 
 
 @pytest.mark.asyncio
