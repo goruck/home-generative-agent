@@ -20,7 +20,6 @@ _CODE_FENCE_MIN_LINES = 3
 _YAML_LIST_INDENT = 2
 _YAML_NESTED_INDENT = 4
 _ENTITY_ID_PATTERN = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
-_ENTITY_ID_TOKEN_PATTERN = re.compile(r"\b[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\b")
 _ENTITY_ID_MATCH_SCORE_MIN = 0.6
 _ENTITY_ID_TOKEN_OVERLAP_WEIGHT = 0.2
 
@@ -210,19 +209,6 @@ def _maybe_fix_dashboard_entities(content: str, hass: HomeAssistant) -> str:
         return content
 
     return json.dumps(payload, ensure_ascii=True, separators=(",", ": "))
-
-
-def _fix_entity_ids_in_text(content: str, hass: HomeAssistant) -> str:
-    """Replace entity_id-like tokens in text with existing entity_ids when possible."""
-
-    def replace(match: re.Match[str]) -> str:
-        entity_id = match.group(0)
-        resolved = _resolve_entity_id(entity_id, hass)
-        if resolved != entity_id:
-            _LOGGER.debug("Resolved text entity_id %s -> %s", entity_id, resolved)
-        return resolved
-
-    return _ENTITY_ID_TOKEN_PATTERN.sub(replace, content)
 
 
 def _is_dashboard_request(text: str | None) -> bool:

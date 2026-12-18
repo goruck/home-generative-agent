@@ -2262,9 +2262,6 @@ def _patch_runner_deps() -> list[Any]:
     """Patch what the runner touches that the stubbed venv cannot provide."""
     module = "custom_components.home_generative_agent.conversation"
     return [
-        patch(
-            f"{module}._fix_entity_ids_in_text", side_effect=lambda text, _hass: text
-        ),
         patch(f"{module}.trace.async_conversation_trace_append"),
         patch(f"{module}.conversation.AssistantContent", _FakeAssistantContent),
         patch(f"{module}.conversation.ToolResultContent", _FakeToolResultContent),
