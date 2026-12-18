@@ -7,6 +7,10 @@ from typing import TYPE_CHECKING
 from custom_components.home_generative_agent.sentinel.network_inventory import (
     device_key,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    CONTEXT_KEY,
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import radio_cap
 
 from .network_common import (
@@ -15,9 +19,7 @@ from .network_common import (
     SEEN_WHEN_KEY,
     anyone_home,
     is_night,
-    listed,
     make_finding,
-    noun,
     radio,
     trust_action,
 )
@@ -75,29 +77,28 @@ class RadioNewDeviceJoinedRule:
             severity = "medium"
         keys = sorted(device_key(d) for d in devices)
         count = len(devices)
-        head = f"New radio {noun(count, 'device')} joined"
-        context = " while nobody is home" if away else ""
+        evidence = {"device_keys": keys}
+        display = {
+            "device_ids": sorted(d["device_id"] for d in devices),
+            "security_device_ids": sorted(d["device_id"] for d in security),
+            # Each device's description, and what raised the severity,
+            # so an owed replay for some of them names only those
+            # and still says why (#802).
+            ITEM_LABELS_KEY: {device_key(d): _describe(d) for d in devices},
+            SEEN_WHEN_KEY: (
+                "while nobody was home" if away else ("at night" if night else "")
+            ),
+            # What the sentence lists and says, in any language (#956).
+            "names": [_describe(d) for d in devices],
+            CONTEXT_KEY: "away" if away else "",
+        }
         return [
             make_finding(
                 self.rule_id,
                 severity=severity,
-                evidence={"device_keys": keys},
-                display={
-                    "device_ids": sorted(d["device_id"] for d in devices),
-                    "security_device_ids": sorted(d["device_id"] for d in security),
-                    # Each device's description, and what raised the severity,
-                    # so an owed replay for some of them names only those
-                    # and still says why (#802).
-                    ITEM_LABELS_KEY: {device_key(d): _describe(d) for d in devices},
-                    SEEN_WHEN_KEY: (
-                        "while nobody was home"
-                        if away
-                        else ("at night" if night else "")
-                    ),
-                },
-                summary=(
-                    f"{head}{context}: {listed([_describe(d) for d in devices])}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "If you did not pair this, remove it from its integration "

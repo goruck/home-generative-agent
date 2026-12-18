@@ -522,6 +522,170 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "summary_and_more_one": "and {count} more",
         "summary_and_more_few": "and {count} more",
         "summary_and_more_many": "and {count} more",
+        "summary_part_separator": "; ",
+        "summary_sentence": "{text}.",
+        "summary_new_admins_one": "new administrator account: {listed}",
+        "summary_new_admins_few": "new administrator accounts: {listed}",
+        "summary_new_admins_many": "new administrator accounts: {listed}",
+        "summary_new_tokens_one": "new long-lived access token: {listed}",
+        "summary_new_tokens_few": "new long-lived access tokens: {listed}",
+        "summary_new_tokens_many": "new long-lived access tokens: {listed}",
+        "summary_unknown_devices_plain_one": "New device on the network: {listed}.",
+        "summary_unknown_devices_plain_few": "New devices on the network: {listed}.",
+        "summary_unknown_devices_plain_many": "New devices on the network: {listed}.",
+        "summary_unknown_devices_away_one": (
+            "New device on the network while nobody is home: {listed}."
+        ),
+        "summary_unknown_devices_away_few": (
+            "New devices on the network while nobody is home: {listed}."
+        ),
+        "summary_unknown_devices_away_many": (
+            "New devices on the network while nobody is home: {listed}."
+        ),
+        "summary_unknown_devices_night_one": (
+            "New device on the network at night: {listed}."
+        ),
+        "summary_unknown_devices_night_few": (
+            "New devices on the network at night: {listed}."
+        ),
+        "summary_unknown_devices_night_many": (
+            "New devices on the network at night: {listed}."
+        ),
+        "summary_radio_new_devices_plain_one": "New radio device joined: {listed}.",
+        "summary_radio_new_devices_plain_few": "New radio devices joined: {listed}.",
+        "summary_radio_new_devices_plain_many": "New radio devices joined: {listed}.",
+        "summary_radio_new_devices_away_one": (
+            "New radio device joined while nobody is home: {listed}."
+        ),
+        "summary_radio_new_devices_away_few": (
+            "New radio devices joined while nobody is home: {listed}."
+        ),
+        "summary_radio_new_devices_away_many": (
+            "New radio devices joined while nobody is home: {listed}."
+        ),
+        "summary_zwave_class_none": "no security",
+        "summary_zwave_class_s0": "legacy S0 security",
+        "summary_zwave_class_item": "{name} ({label})",
+        "summary_zwave_security_devices_one": (
+            "Z-Wave security device without S2: {listed}"
+        ),
+        "summary_zwave_security_devices_few": (
+            "Z-Wave security devices without S2: {listed}"
+        ),
+        "summary_zwave_security_devices_many": (
+            "Z-Wave security devices without S2: {listed}"
+        ),
+        "summary_zwave_s0_devices_one": "Z-Wave device on legacy S0 security: {listed}",
+        "summary_zwave_s0_devices_few": (
+            "Z-Wave devices on legacy S0 security: {listed}"
+        ),
+        "summary_zwave_s0_devices_many": (
+            "Z-Wave devices on legacy S0 security: {listed}"
+        ),
+        "summary_upnp_router": "Your router",
+        "summary_upnp_router_named": "Your router ({names})",
+        "summary_upnp_how_ssdp": (
+            "is advertising UPnP (Internet Gateway Device) on your network"
+        ),
+        "summary_upnp_how_integration": "is answering the UPnP/IGD integration",
+        "summary_upnp_how_discovery_flow": (
+            "was discovered by Home Assistant as a UPnP gateway"
+        ),
+        "summary_upnp_how_eero": "has UPnP turned on in its settings",
+        "summary_upnp_enabled": (
+            "{subject} {how}. UPnP lets devices on your network open ports to the "
+            "internet without asking you, unless the router restricts it."
+        ),
+        "summary_upnp_enabled_with_mappings": "{sentence} {mappings}",
+        "summary_upnp_open_mappings_one": (
+            "{count} port mapping is currently open through UPnP."
+        ),
+        "summary_upnp_open_mappings_few": (
+            "{count} port mappings are currently open through UPnP."
+        ),
+        "summary_upnp_open_mappings_many": (
+            "{count} port mappings are currently open through UPnP."
+        ),
+        "summary_upnp_added_one": (
+            "{count} new port mapping was opened through UPnP since the last check. "
+            "A device on your network asked the router to make it reachable from the "
+            "internet."
+        ),
+        "summary_upnp_added_few": (
+            "{count} new port mappings were opened through UPnP since the last "
+            "check. A device on your network asked the router to make it reachable "
+            "from the internet."
+        ),
+        "summary_upnp_added_many": (
+            "{count} new port mappings were opened through UPnP since the last "
+            "check. A device on your network asked the router to make it reachable "
+            "from the internet."
+        ),
+        "summary_upnp_added_total_one": (
+            "{count} new port mapping was opened through UPnP since the last check "
+            "({total} open in total). A device on your network asked the router to "
+            "make it reachable from the internet."
+        ),
+        "summary_upnp_added_total_few": (
+            "{count} new port mappings were opened through UPnP since the last check "
+            "({total} open in total). A device on your network asked the router to "
+            "make it reachable from the internet."
+        ),
+        "summary_upnp_added_total_many": (
+            "{count} new port mappings were opened through UPnP since the last check "
+            "({total} open in total). A device on your network asked the router to "
+            "make it reachable from the internet."
+        ),
+        "summary_upnp_mappings_one": "{count} mapping",
+        "summary_upnp_mappings_few": "{count} mappings",
+        "summary_upnp_mappings_many": "{count} mappings",
+        "summary_usage_upload_ratio": (
+            "{name} has uploaded {current} so far today, about {times}x its usual "
+            "{usual} by this hour."
+        ),
+        "summary_usage_upload_zero": (
+            "{name} has uploaded {current} so far today, when it usually has moved "
+            "nothing by this hour."
+        ),
+        "summary_usage_download_ratio": (
+            "{name} has downloaded {current} so far today, about {times}x its usual "
+            "{usual} by this hour."
+        ),
+        "summary_usage_download_zero": (
+            "{name} has downloaded {current} so far today, when it usually has moved "
+            "nothing by this hour."
+        ),
+        "summary_sensitive_exposed_one": (
+            "{count} sensitive entity exposed: {parts}.{holds}"
+        ),
+        "summary_sensitive_exposed_few": (
+            "{count} sensitive entities exposed: {parts}.{holds}"
+        ),
+        "summary_sensitive_exposed_many": (
+            "{count} sensitive entities exposed: {parts}.{holds}"
+        ),
+        "summary_sensitive_part_plain": "{ids} to {assistant}",
+        "summary_sensitive_part_no_pin": (
+            "{ids} to {assistant} with no Critical Action PIN"
+        ),
+        "summary_sensitive_part_outside_one": (
+            "{ids} to {assistant}, where the Critical Action PIN does not cover the "
+            "pipeline agent {agents}"
+        ),
+        "summary_sensitive_part_outside_few": (
+            "{ids} to {assistant}, where the Critical Action PIN does not cover the "
+            "pipeline agents {agents}"
+        ),
+        "summary_sensitive_part_outside_many": (
+            "{ids} to {assistant}, where the Critical Action PIN does not cover the "
+            "pipeline agents {agents}"
+        ),
+        "summary_sensitive_part_unverified": (
+            "{ids} to {assistant}, where Critical Action PIN coverage could not be "
+            "verified"
+        ),
+        "summary_sensitive_group_holds": " {group} holds {members}.",
+        "summary_sensitive_relay_moves": " {relay} moves {members}.",
         "action_hint_high": "Urgent: check and secure it now.",
         "action_hint_medium": "Check soon and secure it if unexpected.",
         "action_hint_low": "Review when convenient.",
@@ -1006,6 +1170,169 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "summary_and_more_one": "a {count} další",
         "summary_and_more_few": "a {count} další",
         "summary_and_more_many": "a {count} dalších",
+        "summary_part_separator": "; ",
+        "summary_sentence": "{text}.",
+        "summary_new_admins_one": "nový účet správce: {listed}",
+        "summary_new_admins_few": "nové účty správce: {listed}",
+        "summary_new_admins_many": "nové účty správce: {listed}",
+        "summary_new_tokens_one": "nový dlouhodobý přístupový token: {listed}",
+        "summary_new_tokens_few": "nové dlouhodobé přístupové tokeny: {listed}",
+        "summary_new_tokens_many": "nové dlouhodobé přístupové tokeny: {listed}",
+        "summary_unknown_devices_plain_one": "Nové zařízení v síti: {listed}.",
+        "summary_unknown_devices_plain_few": "Nová zařízení v síti: {listed}.",
+        "summary_unknown_devices_plain_many": "Nová zařízení v síti: {listed}.",
+        "summary_unknown_devices_away_one": (
+            "Nové zařízení v síti, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_unknown_devices_away_few": (
+            "Nová zařízení v síti, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_unknown_devices_away_many": (
+            "Nová zařízení v síti, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_unknown_devices_night_one": "Nové zařízení v síti v noci: {listed}.",
+        "summary_unknown_devices_night_few": "Nová zařízení v síti v noci: {listed}.",
+        "summary_unknown_devices_night_many": "Nová zařízení v síti v noci: {listed}.",
+        "summary_radio_new_devices_plain_one": (
+            "Připojilo se nové rádiové zařízení: {listed}."
+        ),
+        "summary_radio_new_devices_plain_few": (
+            "Připojila se nová rádiová zařízení: {listed}."
+        ),
+        "summary_radio_new_devices_plain_many": (
+            "Připojila se nová rádiová zařízení: {listed}."
+        ),
+        "summary_radio_new_devices_away_one": (
+            "Připojilo se nové rádiové zařízení, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_radio_new_devices_away_few": (
+            "Připojila se nová rádiová zařízení, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_radio_new_devices_away_many": (
+            "Připojila se nová rádiová zařízení, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_zwave_class_none": "bez zabezpečení",
+        "summary_zwave_class_s0": "starší zabezpečení S0",
+        "summary_zwave_class_item": "{name} ({label})",
+        "summary_zwave_security_devices_one": (
+            "bezpečnostní zařízení Z-Wave bez S2: {listed}"
+        ),
+        "summary_zwave_security_devices_few": (
+            "bezpečnostní zařízení Z-Wave bez S2: {listed}"
+        ),
+        "summary_zwave_security_devices_many": (
+            "bezpečnostní zařízení Z-Wave bez S2: {listed}"
+        ),
+        "summary_zwave_s0_devices_one": (
+            "zařízení Z-Wave se starším zabezpečením S0: {listed}"
+        ),
+        "summary_zwave_s0_devices_few": (
+            "zařízení Z-Wave se starším zabezpečením S0: {listed}"
+        ),
+        "summary_zwave_s0_devices_many": (
+            "zařízení Z-Wave se starším zabezpečením S0: {listed}"
+        ),
+        "summary_upnp_router": "Váš router",
+        "summary_upnp_router_named": "Váš router ({names})",
+        "summary_upnp_how_ssdp": "ve vaší síti nabízí UPnP (Internet Gateway Device)",
+        "summary_upnp_how_integration": "odpovídá integraci UPnP/IGD",
+        "summary_upnp_how_discovery_flow": (
+            "byl Home Assistantem rozpoznán jako brána UPnP"
+        ),
+        "summary_upnp_how_eero": "má v nastavení zapnuté UPnP",
+        "summary_upnp_enabled": (
+            "{subject} {how}. UPnP umožňuje zařízením ve vaší síti otevírat porty do "
+            "internetu bez vašeho svolení, pokud to router neomezuje."
+        ),
+        "summary_upnp_enabled_with_mappings": "{sentence} {mappings}",
+        "summary_upnp_open_mappings_one": (
+            "Přes UPnP je teď otevřené {count} mapování portů."
+        ),
+        "summary_upnp_open_mappings_few": (
+            "Přes UPnP jsou teď otevřená {count} mapování portů."
+        ),
+        "summary_upnp_open_mappings_many": (
+            "Přes UPnP je teď otevřeno {count} mapování portů."
+        ),
+        "summary_upnp_added_one": (
+            "Od poslední kontroly bylo přes UPnP otevřeno {count} nové mapování "
+            "portů. Zařízení ve vaší síti požádalo router, aby ho zpřístupnil z "
+            "internetu."
+        ),
+        "summary_upnp_added_few": (
+            "Od poslední kontroly byla přes UPnP otevřena {count} nová mapování "
+            "portů. Zařízení ve vaší síti požádalo router, aby ho zpřístupnil z "
+            "internetu."
+        ),
+        "summary_upnp_added_many": (
+            "Od poslední kontroly bylo přes UPnP otevřeno {count} nových mapování "
+            "portů. Zařízení ve vaší síti požádalo router, aby ho zpřístupnil z "
+            "internetu."
+        ),
+        "summary_upnp_added_total_one": (
+            "Od poslední kontroly bylo přes UPnP otevřeno {count} nové mapování "
+            "portů (celkem otevřeno: {total}). Zařízení ve vaší síti požádalo "
+            "router, aby ho zpřístupnil z internetu."
+        ),
+        "summary_upnp_added_total_few": (
+            "Od poslední kontroly byla přes UPnP otevřena {count} nová mapování "
+            "portů (celkem otevřeno: {total}). Zařízení ve vaší síti požádalo "
+            "router, aby ho zpřístupnil z internetu."
+        ),
+        "summary_upnp_added_total_many": (
+            "Od poslední kontroly bylo přes UPnP otevřeno {count} nových mapování "
+            "portů (celkem otevřeno: {total}). Zařízení ve vaší síti požádalo "
+            "router, aby ho zpřístupnil z internetu."
+        ),
+        "summary_upnp_mappings_one": "{count} mapování",
+        "summary_upnp_mappings_few": "{count} mapování",
+        "summary_upnp_mappings_many": "{count} mapování",
+        "summary_usage_upload_ratio": (
+            "{name}: dnes zatím odesláno {current}, zhruba {times}krát víc než "
+            "obvyklých {usual} do této hodiny."
+        ),
+        "summary_usage_upload_zero": (
+            "{name}: dnes zatím odesláno {current}, přitom do této hodiny obvykle "
+            "nepřenese nic."
+        ),
+        "summary_usage_download_ratio": (
+            "{name}: dnes zatím staženo {current}, zhruba {times}krát víc než "
+            "obvyklých {usual} do této hodiny."
+        ),
+        "summary_usage_download_zero": (
+            "{name}: dnes zatím staženo {current}, přitom do této hodiny obvykle "
+            "nepřenese nic."
+        ),
+        "summary_sensitive_exposed_one": (
+            "{count} citlivá entita je zpřístupněna: {parts}.{holds}"
+        ),
+        "summary_sensitive_exposed_few": (
+            "{count} citlivé entity jsou zpřístupněny: {parts}.{holds}"
+        ),
+        "summary_sensitive_exposed_many": (
+            "{count} citlivých entit je zpřístupněno: {parts}.{holds}"
+        ),
+        "summary_sensitive_part_plain": "{ids} pro {assistant}",
+        "summary_sensitive_part_no_pin": (
+            "{ids} pro {assistant} bez PINu pro kritické akce"
+        ),
+        "summary_sensitive_part_outside_one": (
+            "{ids} pro {assistant}, kde PIN pro kritické akce nepokrývá agenta "
+            "pipeline {agents}"
+        ),
+        "summary_sensitive_part_outside_few": (
+            "{ids} pro {assistant}, kde PIN pro kritické akce nepokrývá agenty "
+            "pipeline {agents}"
+        ),
+        "summary_sensitive_part_outside_many": (
+            "{ids} pro {assistant}, kde PIN pro kritické akce nepokrývá agenty "
+            "pipeline {agents}"
+        ),
+        "summary_sensitive_part_unverified": (
+            "{ids} pro {assistant}, kde nelze ověřit pokrytí PINem pro kritické akce"
+        ),
+        "summary_sensitive_group_holds": " {group} obsahuje {members}.",
+        "summary_sensitive_relay_moves": " {relay} ovládá {members}.",
         "action_hint_high": "Naléhavé: zkontrolujte a zajistěte to hned.",
         "action_hint_medium": "Zkontrolujte brzy a zajistěte, pokud je to neobvyklé.",
         "action_hint_low": "Projděte si to, až budete mít čas.",
@@ -1407,6 +1734,121 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "summary_and_more_one": "另外 {count} 个",
         "summary_and_more_few": "另外 {count} 个",
         "summary_and_more_many": "另外 {count} 个",
+        "summary_part_separator": "；",
+        "summary_sentence": "{text}。",
+        "summary_new_admins_one": "新的管理员账户：{listed}",
+        "summary_new_admins_few": "新的管理员账户：{listed}",
+        "summary_new_admins_many": "新的管理员账户：{listed}",
+        "summary_new_tokens_one": "新的长期访问令牌：{listed}",
+        "summary_new_tokens_few": "新的长期访问令牌：{listed}",
+        "summary_new_tokens_many": "新的长期访问令牌：{listed}",
+        "summary_unknown_devices_plain_one": "网络中出现新设备：{listed}。",
+        "summary_unknown_devices_plain_few": "网络中出现新设备：{listed}。",
+        "summary_unknown_devices_plain_many": "网络中出现新设备：{listed}。",
+        "summary_unknown_devices_away_one": "无人在家时网络中出现新设备：{listed}。",
+        "summary_unknown_devices_away_few": "无人在家时网络中出现新设备：{listed}。",
+        "summary_unknown_devices_away_many": "无人在家时网络中出现新设备：{listed}。",
+        "summary_unknown_devices_night_one": "夜间网络中出现新设备：{listed}。",
+        "summary_unknown_devices_night_few": "夜间网络中出现新设备：{listed}。",
+        "summary_unknown_devices_night_many": "夜间网络中出现新设备：{listed}。",
+        "summary_radio_new_devices_plain_one": "有新的无线设备加入：{listed}。",
+        "summary_radio_new_devices_plain_few": "有新的无线设备加入：{listed}。",
+        "summary_radio_new_devices_plain_many": "有新的无线设备加入：{listed}。",
+        "summary_radio_new_devices_away_one": (
+            "无人在家时有新的无线设备加入：{listed}。"
+        ),
+        "summary_radio_new_devices_away_few": (
+            "无人在家时有新的无线设备加入：{listed}。"
+        ),
+        "summary_radio_new_devices_away_many": (
+            "无人在家时有新的无线设备加入：{listed}。"
+        ),
+        "summary_zwave_class_none": "无安全加密",
+        "summary_zwave_class_s0": "旧版 S0 安全",
+        "summary_zwave_class_item": "{name}（{label}）",
+        "summary_zwave_security_devices_one": "未使用 S2 的 Z-Wave 安全设备：{listed}",
+        "summary_zwave_security_devices_few": "未使用 S2 的 Z-Wave 安全设备：{listed}",
+        "summary_zwave_security_devices_many": "未使用 S2 的 Z-Wave 安全设备：{listed}",
+        "summary_zwave_s0_devices_one": "使用旧版 S0 安全的 Z-Wave 设备：{listed}",
+        "summary_zwave_s0_devices_few": "使用旧版 S0 安全的 Z-Wave 设备：{listed}",
+        "summary_zwave_s0_devices_many": "使用旧版 S0 安全的 Z-Wave 设备：{listed}",
+        "summary_upnp_router": "您的路由器",
+        "summary_upnp_router_named": "您的路由器（{names}）",
+        "summary_upnp_how_ssdp": "正在您的网络上广播 UPnP（Internet Gateway Device）",
+        "summary_upnp_how_integration": "正在响应 UPnP/IGD 集成",
+        "summary_upnp_how_discovery_flow": "被 Home Assistant 发现为 UPnP 网关",
+        "summary_upnp_how_eero": "在设置中开启了 UPnP",
+        "summary_upnp_enabled": (
+            "{subject}{how}。UPnP "
+            "允许您网络中的设备在未经您同意的情况下向互联网开放端口，除非路由器加以限"
+            "制。"
+        ),
+        "summary_upnp_enabled_with_mappings": "{sentence}{mappings}",
+        "summary_upnp_open_mappings_one": "目前有 {count} 个端口映射通过 UPnP 打开。",
+        "summary_upnp_open_mappings_few": "目前有 {count} 个端口映射通过 UPnP 打开。",
+        "summary_upnp_open_mappings_many": "目前有 {count} 个端口映射通过 UPnP 打开。",
+        "summary_upnp_added_one": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP "
+            "打开。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_added_few": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP "
+            "打开。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_added_many": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP "
+            "打开。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_added_total_one": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP 打开（共 {total}"
+            "处于打开状态）。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_added_total_few": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP 打开（共 {total}"
+            "处于打开状态）。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_added_total_many": (
+            "自上次检查以来，有 {count} 个新的端口映射通过 UPnP 打开（共 {total}"
+            "处于打开状态）。您网络中的某台设备请求路由器使其可从互联网访问。"
+        ),
+        "summary_upnp_mappings_one": "{count} 个映射",
+        "summary_upnp_mappings_few": "{count} 个映射",
+        "summary_upnp_mappings_many": "{count} 个映射",
+        "summary_usage_upload_ratio": (
+            "{name} 今天到目前为止已上传 {current}，约为此时段通常 {usual} 的 "
+            "{times} 倍。"
+        ),
+        "summary_usage_upload_zero": (
+            "{name} 今天到目前为止已上传 {current}，而通常到这个时间它没有任何流量。"
+        ),
+        "summary_usage_download_ratio": (
+            "{name} 今天到目前为止已下载 {current}，约为此时段通常 {usual} 的 "
+            "{times} 倍。"
+        ),
+        "summary_usage_download_zero": (
+            "{name} 今天到目前为止已下载 {current}，而通常到这个时间它没有任何流量。"
+        ),
+        "summary_sensitive_exposed_one": "{count} 个敏感实体已暴露：{parts}。{holds}",
+        "summary_sensitive_exposed_few": "{count} 个敏感实体已暴露：{parts}。{holds}",
+        "summary_sensitive_exposed_many": "{count} 个敏感实体已暴露：{parts}。{holds}",
+        "summary_sensitive_part_plain": "{ids} 暴露给 {assistant}",
+        "summary_sensitive_part_no_pin": (
+            "{ids} 暴露给 {assistant}，且未启用关键操作 PIN"
+        ),
+        "summary_sensitive_part_outside_one": (
+            "{ids} 暴露给 {assistant}，而关键操作 PIN 未覆盖管道代理 {agents}"
+        ),
+        "summary_sensitive_part_outside_few": (
+            "{ids} 暴露给 {assistant}，而关键操作 PIN 未覆盖管道代理 {agents}"
+        ),
+        "summary_sensitive_part_outside_many": (
+            "{ids} 暴露给 {assistant}，而关键操作 PIN 未覆盖管道代理 {agents}"
+        ),
+        "summary_sensitive_part_unverified": (
+            "{ids} 暴露给 {assistant}，且无法确认关键操作 PIN 的覆盖范围"
+        ),
+        "summary_sensitive_group_holds": "{group} 包含 {members}。",
+        "summary_sensitive_relay_moves": "{relay} 控制 {members}。",
         "action_hint_high": "紧急：请立即检查并确保安全。",
         "action_hint_medium": "请尽快检查；如果不是预期内的，请确保安全。",
         "action_hint_low": "方便时查看一下。",

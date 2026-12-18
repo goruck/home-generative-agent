@@ -13,6 +13,10 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.sentinel.network_inventory import (
     client_key,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    CONTEXT_KEY,
+    stored_summary,
+)
 from custom_components.home_generative_agent.sentinel.redaction import (
     client_display_name,
 )
@@ -30,10 +34,8 @@ from .network_common import (
     client_known_for,
     clients,
     is_night,
-    listed,
     make_finding,
     new_clients,
-    noun,
     trust_action,
 )
 
@@ -142,42 +144,38 @@ class NetworkUnknownDeviceJoinedRule:
         if all(c.get("hostname_trusted") for c in joined):
             severity = "low"
         count = len(joined)
-        head = f"New {noun(count, 'device')} on the network"
-        context = " while nobody is home" if away else (" at night" if night else "")
+        evidence = {"client_keys": sorted(c["key"] for c in joined)}
+        display = {
+            # Inventory keys, so the Trust button and the trust
+            # service resolve them without a registry device.
+            "device_ids": sorted(client_key(c["key"]) for c in joined),
+            "names": [describe_joined(c) for c in joined],
+            "offline": sorted(c["key"] for c in joined if not c.get("connected")),
+            "randomized_known": sorted(
+                c["key"] for c in joined if c.get("hostname_trusted")
+            ),
+            # Each client's description and tracker, and what raised
+            # the severity, so an owed replay for some of them names,
+            # cools down and excludes only those, and says why (#802).
+            ITEM_LABELS_KEY: {c["key"]: describe_joined(c) for c in joined},
+            SEEN_WHEN_KEY: (
+                "while nobody was home" if away else ("at night" if night else "")
+            ),
+            ITEM_ENTITIES_KEY: {
+                c["key"]: str(c["tracker_entity_id"])
+                for c in joined
+                if c.get("tracker_entity_id")
+            },
+            # Which sentence to say, in any language (#956).
+            CONTEXT_KEY: "away" if away else ("night" if night else ""),
+        }
         return [
             make_finding(
                 self.rule_id,
                 severity=severity,
-                evidence={"client_keys": sorted(c["key"] for c in joined)},
-                display={
-                    # Inventory keys, so the Trust button and the trust
-                    # service resolve them without a registry device.
-                    "device_ids": sorted(client_key(c["key"]) for c in joined),
-                    "names": [describe_joined(c) for c in joined],
-                    "offline": sorted(
-                        c["key"] for c in joined if not c.get("connected")
-                    ),
-                    "randomized_known": sorted(
-                        c["key"] for c in joined if c.get("hostname_trusted")
-                    ),
-                    # Each client's description and tracker, and what raised
-                    # the severity, so an owed replay for some of them names,
-                    # cools down and excludes only those, and says why (#802).
-                    ITEM_LABELS_KEY: {c["key"]: describe_joined(c) for c in joined},
-                    SEEN_WHEN_KEY: (
-                        "while nobody was home"
-                        if away
-                        else ("at night" if night else "")
-                    ),
-                    ITEM_ENTITIES_KEY: {
-                        c["key"]: str(c["tracker_entity_id"])
-                        for c in joined
-                        if c.get("tracker_entity_id")
-                    },
-                },
-                summary=(
-                    f"{head}{context}: {listed([describe_joined(c) for c in joined])}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "If you do not recognize it, block it in your router app "

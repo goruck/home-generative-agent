@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
-from .network_common import ha_security, make_finding, noun
+from .network_common import ha_security, make_finding
 
 if TYPE_CHECKING:
     from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
@@ -37,32 +40,24 @@ class HaNewAdminOrTokenRule:
         tokens = sorted(ha.get("new_long_lived_tokens") or [])
         if not admins and not tokens:
             return []
-        parts: list[str] = []
         actions: list[str] = []
         if admins:
-            parts.append(
-                f"new administrator {noun(len(admins), 'account')}: {', '.join(admins)}"
-            )
             actions.append(
                 "If you did not create this administrator, remove the account "
                 "under Settings > People and change your passwords"
             )
         if tokens:
-            parts.append(
-                f"new long-lived access {noun(len(tokens), 'token')}: "
-                f"{', '.join(tokens)}"
-            )
             actions.append(
                 "If you did not create this token, revoke it from your profile "
                 "page under Security > Long-lived access tokens"
             )
-        summary = "; ".join(parts)
+        evidence = {"new_admin_users": admins, "new_long_lived_tokens": tokens}
         return [
             make_finding(
                 self.rule_id,
                 severity="high",
-                evidence={"new_admin_users": admins, "new_long_lived_tokens": tokens},
-                summary=summary[0].upper() + summary[1:] + ".",
+                evidence=evidence,
+                summary=stored_summary(self.rule_id, evidence, {}),
                 suggested_actions=actions,
             )
         ]

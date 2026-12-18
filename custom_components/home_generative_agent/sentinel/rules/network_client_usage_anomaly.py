@@ -14,6 +14,9 @@ from custom_components.home_generative_agent.const import (
 from custom_components.home_generative_agent.sentinel.baseline import (
     METRIC_HOURLY_PREFIX,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import (
     CAP_CLIENT_DATA_DAY,
     CAP_CLIENTS,
@@ -116,18 +119,6 @@ def usage_coverage(
     return covered, reporting
 
 
-def human_bytes(count: float) -> str:
-    """Return ``count`` bytes as "3.2 GB" / "800 MB" / "12 kB"."""
-    value = float(count)
-    for unit in ("B", "kB", "MB", "GB", "TB"):
-        if value < 1000 or unit == "TB":  # noqa: PLR2004
-            break
-        value /= 1000
-    if unit == "B":
-        return f"{int(value)} B"
-    return f"{value:.1f} {unit}" if value < 10 else f"{value:.0f} {unit}"  # noqa: PLR2004
-
-
 class NetworkClientUsageAnomalyRule:
     """
     A connected client whose traffic so far today is far above its usual.
@@ -209,16 +200,18 @@ class NetworkClientUsageAnomalyRule:
     ) -> AnomalyFinding:
         key = str(client["key"])
         severity: Severity = "medium" if direction == "upload" else "low"
+        evidence = {"client_key": key, "direction": direction}
+        display = {
+            "name": describe_client(client),
+            "today_bytes": int(current),
+            "usual_bytes": int(usual),
+        }
         return make_finding(
             self.rule_id,
             severity=severity,
-            evidence={"client_key": key, "direction": direction},
-            display={
-                "name": describe_client(client),
-                "today_bytes": int(current),
-                "usual_bytes": int(usual),
-            },
-            summary=f"{self._describe(client, direction, current, usual)}.",
+            evidence=evidence,
+            display=display,
+            summary=stored_summary(self.rule_id, evidence, display),
             suggested_actions=[
                 (
                     "If you do not expect this, check what the device is doing "
@@ -237,21 +230,4 @@ class NetworkClientUsageAnomalyRule:
                     else []
                 ),
             ],
-        )
-
-    @staticmethod
-    def _describe(
-        client: Mapping[str, Any], direction: str, current: float, usual: float
-    ) -> str:
-        verb = "uploaded" if direction == "upload" else "downloaded"
-        if usual <= 0:
-            return (
-                f"{describe_client(client)} has {verb} {human_bytes(current)} so far "
-                "today, when it usually has moved nothing by this hour"
-            )
-        ratio = current / usual
-        times = f"{ratio:.1f}" if ratio < 10 else f"{ratio:.0f}"  # noqa: PLR2004
-        return (
-            f"{describe_client(client)} has {verb} {human_bytes(current)} so far "
-            f"today, about {times}x its usual {human_bytes(usual)} by this hour"
         )

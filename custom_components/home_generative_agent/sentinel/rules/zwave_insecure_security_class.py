@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import radio_cap
 
 from .network_common import (
     POSTURE_COOLDOWN_MINUTES,
-    listed,
     make_finding,
-    noun,
     radio,
 )
 
@@ -22,8 +23,6 @@ if TYPE_CHECKING:
     from custom_components.home_generative_agent.snapshot.schema import (
         FullStateSnapshot,
     )
-
-_CLASS_LABELS = {"none": "no security", "s0": "legacy S0 security"}
 
 
 class ZwaveInsecureSecurityClassRule:
@@ -58,25 +57,19 @@ class ZwaveInsecureSecurityClassRule:
         if not security and not other:
             return []
         severity: Severity = "high" if security else "low"
-        parts: list[str] = []
-        if security:
-            parts.append(
-                f"Z-Wave security {noun(len(security), 'device')} without S2: "
-                + listed([f"{n} ({_CLASS_LABELS[c]})" for n, _, c in sorted(security)])
-            )
-        if other:
-            parts.append(
-                f"Z-Wave {noun(len(other), 'device')} on legacy S0 security: "
-                + listed([n for n, _, _ in sorted(other)])
-            )
+        evidence = {"devices": {d: c for _, d, c in sorted(security + other)}}
+        # Names are display: they pick no id, only the sentence (#956).
+        display = {
+            "security_devices": [[n, c] for n, _, c in sorted(security)],
+            "s0_devices": [n for n, _, _ in sorted(other)],
+        }
         return [
             make_finding(
                 self.rule_id,
                 severity=severity,
-                evidence={
-                    "devices": {d: c for _, d, c in sorted(security + other)},
-                },
-                summary="; ".join(parts) + ".",
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Exclude the device and include it again with S2 security "
