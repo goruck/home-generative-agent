@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
 from .network_common import (
@@ -11,7 +14,6 @@ from .network_common import (
     anyone_home,
     ha_security,
     make_finding,
-    plural,
 )
 
 if TYPE_CHECKING:
@@ -68,27 +70,19 @@ class NetworkUnconfiguredDiscoveredDeviceRule:
             return []
         away = not anyone_home(snapshot)
         cameras = sorted({h for h, _, _ in items if h in CAMERA_HANDLERS})
-        listed = ", ".join(
-            f"{title or handler} ({handler} via {source})"
-            for handler, source, title in items
-        )
+        evidence = {
+            "devices": [{"handler": h, "source": s, "title": t} for h, s, t in items],
+            "camera_handlers": cameras,
+        }
+        display = {"anyone_home": not away}
         return [
             make_finding(
                 self.rule_id,
                 severity="medium" if (cameras and away) else "low",
                 confidence=0.7,
-                evidence={
-                    "devices": [
-                        {"handler": h, "source": s, "title": t} for h, s, t in items
-                    ],
-                    "camera_handlers": cameras,
-                },
-                display={"anyone_home": not away},
-                summary=(
-                    "Home Assistant discovered "
-                    f"{plural(len(items), 'unconfigured device')} "
-                    f"on your network: {listed}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Configure them under Settings > Devices & services if they "

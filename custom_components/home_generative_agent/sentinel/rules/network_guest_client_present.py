@@ -10,6 +10,9 @@ from homeassistant.util import dt as dt_util
 from custom_components.home_generative_agent.sentinel.network_inventory import (
     client_key,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import (
     CAP_CLIENTS,
     CAP_GUEST_CLIENTS,
@@ -21,10 +24,8 @@ from .network_common import (
     client_excluded,
     client_known_for,
     clients,
-    listed,
     make_finding,
     nobody_home_for_sure,
-    plural,
     trust_action,
 )
 from .network_unknown_device_joined import describe_client
@@ -131,25 +132,21 @@ class NetworkGuestClientPresentRule:
         trust_hint = trust_action(
             count, "Tap Trust device if it belongs to a guest you expect"
         )
+        evidence = {"client_keys": [c["key"] for c in guests]}
+        display = {
+            # Inventory keys, so the Trust button resolves them; in the same
+            # order as ``names``.
+            "device_ids": [client_key(c["key"]) for c in guests],
+            "names": names,
+            "randomized_known": [c["key"] for c in guests if c.get("hostname_trusted")],
+        }
         return [
             make_finding(
                 self.rule_id,
                 severity="medium",
-                evidence={"client_keys": [c["key"] for c in guests]},
-                display={
-                    # Inventory keys, so the Trust button resolves them; in
-                    # the same order as ``names``.
-                    "device_ids": [client_key(c["key"]) for c in guests],
-                    "names": names,
-                    "randomized_known": [
-                        c["key"] for c in guests if c.get("hostname_trusted")
-                    ],
-                },
-                summary=(
-                    f"{plural(count, 'guest Wi-Fi device')} you have not trusted "
-                    f"{'is' if count == 1 else 'are'} connected while nobody is "
-                    f"home: {listed(names)}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "If you do not recognize it, change the guest Wi-Fi "

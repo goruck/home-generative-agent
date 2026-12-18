@@ -72,6 +72,12 @@ from custom_components.home_generative_agent.sentinel.models import (
     subject_entity,
     trust_device_ids,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    RENDERERS as LIST_SUMMARY_TYPES,
+)
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    render as render_list_summary,
+)
 from custom_components.home_generative_agent.sentinel.notifier_messages import (
     notif_language,
     notif_msg,
@@ -2080,7 +2086,7 @@ def _away_flag(finding: AnomalyFinding) -> bool | None:
     return away if isinstance(away, bool) else None
 
 
-def _localized_network_summary(  # noqa: PLR0911
+def _localized_network_summary(  # noqa: PLR0911, PLR0912
     finding: AnomalyFinding, hass: HomeAssistant | None
 ) -> str | None:
     """
@@ -2103,6 +2109,8 @@ def _localized_network_summary(  # noqa: PLR0911
         return None
     if ftype == "security_device_unavailable":
         return _security_device_summary(finding, hass)
+    if ftype in LIST_SUMMARY_TYPES:
+        return render_list_summary(ftype, ev, hass)
     if ftype in _FIXED_NETWORK_SUMMARY_KEYS:
         return notif_msg(hass, _FIXED_NETWORK_SUMMARY_KEYS[ftype])
     if ftype == "ha_http_proxy_misconfigured":

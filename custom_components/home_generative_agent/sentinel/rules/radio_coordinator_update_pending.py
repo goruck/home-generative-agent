@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import radio_cap
 
 from .network_common import (
     POSTURE_COOLDOWN_MINUTES,
     make_finding,
-    plural,
     radio_posture,
 )
 
@@ -49,29 +51,28 @@ class RadioCoordinatorUpdatePendingRule:
         by_id = {
             e["entity_id"]: e for e in snapshot["entities"] if e["entity_id"] in ids
         }
-        parts = []
         versions: dict[str, dict[str, str | None]] = {}
+        names: dict[str, str] = {}
         for entity_id in ids:
             entity = by_id.get(entity_id)
             attrs = entity["attributes"] if entity else {}
-            name = (entity["friendly_name"] if entity else None) or entity_id
-            installed = attrs.get("installed_version")
-            latest = attrs.get("latest_version")
-            versions[entity_id] = {"installed": installed, "latest": latest}
-            parts.append(
-                f"{name} ({installed} -> {latest})" if installed and latest else name
-            )
+            names[entity_id] = (
+                entity["friendly_name"] if entity else None
+            ) or entity_id
+            versions[entity_id] = {
+                "installed": attrs.get("installed_version"),
+                "latest": attrs.get("latest_version"),
+            }
+        evidence = {"entity_ids": ids}
+        display = {"versions": versions, "names": names}
         return [
             make_finding(
                 self.rule_id,
                 severity="medium",
                 triggering_entities=ids,
-                evidence={"entity_ids": ids},
-                display={"versions": versions},
-                summary=(
-                    f"Radio coordinator or proxy firmware "
-                    f"{plural(len(ids), 'update')} available: {', '.join(parts)}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Install the update from Settings > System > Updates; keep "
