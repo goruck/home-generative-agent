@@ -3439,6 +3439,12 @@ async def _append_included_tools(
     fail-open (``live_tool_ids`` is None) ``_get_tool_by_name`` reads the raw
     index, which is never pruned on exclusion — and a security control must
     not depend on an optional filter being wired.
+
+    The check runs twice: on the stored name, to skip the fetch, and on the
+    fetched tool's own name. A stored bare ``HassTurnOff`` resolves by base
+    name to ``intent__HassTurnOff``, and an exclusion stored under that
+    namespaced name does not match the bare one (``is_tool_excluded`` never
+    strips a namespaced exclusion).
     """
     opts = config.get("configurable", {}).get("options", {})
     allowed_api_ids = _get_allowed_api_ids(config)
@@ -3499,9 +3505,17 @@ async def _append_included_tools(
                 api_id,
             )
             continue
-        all_candidates.append(fetched)
+        if is_tool_excluded(fetched["name"], excluded_names.get(fetched["api_id"], ())):
+            continue
+        # Record the fetched name too: with ``HassTurnOff`` and
+        # ``intent__HassTurnOff`` both ticked, both resolve to the same tool.
+        fetched_key = (fetched["api_id"], fetched["name"])
+        if fetched_key not in bound:
+            all_candidates.append(fetched)
         bound_api_by_name[name] = api_id
         bound.add((api_id, name))
+        bound_api_by_name[fetched["name"]] = fetched["api_id"]
+        bound.add(fetched_key)
     return all_candidates
 
 

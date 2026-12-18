@@ -24,6 +24,8 @@ from homeassistant.helpers import llm
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.home_generative_agent.agent.graph import (
+    RawTool,
+    _append_included_tools,
     _retrieve_tools,
     _tool_lookup_targets,
 )
@@ -1459,3 +1461,88 @@ async def test_corrupt_index_row_for_inclusion_does_not_kill_the_turn() -> None:
 
     assert "web_search" not in result["tool_routing_map"]
     assert "HassBroadcast" in result["tool_routing_map"]
+
+
+def _raw_tool(name: str, api_id: str = "assist") -> RawTool:
+    return RawTool(
+        name=name,
+        api_id=api_id,
+        description=f"{name} description",
+        parameters="{}",
+        is_actuation=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_bare_inclusion_resolving_to_an_excluded_namespaced_tool_stays_unbound() -> (
+    None
+):
+    """
+    The exclusion is checked against the fetched tool's name, not only the stored one.
+
+    A stored bare ``HassTurnOff`` resolves by base name to
+    ``intent__HassTurnOff``; an exclusion of the namespaced name does not match
+    the bare one. With the live filter off and a fallback set that was not
+    stripped of exclusions, only the post-fetch check keeps it out.
+    """
+    store = _store([], {})
+    config = _config(
+        options={
+            "llm_hass_api": ["assist"],
+            CONF_TOOL_INCLUSIONS: {"assist": ["HassTurnOff"]},
+            CONF_TOOL_EXCLUSIONS: {"assist": ["intent__HassTurnOff"]},
+        },
+        live=None,
+    )
+
+    with patch(
+        "custom_components.home_generative_agent.agent.graph._get_fallback_tools",
+        return_value=[_raw_tool("intent__HassTurnOff")],
+    ):
+        result = await _append_included_tools([], store, config, None)
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_bare_and_namespaced_inclusion_of_one_tool_fetch_it_once() -> None:
+    """Ticking ``HassTurnOff`` beside ``intent__HassTurnOff`` binds one copy, one fetch."""
+    store = _store(
+        [], {"assist::intent__HassTurnOff": _index_row("intent__HassTurnOff", "assist")}
+    )
+    config = _config(
+        options={
+            "llm_hass_api": ["assist"],
+            CONF_TOOL_INCLUSIONS: {"assist": ["HassTurnOff", "intent__HassTurnOff"]},
+        },
+        live={"assist": ["intent__HassTurnOff"]},
+    )
+
+    result = await _append_included_tools(
+        [], store, config, {("assist", "intent__HassTurnOff")}
+    )
+
+    assert [t["name"] for t in result] == ["intent__HassTurnOff"]
+    fetched_keys = [str(c.kwargs.get("key", "")) for c in store.aget.call_args_list]
+    assert fetched_keys.count("assist::intent__HassTurnOff") == 1
+
+
+@pytest.mark.asyncio
+async def test_included_tool_already_bound_by_rag_is_not_appended_again() -> None:
+    """An inclusion RAG already selected under its exact name is left as is."""
+    store = _store([], {})
+    config = _config(
+        options={
+            "llm_hass_api": ["assist"],
+            CONF_TOOL_INCLUSIONS: {"assist": ["intent__HassTurnOff"]},
+        },
+        live={"assist": ["intent__HassTurnOff"]},
+    )
+    existing = [_raw_tool("intent__HassTurnOff")]
+
+    result = await _append_included_tools(
+        existing, store, config, {("assist", "intent__HassTurnOff")}
+    )
+
+    assert [t["name"] for t in result] == ["intent__HassTurnOff"]
+    store.aget.assert_not_called()
