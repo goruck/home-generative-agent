@@ -224,7 +224,9 @@ def test_thin_frames_spreads_evenly_first_and_last() -> None:
 def test_thin_frames_edges() -> None:
     assert thin_frames([], 8) == []
     assert thin_frames([1, 2, 3], 0) == []
-    assert thin_frames([1, 2, 3], 1) == [(0, 1)]
+    assert thin_frames([1, 2, 3], 1) == [(1, 2)]
+    assert thin_frames([1, 2, 3, 4], 1) == [(1, 2)]
+    assert thin_frames([7], 1) == [(0, 7)]
 
 
 def test_ffmpeg_binary_prefers_ha_manager(hass: MagicMock) -> None:

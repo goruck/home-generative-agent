@@ -416,7 +416,9 @@ def thin_frames[T](
     Keep at most ``max_frames`` evenly spaced frames, first and last included.
 
     Returns ``(index, frame)`` pairs so the caller can keep each frame's
-    position in the clip (its second, at 1 fps) for timestamping.
+    position in the clip (its second, at 1 fps) for timestamping. A single
+    frame is the middle one: the clip's first second often comes before the
+    subject is in view (#1074 made a cap of 1 configurable).
     """
     if max_frames <= 0 or not frames:
         return []
@@ -424,7 +426,8 @@ def thin_frames[T](
     if n <= max_frames:
         return list(enumerate(frames))
     if max_frames == 1:
-        return [(0, frames[0])]
+        middle = (n - 1) // 2
+        return [(middle, frames[middle])]
     step = (n - 1) / (max_frames - 1)
     indices = sorted({round(i * step) for i in range(max_frames)})
     return [(i, frames[i]) for i in indices]
