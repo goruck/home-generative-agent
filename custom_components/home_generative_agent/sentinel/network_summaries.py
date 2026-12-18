@@ -521,7 +521,7 @@ def render(
         return None
     try:
         return renderer(evidence, hass)
-    except (TypeError, ValueError, AttributeError, KeyError):
+    except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
         return None
 
 

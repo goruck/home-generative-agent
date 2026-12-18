@@ -987,6 +987,15 @@ def test_presence_context_stays_out_of_the_anomaly_id() -> None:
             {"name": "TV", "direction": "sideways", "today_bytes": 1, "usual_bytes": 1},
         ),
         (
+            "network_client_usage_anomaly",
+            {
+                "name": "TV",
+                "direction": "upload",
+                "today_bytes": 10**400,
+                "usual_bytes": 1,
+            },
+        ),
+        (
             "ha_sensitive_entity_exposed_without_pin",
             {
                 "exposures": {"conversation": ["lock.a"]},
