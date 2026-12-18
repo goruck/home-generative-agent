@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
 from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
@@ -49,19 +52,13 @@ class HaHttpProxyMisconfiguredRule:
         if not ban_enabled:
             reason = "ip_ban_disabled"
             severity: Severity = "medium"
-            summary = (
-                "IP banning after failed logins is disabled, so repeated "
-                "password guesses are never blocked."
-            )
+            summary = notif_msg(None, "summary_ha_ip_ban_disabled")
         else:
             # Home Assistant's shipped default: banning is on but no
             # login_attempts_threshold is set, so a ban never triggers.
             reason = "no_login_threshold"
             severity = "low"
-            summary = (
-                "No login-attempt threshold is configured, so IP banning "
-                "never triggers after failed logins."
-            )
+            summary = notif_msg(None, "summary_ha_no_login_threshold")
         return [
             make_finding(
                 self.rule_id,

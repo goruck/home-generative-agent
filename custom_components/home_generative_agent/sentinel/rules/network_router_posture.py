@@ -29,9 +29,13 @@ from typing import TYPE_CHECKING
 from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_NETWORK_GUEST_IDLE_DAYS,
 )
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+    notif_plural_category,
+)
 from custom_components.home_generative_agent.snapshot.network import posture_cap
 
-from .network_common import POSTURE_COOLDOWN_MINUTES, make_finding, plural, posture
+from .network_common import POSTURE_COOLDOWN_MINUTES, make_finding, posture
 
 if TYPE_CHECKING:
     from typing import Any
@@ -83,9 +87,10 @@ class NetworkGuestNetworkIdleRule:
                 severity="low",
                 evidence={"guest_network_idle": True},
                 display={"idle_days": idle, "threshold_days": self._idle_days},
-                summary=(
-                    "Your guest Wi-Fi network is on and no guest has connected for "
-                    f"{plural(idle, 'day')}. A network nobody uses is one more way in."
+                summary=notif_msg(
+                    None,
+                    f"summary_network_guest_network_idle_{notif_plural_category(idle)}",
+                    days=idle,
                 ),
                 suggested_actions=[
                     "Turn the guest network off in your router app until you need it",
@@ -115,10 +120,7 @@ class NetworkWpa3DisabledRule:
                 severity="low",
                 evidence={"wpa3_enabled": False},
                 display={},
-                summary=(
-                    "WPA3 is turned off on your Wi-Fi network, so devices connect with "
-                    "the older WPA2 protection. WPA3 resists password guessing better."
-                ),
+                summary=notif_msg(None, "summary_network_wpa3_disabled"),
                 suggested_actions=[
                     (
                         "Turn on WPA3 in your router app if your devices support it; "
@@ -143,12 +145,12 @@ class NetworkProtectionDisabledRule:
         if section.get("malware_blocking_enabled") is not False:
             return []
         ad_blocking = section.get("ad_blocking_enabled")
-        summary = (
-            "Your router's malware and threat blocking is turned off, so devices "
-            "on your network are not stopped from reaching known malicious sites."
+        summary = notif_msg(
+            None,
+            "summary_network_protection_and_ads_disabled"
+            if ad_blocking is False
+            else "summary_network_protection_disabled",
         )
-        if ad_blocking is False:
-            summary += " Ad blocking is off as well."
         entities = _source_entity(section, "malware_blocking_enabled")
         return [
             make_finding(
@@ -182,11 +184,7 @@ class NetworkDdnsEnabledRule:
                 severity="low",
                 evidence={"ddns_enabled": True},
                 display={},
-                summary=(
-                    "Dynamic DNS is on at your router, so your home network can be "
-                    "found from the internet by a fixed name even when its address "
-                    "changes. That is useful for remote access and unneeded otherwise."
-                ),
+                summary=notif_msg(None, "summary_network_ddns_enabled"),
                 suggested_actions=[
                     (
                         "Keep it if you use it for remote access or a VPN; otherwise "

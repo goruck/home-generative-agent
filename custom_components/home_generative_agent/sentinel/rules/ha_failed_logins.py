@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import (
     LOGIN_NOTIFICATION_ID,
     ha_cap,
@@ -34,10 +37,7 @@ class HaFailedLoginsRule:
                 self.rule_id,
                 severity="medium",
                 evidence={"notification_id": LOGIN_NOTIFICATION_ID},
-                summary=(
-                    "Home Assistant recorded failed login attempts; see the "
-                    "'Login attempt failed' notification for the source address."
-                ),
+                summary=notif_msg(None, "summary_ha_failed_logins"),
                 suggested_actions=[
                     (
                         "Check the address in the notification; if it is not yours, "

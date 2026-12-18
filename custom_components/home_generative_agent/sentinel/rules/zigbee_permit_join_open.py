@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import radio_cap
 
 from .network_common import anyone_home, make_finding, radio_posture
@@ -52,16 +55,20 @@ class ZigbeePermitJoinOpenRule:
         if not ids:
             return []
         away = not anyone_home(snapshot)
-        context = " while nobody is home" if away else ""
         return [
             make_finding(
                 self.rule_id,
                 severity="high" if away else "medium",
                 triggering_entities=ids,
                 evidence={"entity_ids": ids},
-                summary=(
-                    f"Zigbee2MQTT is accepting new devices{context} "
-                    f"(permit join is on: {', '.join(ids)})."
+                # Presence is display-only: it picks the sentence, not the id.
+                display={"nobody_home": away},
+                summary=notif_msg(
+                    None,
+                    "summary_zigbee_permit_join_open_away"
+                    if away
+                    else "summary_zigbee_permit_join_open",
+                    ids=", ".join(ids),
                 ),
                 suggested_actions=[
                     "Turn off permit join unless you are pairing a device right now"
