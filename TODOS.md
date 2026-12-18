@@ -665,19 +665,6 @@ v3.41.1 rather than deferred; see the TODO above.
 
 ---
 
-### Streaming path skips the post-processing the ainvoke path applies
-
-**What:** `_async_run_invoke` runs the final text through `_fix_entity_ids_in_text`, and through `_maybe_fix_dashboard_entities` + `_convert_schema_json_to_yaml` when `schema_first_yaml` is on. `_async_run_astream` applies none of these — the deltas go to `chat_log` raw.
-
-**Why:** The two paths return different text for the same model output, so entity-ID repair and YAML conversion are silently unavailable to every streaming user. Noted while fixing #628 (the same streamed-vs-state divergence, from the other direction).
-
-**How to apply:** Post-processing cannot run per-delta without breaking incremental rendering. Either apply it to the committed `AssistantContent` after the stream flushes (and accept one corrected re-commit), or move the repair upstream into `_call_model` so both paths inherit it — the latter also keeps the graph-state and streamed copies identical.
-
-**Effort:** M
-**Priority:** P2
-
----
-
 ### An intent script named like another tool holds that tool
 
 **What:** `intent_script_handlers` (`agent/indirect_pin.py`) compares every `__`-suffix of a tool name with every intent script's name and slug, so an intent script named like an action (`turn_on`) whose own action is critical holds every `<domain>__turn_on` tool call too.

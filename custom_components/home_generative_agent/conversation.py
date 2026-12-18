@@ -147,7 +147,6 @@ from .const import (
 )
 from .core.conversation_helpers import (
     _convert_schema_json_to_yaml,
-    _fix_entity_ids_in_text,
     _is_dashboard_request,
     _maybe_fix_dashboard_entities,
 )
@@ -2202,13 +2201,12 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         # Post-process the final LLM text (entity ID resolution, YAML conversion).
         final_content = new_messages[-1].content
         if isinstance(final_content, str):
+            # Only schema-first YAML turns come here; every other turn streams.
             if options.get(CONF_SCHEMA_FIRST_YAML, False):
                 final_content = _maybe_fix_dashboard_entities(final_content, hass)
                 final_content = _convert_schema_json_to_yaml(
                     final_content, enabled=True
                 )
-            else:
-                final_content = _fix_entity_ids_in_text(final_content, hass)
             _LOGGER.debug("Final response content: %s", final_content)
 
         # Replace the final AIMessage content with the post-processed text so

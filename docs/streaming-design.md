@@ -26,6 +26,9 @@ architecture HA designed for — HGA has been the odd one out since 2026.4.0.
 - All ToolInputs must use `external=True` — LangGraph executes tools, not HA.
 - Post-processing (`_fix_entity_ids_in_text`) cannot be applied to a committed stream.
   Dropped for streaming path in this PR; relocate to graph as a follow-up.
+  *(Later: not relocated. With streaming the default, the repair no longer ran on
+  any reply, and it rewrote service names and unknown entities into existing
+  ones (`switch.toggle` → `switch.tv`), so it was removed instead.)*
 
 ## Premises
 
