@@ -233,6 +233,14 @@ _KNOWN_TYPE_LABELS = {
     "unavailable_sensors_while_home": "Sensor unavailable while home",
     "unknown_person_camera_no_home": "Unknown person on camera while away",
     "unknown_person_camera_when_home": "Unknown person on camera while home",
+    "unknown_person_camera_night_home": (
+        "Unknown person on camera at night while home"
+    ),
+    "camera_missing_snapshot_night_home": (
+        "Camera without a snapshot at night while home"
+    ),
+    "phone_battery_low_at_night_home": "Phone battery low at night while home",
+    "vehicle_detected_near_camera_home": "Vehicle on camera while home",
     "unlocked_lock_when_home": "Door lock unlocked while home",
     "unlocked_lock_while_away": "Door lock unlocked while away",
 }

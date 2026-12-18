@@ -372,7 +372,7 @@ class SentinelNotifier:
             if line:
                 mobile_msg = f"{mobile_msg}\n{line}"
                 persistent_msg = f"{persistent_msg}\n\n{escape_markdown(line)}"
-        actions = _build_actions(finding, acted=acted)
+        actions = _build_actions(finding, acted=acted, hass=self._hass)
 
         # Per-area routing.
         target_service = _resolve_notify_service(finding, snapshot, self._options)
@@ -831,11 +831,14 @@ class SentinelNotifier:
                 "actions": [
                     {
                         "action": confirm_action,
-                        "title": "Confirm",
+                        "title": notif_msg(self._hass, "action_confirm"),
                         # It mutes the alert for good: as Execute.
                         "authenticationRequired": True,
                     },
-                    {"action": cancel_action, "title": "Cancel"},
+                    {
+                        "action": cancel_action,
+                        "title": notif_msg(self._hass, "action_cancel"),
+                    },
                 ],
                 "tag": f"hga_sentinel_snooze_{finding.anomaly_id[:32]}",
             },
@@ -852,7 +855,10 @@ class SentinelNotifier:
 
 
 def _build_actions(
-    finding: AnomalyFinding, *, acted: bool = False
+    finding: AnomalyFinding,
+    *,
+    acted: bool = False,
+    hass: HomeAssistant | None = None,
 ) -> list[dict[str, Any]]:
     """
     Build mobile action buttons for *finding*.
@@ -869,7 +875,7 @@ def _build_actions(
         actions.append(
             {
                 "action": f"{ACTION_PREFIX}{ACT_TRUST}_{finding.anomaly_id}",
-                "title": "Trust device",
+                "title": notif_msg(hass, "action_trust_device"),
                 # It mutes alerts about the device for good: as Execute.
                 "authenticationRequired": True,
             }
@@ -882,14 +888,14 @@ def _build_actions(
             actions.append(
                 {
                     "action": f"{ACTION_PREFIX}handoff_{finding.anomaly_id}",
-                    "title": "Ask Agent",
+                    "title": notif_msg(hass, "action_ask_agent"),
                 }
             )
         elif "arm_alarm" in finding.suggested_actions:
             actions.append(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
-                    "title": "Arm Alarm",
+                    "title": notif_msg(hass, "action_arm_alarm"),
                     # iOS asks for Face ID or the passcode first: the tap
                     # acts, so a locked phone must not do it (#831 review).
                     "authenticationRequired": True,
@@ -899,7 +905,7 @@ def _build_actions(
             actions.append(
                 {
                     "action": f"{ACTION_PREFIX}execute_{finding.anomaly_id}",
-                    "title": "Execute",
+                    "title": notif_msg(hass, "action_execute"),
                     # iOS asks for Face ID or the passcode first: the tap
                     # acts, so a locked phone must not do it (#831 review).
                     "authenticationRequired": True,
@@ -912,7 +918,7 @@ def _build_actions(
             actions.append(
                 {
                     "action": f"{ACTION_PREFIX}{ACT_UNDO}_{finding.anomaly_id}",
-                    "title": "Undo",
+                    "title": notif_msg(hass, "action_undo"),
                     # iOS asks for Face ID or the passcode first: the tap
                     # acts, so a locked phone must not do it (#831 review).
                     "authenticationRequired": True,
@@ -922,7 +928,7 @@ def _build_actions(
     actions.append(
         {
             "action": f"{ACTION_PREFIX}dismiss_{finding.anomaly_id}",
-            "title": "False Alarm",
+            "title": notif_msg(hass, "action_false_alarm"),
         }
     )
     if finding.evidence.get(SEEN_WHILE_SILENCED):
@@ -934,11 +940,11 @@ def _build_actions(
         [
             {
                 "action": f"{ACTION_PREFIX}{ACT_SNOOZE_24H}_{finding.anomaly_id}",
-                "title": "Snooze 24 h",
+                "title": notif_msg(hass, "action_snooze_24h"),
             },
             {
                 "action": f"{ACTION_PREFIX}{ACT_SNOOZE_ALWAYS}_{finding.anomaly_id}",
-                "title": "Snooze Always",
+                "title": notif_msg(hass, "action_snooze_always"),
             },
         ]
     )
@@ -1105,6 +1111,10 @@ _KNOWN_TYPE_LABEL_KEYS = {
     "unavailable_sensors_while_home": "type_unavailable_sensors_while_home",
     "unknown_person_camera_no_home": "type_unknown_person_camera_no_home",
     "unknown_person_camera_when_home": "type_unknown_person_camera_when_home",
+    "unknown_person_camera_night_home": "type_unknown_person_camera_night_home",
+    "camera_missing_snapshot_night_home": "type_camera_missing_snapshot_night_home",
+    "phone_battery_low_at_night_home": "type_phone_battery_low_at_night_home",
+    "vehicle_detected_near_camera_home": "type_vehicle_detected_near_camera_home",
     "unlocked_lock_when_home": "type_unlocked_lock_when_home",
     "unlocked_lock_while_away": "type_unlocked_lock_while_away",
 }

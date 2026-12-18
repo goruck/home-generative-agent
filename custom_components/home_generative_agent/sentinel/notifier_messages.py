@@ -5,7 +5,8 @@ Covers titles, subtitles, type labels, and the batch/digest/snooze
 summary strings -- these are the pieces of a Sentinel notification
 that are *not* LLM output: severity titles ("Security Alert"), finding-type labels
 ("Open entry while away"), subtitle templates, the burst-batch summary,
-the daily digest, and the permanent-snooze confirmation prompt. They
+the daily digest, the permanent-snooze confirmation prompt, and the
+actionable notification button titles. They
 are built directly in ``notifier.py`` as Python string literals and
 never pass through ``strings.json`` / ``translations/*.json`` (see
 discussion on #523 / #531).
@@ -223,6 +224,28 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "severity_word_high": "high",
         "severity_word_medium": "medium",
         "severity_word_low": "low",
+        # Notification button titles (#965). The action id carries the
+        # meaning; the title is only what the phone shows.
+        "action_confirm": "Confirm",
+        "action_cancel": "Cancel",
+        "action_trust_device": "Trust device",
+        "action_ask_agent": "Ask Agent",
+        "action_arm_alarm": "Arm Alarm",
+        "action_execute": "Execute",
+        "action_undo": "Undo",
+        "action_false_alarm": "False Alarm",
+        "action_snooze_24h": "Snooze 24 h",
+        "action_snooze_always": "Snooze Always",
+        "type_camera_missing_snapshot_night_home": (
+            "Camera without a snapshot at night while home"
+        ),
+        "type_phone_battery_low_at_night_home": (
+            "Phone battery low at night while home"
+        ),
+        "type_vehicle_detected_near_camera_home": ("Vehicle on camera while home"),
+        "type_unknown_person_camera_night_home": (
+            "Unknown person on camera at night while home"
+        ),
         "snooze_confirm_title": "Confirm permanent snooze",
         "snooze_confirm_message": (
             "Permanently suppress '{friendly}' alerts? "
@@ -525,6 +548,26 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "severity_word_high": "vysoká",
         "severity_word_medium": "střední",
         "severity_word_low": "nízká",
+        "action_confirm": "Potvrdit",
+        "action_cancel": "Zrušit",
+        "action_trust_device": "Důvěřovat zařízení",
+        "action_ask_agent": "Zeptat se agenta",
+        "action_arm_alarm": "Zastřežit alarm",
+        "action_execute": "Provést",
+        "action_undo": "Vrátit zpět",
+        "action_false_alarm": "Planý poplach",
+        "action_snooze_24h": "Ztlumit na 24 h",
+        "action_snooze_always": "Ztlumit trvale",
+        "type_camera_missing_snapshot_night_home": (
+            "Kamera bez snímku v noci v přítomnosti"
+        ),
+        "type_phone_battery_low_at_night_home": (
+            "Slabá baterie telefonu v noci v přítomnosti"
+        ),
+        "type_vehicle_detected_near_camera_home": ("Vozidlo na kameře v přítomnosti"),
+        "type_unknown_person_camera_night_home": (
+            "Neznámá osoba na kameře v noci v přítomnosti"
+        ),
         "snooze_confirm_title": "Potvrdit trvalé ztlumení",
         "snooze_confirm_message": (
             "Trvale potlačit upozornění typu '{friendly}'? "
@@ -786,6 +829,20 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "severity_word_high": "高",
         "severity_word_medium": "中",
         "severity_word_low": "低",
+        "action_confirm": "确认",
+        "action_cancel": "取消",
+        "action_trust_device": "信任设备",
+        "action_ask_agent": "询问助手",
+        "action_arm_alarm": "布防",
+        "action_execute": "执行",
+        "action_undo": "撤销",
+        "action_false_alarm": "误报",
+        "action_snooze_24h": "24 小时内不提醒",
+        "action_snooze_always": "不再提醒",
+        "type_camera_missing_snapshot_night_home": "在家时夜间摄像头无快照",
+        "type_phone_battery_low_at_night_home": "在家时夜间手机电量低",
+        "type_vehicle_detected_near_camera_home": "在家时摄像头拍到车辆",
+        "type_unknown_person_camera_night_home": "在家时夜间摄像头拍到陌生人",
         "snooze_confirm_title": "确认不再提醒",
         "snooze_confirm_message": "以后不再提醒“{friendly}”？之后只能在设置中撤销。",
         "body_a_camera": "一个摄像头",

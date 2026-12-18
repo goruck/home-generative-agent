@@ -1,6 +1,8 @@
 # ruff: noqa: S101
 """Tests for the localized Sentinel notification-chrome messages."""
 
+import re
+from pathlib import Path
 from string import Formatter
 from types import SimpleNamespace
 from typing import Any
@@ -367,3 +369,39 @@ def test_the_low_side_threshold_label_is_translated():
     assert notif_msg(_fake_hass("en"), key) == "Sensor below threshold"
     assert notif_msg(_fake_hass("cs"), key) == "Senzor klesl pod práh"
     assert notif_msg(_fake_hass("zh-Hans"), key) == "传感器低于阈值"
+
+
+def test_every_built_in_rule_type_has_a_curated_label():
+    """A built-in rule without a label shows its English slug in every language (#965)."""
+    from custom_components.home_generative_agent.sentinel import (  # noqa: PLC0415
+        rules as rules_pkg,
+    )
+
+    rule_ids = set()
+    for path in Path(rules_pkg.__file__).parent.glob("*.py"):
+        rule_ids.update(re.findall(r'rule_id\s*=\s*"([a-z0-9_]+)"', path.read_text()))
+    assert len(rule_ids) > 30
+    assert sorted(rule_ids - set(_KNOWN_TYPE_LABEL_KEYS)) == []
+
+
+_BUTTON_KEYS = (
+    "action_confirm",
+    "action_cancel",
+    "action_trust_device",
+    "action_ask_agent",
+    "action_arm_alarm",
+    "action_execute",
+    "action_undo",
+    "action_false_alarm",
+    "action_snooze_24h",
+    "action_snooze_always",
+)
+
+
+@pytest.mark.parametrize("language", ["cs", "zh"])
+def test_button_titles_are_translated(language: str):
+    english = _MESSAGES[_DEFAULT_LANGUAGE]
+    table = _MESSAGES[language]
+    for key in _BUTTON_KEYS:
+        assert table[key], key
+        assert table[key] != english[key], key
