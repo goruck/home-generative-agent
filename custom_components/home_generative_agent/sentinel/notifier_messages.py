@@ -27,11 +27,11 @@ localized here too, as fixed templates with named placeholders: figures,
 units, and entity names are substituted verbatim, so a translation cannot
 blur them (the concern behind the #523 review discussion).
 
-Still English-only: the pre-rendered ``summary`` of the network /
-HA-security rule family. Each rule builds it at evaluation time without
-access to ``hass``. ``security_device_unavailable`` is the exception: its
-evidence carries the names and minutes, so the notifier re-renders the
-sentence from them (``_network_summary``).
+The network / HA-security rule family builds its ``summary`` at evaluation
+time without ``hass``. Rules whose sentence the notifier can rebuild from
+the evidence (``_localized_network_summary``) take their stored English
+from the ``summary_*`` templates here, so the English re-render is the
+stored sentence; the list-bearing rules are still English-only (#956).
 
 Add a new language by adding a key to ``_MESSAGES`` with the same set
 of message ids as ``"en"``. Missing keys in a non-English language
@@ -349,6 +349,77 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{count} security devices unavailable longer than {minutes} minutes: "
             "{listed}."
         ),
+        # Network / HA-security rule sentences (#956). The rules build their
+        # stored English summary from these same templates (notif_msg(None,
+        # ...)), so the English re-render and the stored sentence never drift.
+        "summary_ha_cloud_remote_ui_enabled": (
+            "Home Assistant Cloud remote access is enabled, so this instance is "
+            "reachable from the internet."
+        ),
+        "summary_ha_failed_logins": (
+            "Home Assistant recorded failed login attempts; see the 'Login attempt "
+            "failed' notification for the source address."
+        ),
+        "summary_ha_trusted_networks_bypass_login": (
+            "The trusted-networks auth provider allows login bypass: any device on "
+            "the trusted network signs in without a password."
+        ),
+        "summary_ha_ip_ban_disabled": (
+            "IP banning after failed logins is disabled, so repeated password "
+            "guesses are never blocked."
+        ),
+        "summary_ha_no_login_threshold": (
+            "No login-attempt threshold is configured, so IP banning never triggers "
+            "after failed logins."
+        ),
+        "summary_network_public_ip_changed": (
+            "Your home's public IP address changed since the last check. Remote "
+            "access that relies on the old address (dynamic DNS, a VPN endpoint, a "
+            "port forward you reach by IP) may stop working until it is updated."
+        ),
+        "summary_network_guest_network_idle_one": (
+            "Your guest Wi-Fi network is on and no guest has connected for {days} "
+            "day. A network nobody uses is one more way in."
+        ),
+        "summary_network_guest_network_idle_few": (
+            "Your guest Wi-Fi network is on and no guest has connected for {days} "
+            "days. A network nobody uses is one more way in."
+        ),
+        "summary_network_guest_network_idle_many": (
+            "Your guest Wi-Fi network is on and no guest has connected for {days} "
+            "days. A network nobody uses is one more way in."
+        ),
+        "summary_network_wpa3_disabled": (
+            "WPA3 is turned off on your Wi-Fi network, so devices connect with the "
+            "older WPA2 protection. WPA3 resists password guessing better."
+        ),
+        "summary_network_protection_disabled": (
+            "Your router's malware and threat blocking is turned off, so devices on "
+            "your network are not stopped from reaching known malicious sites."
+        ),
+        "summary_network_protection_and_ads_disabled": (
+            "Your router's malware and threat blocking is turned off, so devices on "
+            "your network are not stopped from reaching known malicious sites. Ad "
+            "blocking is off as well."
+        ),
+        "summary_network_ddns_enabled": (
+            "Dynamic DNS is on at your router, so your home network can be found "
+            "from the internet by a fixed name even when its address changes. That "
+            "is useful for remote access and unneeded otherwise."
+        ),
+        "summary_zwave_inclusion_active": (
+            "A Z-Wave controller is including new devices."
+        ),
+        "summary_zwave_inclusion_active_away": (
+            "A Z-Wave controller is including new devices while nobody is home."
+        ),
+        "summary_zigbee_permit_join_open": (
+            "Zigbee2MQTT is accepting new devices (permit join is on: {ids})."
+        ),
+        "summary_zigbee_permit_join_open_away": (
+            "Zigbee2MQTT is accepting new devices while nobody is home (permit join "
+            "is on: {ids})."
+        ),
         "action_hint_high": "Urgent: check and secure it now.",
         "action_hint_medium": "Check soon and secure it if unexpected.",
         "action_hint_low": "Review when convenient.",
@@ -665,6 +736,73 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{count} bezpečnostních zařízení nedostupných déle než {minutes} min: "
             "{listed}."
         ),
+        "summary_ha_cloud_remote_ui_enabled": (
+            "Vzdálený přístup přes Home Assistant Cloud je zapnutý, takže tato "
+            "instance je dostupná z internetu."
+        ),
+        "summary_ha_failed_logins": (
+            "Home Assistant zaznamenal neúspěšné pokusy o přihlášení; adresu, odkud "
+            "přišly, najdete v oznámení 'Login attempt failed'."
+        ),
+        "summary_ha_trusted_networks_bypass_login": (
+            "Poskytovatel ověřování trusted_networks umožňuje obejít přihlášení: "
+            "každé zařízení v důvěryhodné síti se přihlásí bez hesla."
+        ),
+        "summary_ha_ip_ban_disabled": (
+            "Blokování IP adres po neúspěšných přihlášeních je vypnuté, takže "
+            "opakované hádání hesla se nikdy nezablokuje."
+        ),
+        "summary_ha_no_login_threshold": (
+            "Není nastaven limit pokusů o přihlášení, takže se blokování IP adres po "
+            "neúspěšných přihlášeních nikdy nespustí."
+        ),
+        "summary_network_public_ip_changed": (
+            "Veřejná IP adresa vaší domácnosti se od poslední kontroly změnila. "
+            "Vzdálený přístup, který spoléhá na starou adresu (dynamické DNS, "
+            "koncový bod VPN, přesměrování portu, ke kterému se připojujete přes "
+            "IP), může přestat fungovat, dokud ho neaktualizujete."
+        ),
+        "summary_network_guest_network_idle_one": (
+            "Vaše síť Wi-Fi pro hosty je zapnutá a žádný host se k ní nepřipojil už "
+            "{days} den. Síť, kterou nikdo nepoužívá, je jen další cesta dovnitř."
+        ),
+        "summary_network_guest_network_idle_few": (
+            "Vaše síť Wi-Fi pro hosty je zapnutá a žádný host se k ní nepřipojil už "
+            "{days} dny. Síť, kterou nikdo nepoužívá, je jen další cesta dovnitř."
+        ),
+        "summary_network_guest_network_idle_many": (
+            "Vaše síť Wi-Fi pro hosty je zapnutá a žádný host se k ní nepřipojil už "
+            "{days} dní. Síť, kterou nikdo nepoužívá, je jen další cesta dovnitř."
+        ),
+        "summary_network_wpa3_disabled": (
+            "WPA3 je ve vaší síti Wi-Fi vypnuté, takže se zařízení připojují se "
+            "starším zabezpečením WPA2. WPA3 lépe odolává hádání hesla."
+        ),
+        "summary_network_protection_disabled": (
+            "Ochrana routeru proti malwaru a hrozbám je vypnutá, takže zařízením ve "
+            "vaší síti nic nebrání v přístupu na známé škodlivé weby."
+        ),
+        "summary_network_protection_and_ads_disabled": (
+            "Ochrana routeru proti malwaru a hrozbám je vypnutá, takže zařízením ve "
+            "vaší síti nic nebrání v přístupu na známé škodlivé weby. Vypnuté je i "
+            "blokování reklam."
+        ),
+        "summary_network_ddns_enabled": (
+            "Na routeru je zapnuté dynamické DNS, takže vaši domácí síť lze z "
+            "internetu najít pod stálým názvem, i když se změní její adresa. To se "
+            "hodí pro vzdálený přístup, jinak je to zbytečné."
+        ),
+        "summary_zwave_inclusion_active": "Ovladač Z-Wave přidává nová zařízení.",
+        "summary_zwave_inclusion_active_away": (
+            "Ovladač Z-Wave přidává nová zařízení, zatímco nikdo není doma."
+        ),
+        "summary_zigbee_permit_join_open": (
+            "Zigbee2MQTT přijímá nová zařízení (párování je zapnuté: {ids})."
+        ),
+        "summary_zigbee_permit_join_open_away": (
+            "Zigbee2MQTT přijímá nová zařízení, zatímco nikdo není doma (párování je "
+            "zapnuté: {ids})."
+        ),
         "action_hint_high": "Naléhavé: zkontrolujte a zajistěte to hned.",
         "action_hint_medium": "Zkontrolujte brzy a zajistěte, pokud je to neobvyklé.",
         "action_hint_low": "Projděte si to, až budete mít čas.",
@@ -927,6 +1065,66 @@ _MESSAGES: dict[str, dict[str, str]] = {
         ),
         "summary_security_devices_many": (
             "{count} 个安全设备不可用已超过 {minutes} 分钟：{listed}。"
+        ),
+        "summary_ha_cloud_remote_ui_enabled": (
+            "Home Assistant Cloud 远程访问已开启，因此可以从互联网访问此实例。"
+        ),
+        "summary_ha_failed_logins": (
+            "Home Assistant 记录到登录失败；来源地址请查看“Login attempt failed”通知。"
+        ),
+        "summary_ha_trusted_networks_bypass_login": (
+            "trusted_networks 认证提供方允许跳过登录：受信任网络上的任何设备无需密码"
+            "即可登录。"
+        ),
+        "summary_ha_ip_ban_disabled": (
+            "登录失败后的 IP 封禁已关闭，因此反复猜测密码永远不会被阻止。"
+        ),
+        "summary_ha_no_login_threshold": (
+            "未配置登录尝试次数阈值，因此登录失败后 IP 封禁永远不会触发。"
+        ),
+        "summary_network_public_ip_changed": (
+            "自上次检查以来，您家的公网 IP 地址已变更。依赖旧地址的远程访问（动态 DNS"
+            "、VPN 端点、通过 IP "
+            "访问的端口转发）在更新之前可能无法使用。"
+        ),
+        "summary_network_guest_network_idle_one": (
+            "您的访客 Wi-Fi 网络已开启，已有 {days} 天没有访客连接。没人使用的网络只"
+            "是多了一条进入的途径。"
+        ),
+        "summary_network_guest_network_idle_few": (
+            "您的访客 Wi-Fi 网络已开启，已有 {days} 天没有访客连接。没人使用的网络只"
+            "是多了一条进入的途径。"
+        ),
+        "summary_network_guest_network_idle_many": (
+            "您的访客 Wi-Fi 网络已开启，已有 {days} 天没有访客连接。没人使用的网络只"
+            "是多了一条进入的途径。"
+        ),
+        "summary_network_wpa3_disabled": (
+            "您的 Wi-Fi 网络已关闭 WPA3，设备会使用较旧的 WPA2 保护连接。WPA3 更能抵"
+            "御密码猜测。"
+        ),
+        "summary_network_protection_disabled": (
+            "路由器的恶意软件与威胁拦截已关闭，网络中的设备访问已知恶意网站时不会"
+            "被阻止。"
+        ),
+        "summary_network_protection_and_ads_disabled": (
+            "路由器的恶意软件与威胁拦截已关闭，网络中的设备访问已知恶意网站时不会被阻"
+            "止。广告拦截也已"
+            "关闭。"
+        ),
+        "summary_network_ddns_enabled": (
+            "路由器已开启动态 DNS，即使地址变化，也能通过固定名称从互联网找到您的家庭"
+            "网络。这对远程访问有用，否则没有必要。"
+        ),
+        "summary_zwave_inclusion_active": "Z-Wave 控制器正在添加新设备。",
+        "summary_zwave_inclusion_active_away": (
+            "无人在家时，Z-Wave 控制器正在添加新设备。"
+        ),
+        "summary_zigbee_permit_join_open": (
+            "Zigbee2MQTT 正在接受新设备（允许加入已开启：{ids}）。"
+        ),
+        "summary_zigbee_permit_join_open_away": (
+            "无人在家时，Zigbee2MQTT 正在接受新设备（允许加入已开启：{ids}）。"
         ),
         "action_hint_high": "紧急：请立即检查并确保安全。",
         "action_hint_medium": "请尽快检查；如果不是预期内的，请确保安全。",

@@ -69,6 +69,8 @@ _DUMMY_KWARGS: dict[str, Any] = {
     "name": "Washer",
     "age": "about 3 days",
     "listed": "Camera (30 min)",
+    "days": 3,
+    "ids": "switch.z2m_bridge_permit_join",
 }
 
 
@@ -281,6 +283,11 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "summary_security_devices_one": {"count", "minutes", "listed"},
     "summary_security_devices_few": {"count", "minutes", "listed"},
     "summary_security_devices_many": {"count", "minutes", "listed"},
+    "summary_network_guest_network_idle_one": {"days"},
+    "summary_network_guest_network_idle_few": {"days"},
+    "summary_network_guest_network_idle_many": {"days"},
+    "summary_zigbee_permit_join_open": {"ids"},
+    "summary_zigbee_permit_join_open_away": {"ids"},
 }
 
 

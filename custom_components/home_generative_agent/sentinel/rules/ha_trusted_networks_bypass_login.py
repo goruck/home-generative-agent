@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
 from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
@@ -31,11 +34,7 @@ class HaTrustedNetworksBypassLoginRule:
                 self.rule_id,
                 severity="medium",
                 evidence={"allow_bypass_login": True},
-                summary=(
-                    "The trusted-networks auth provider allows login bypass: "
-                    "any device on the trusted network signs in without a "
-                    "password."
-                ),
+                summary=notif_msg(None, "summary_ha_trusted_networks_bypass_login"),
                 suggested_actions=[
                     (
                         "Set allow_bypass_login to false in the auth provider "

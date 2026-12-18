@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
 from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
@@ -31,10 +34,7 @@ class HaCloudRemoteUiEnabledRule:
                 self.rule_id,
                 severity="low",
                 evidence={"cloud_remote_ui_enabled": True},
-                summary=(
-                    "Home Assistant Cloud remote access is enabled, so this "
-                    "instance is reachable from the internet."
-                ),
+                summary=notif_msg(None, "summary_ha_cloud_remote_ui_enabled"),
                 suggested_actions=[
                     (
                         "Keep remote access on only while you need it, and make "

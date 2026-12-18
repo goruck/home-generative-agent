@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import posture_cap
 
 from .network_common import make_finding, posture
@@ -41,12 +44,7 @@ class NetworkPublicIpChangedRule:
                 display={
                     "previous_public_ip_key": section.get("public_ip_previous_key")
                 },
-                summary=(
-                    "Your home's public IP address changed since the last check. "
-                    "Remote access that relies on the old address (dynamic DNS, a "
-                    "VPN endpoint, a port forward you reach by IP) may stop working "
-                    "until it is updated."
-                ),
+                summary=notif_msg(None, "summary_network_public_ip_changed"),
                 suggested_actions=[
                     (
                         "Nothing to do unless you rely on a fixed public address; "

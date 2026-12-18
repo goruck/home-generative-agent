@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.notifier_messages import (
+    notif_msg,
+)
 from custom_components.home_generative_agent.snapshot.network import radio_cap
 
 from .network_common import anyone_home, make_finding, radio_posture
@@ -34,13 +37,19 @@ class ZwaveInclusionActiveRule:
         if not radio_posture(snapshot).get("zwave_inclusion_active"):
             return []
         away = not anyone_home(snapshot)
-        context = " while nobody is home" if away else ""
         return [
             make_finding(
                 self.rule_id,
                 severity="high" if away else "medium",
                 evidence={"zwave_inclusion_active": True},
-                summary=f"A Z-Wave controller is including new devices{context}.",
+                # Presence is display-only: it picks the sentence, not the id.
+                display={"nobody_home": away},
+                summary=notif_msg(
+                    None,
+                    "summary_zwave_inclusion_active_away"
+                    if away
+                    else "summary_zwave_inclusion_active",
+                ),
                 suggested_actions=[
                     (
                         "Stop inclusion in the Z-Wave JS integration unless you are "

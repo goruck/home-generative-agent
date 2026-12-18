@@ -2057,6 +2057,88 @@ def _security_device_summary(
     return printable(text)
 
 
+# Network / HA-security rules whose sentence has no figures (#956): the rule
+# builds its stored English from the same template, so a re-render in the
+# notification language never says more or less than the rule did.
+_FIXED_NETWORK_SUMMARY_KEYS: dict[str, str] = {
+    "ha_cloud_remote_ui_enabled": "summary_ha_cloud_remote_ui_enabled",
+    "ha_failed_logins": "summary_ha_failed_logins",
+    "ha_trusted_networks_bypass_login": "summary_ha_trusted_networks_bypass_login",
+    "network_public_ip_changed": "summary_network_public_ip_changed",
+    "network_wpa3_disabled": "summary_network_wpa3_disabled",
+    "network_ddns_enabled": "summary_network_ddns_enabled",
+}
+_HTTP_BAN_SUMMARY_KEYS: dict[str, str] = {
+    "ip_ban_disabled": "summary_ha_ip_ban_disabled",
+    "no_login_threshold": "summary_ha_no_login_threshold",
+}
+
+
+def _away_flag(finding: AnomalyFinding) -> bool | None:
+    """Return the rule's display-only presence flag, or None when not stored."""
+    away = finding.evidence.get("nobody_home")
+    return away if isinstance(away, bool) else None
+
+
+def _localized_network_summary(  # noqa: PLR0911
+    finding: AnomalyFinding, hass: HomeAssistant | None
+) -> str | None:
+    """
+    Re-render a network / HA-security sentence in the notification language.
+
+    Each branch reads only the keys its rule stores. None when they are
+    missing or malformed (a finding persisted by an older version), and the
+    caller falls back to the stored English summary.
+    """
+    ev = finding.evidence
+    ftype = finding.type
+    if ftype == "security_device_unavailable":
+        return _security_device_summary(finding, hass)
+    if ftype in _FIXED_NETWORK_SUMMARY_KEYS:
+        return notif_msg(hass, _FIXED_NETWORK_SUMMARY_KEYS[ftype])
+    if ftype == "ha_http_proxy_misconfigured":
+        key = _HTTP_BAN_SUMMARY_KEYS.get(str(ev.get("reason") or ""))
+        return notif_msg(hass, key) if key else None
+    if ftype == "network_guest_network_idle":
+        days = ev.get("idle_days")
+        if not isinstance(days, int) or isinstance(days, bool):
+            return None
+        category = notif_plural_category(days)
+        return notif_msg(
+            hass, f"summary_network_guest_network_idle_{category}", days=days
+        )
+    if ftype == "network_protection_disabled":
+        return notif_msg(
+            hass,
+            "summary_network_protection_and_ads_disabled"
+            if ev.get("ad_blocking_enabled") is False
+            else "summary_network_protection_disabled",
+        )
+    if ftype == "zwave_inclusion_active":
+        away = _away_flag(finding)
+        if away is None:
+            return None
+        return notif_msg(
+            hass,
+            "summary_zwave_inclusion_active_away"
+            if away
+            else "summary_zwave_inclusion_active",
+        )
+    if ftype == "zigbee_permit_join_open":
+        away = _away_flag(finding)
+        ids = ev.get("entity_ids")
+        if away is None or not isinstance(ids, list) or not ids:
+            return None
+        return notif_msg(
+            hass,
+            "summary_zigbee_permit_join_open_away"
+            if away
+            else "summary_zigbee_permit_join_open",
+            ids=", ".join(str(entity_id) for entity_id in ids),
+        )
+    return None
+
+
 def _service_key(target: str) -> str:
     """Return *target* as ``domain.service``; a bare name is a notify service."""
     domain, _, service = target.partition(".")
@@ -2081,10 +2163,8 @@ def _network_summary(
     """
     if not _is_network_finding(finding):
         return None
-    if finding.type == "security_device_unavailable" and (
-        localized := _security_device_summary(finding, hass)
-    ):
-        return localized
+    if localized := _localized_network_summary(finding, hass):
+        return printable(localized)
     summary = str(finding.evidence.get("summary") or "").strip()
     return summary or None
 
