@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    ASSISTANT_LABELS,
+    PIN_GATED_ASSISTANTS,
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
 from .network_common import (
     POSTURE_COOLDOWN_MINUTES,
     ha_security,
-    listed,
     make_finding,
-    noun,
-    plural,
 )
 
 if TYPE_CHECKING:
@@ -23,22 +25,14 @@ if TYPE_CHECKING:
         FullStateSnapshot,
     )
 
-_ASSISTANT_LABELS = {
-    "conversation": "Assist",
-    "cloud.alexa": "Alexa",
-    "cloud.google_assistant": "Google Assistant",
-}
+_ASSISTANT_LABELS = ASSISTANT_LABELS
 
 # The Critical Action PIN guards this integration's conversation agent only.
 # Alexa and Google Assistant reach Home Assistant through the cloud
 # integration and never see the PIN, so exposure to them is always reported.
 # Assist exposure is shared by every conversation agent, so the PIN silences
 # it only when every Assist pipeline runs on this integration's agent.
-_PIN_GATED_ASSISTANTS = frozenset({"conversation"})
-# Targets named per group or relay. What a group holds comes after every
-# exposure and its assistant and PIN wording, so the push's 220-character cut
-# takes the detail, never the warning (#793).
-_MAX_HELD_SHOWN = 3
+_PIN_GATED_ASSISTANTS = PIN_GATED_ASSISTANTS
 
 
 class HaSensitiveEntityExposedWithoutPinRule:
@@ -163,30 +157,9 @@ class HaSensitiveEntityExposedWithoutPinRule:
         relays = {
             entity_id: moved[entity_id] for entity_id in all_ids if moved.get(entity_id)
         }
-        holds = "".join(
-            f" {group_id} holds {listed(members, _MAX_HELD_SHOWN)}."
-            for group_id, members in groups.items()
-        ) + "".join(
-            f" {relay} moves {listed(targets, _MAX_HELD_SHOWN)}."
-            for relay, targets in relays.items()
-        )
-        parts = []
         actions = []
-        for assistant, ids in exposures.items():
+        for assistant in exposures:
             label = _ASSISTANT_LABELS.get(assistant, assistant)
-            if assistant not in _PIN_GATED_ASSISTANTS:
-                gate = ""
-            elif not pin:
-                gate = " with no Critical Action PIN"
-            elif outside:
-                gate = (
-                    ", where the Critical Action PIN does not cover the "
-                    f"{noun(len(outside), 'pipeline agent')} "
-                    f"{', '.join(outside)}"
-                )
-            else:
-                gate = ", where Critical Action PIN coverage could not be verified"
-            parts.append(f"{', '.join(ids)} to {label}{gate}")
             if assistant in _PIN_GATED_ASSISTANTS and pin:
                 actions.append(
                     "Point every Assist pipeline at this integration's "
@@ -203,26 +176,25 @@ class HaSensitiveEntityExposedWithoutPinRule:
                     f"Unexpose these entities from {label}, or require the "
                     f"{label} app's own PIN for unlocking"
                 )
+        evidence = {"exposures": exposures}
+        display = {
+            "critical_action_pin_enabled": bool(pin),
+            "assist_agents_outside_pin": outside,
+            **({"groups": groups} if groups else {}),
+            **({"relays": relays} if relays else {}),
+        }
         return [
             make_finding(
                 self.rule_id,
                 severity="high",
                 triggering_entities=all_ids,
-                evidence={"exposures": exposures},
+                evidence=evidence,
                 # What a group holds or a relay moves is display: the exposure
                 # is the group's or the relay's,
                 # and a member briefly losing its class must not mint a new
                 # id and a new push. Present only when there are any.
-                display={
-                    "critical_action_pin_enabled": bool(pin),
-                    "assist_agents_outside_pin": outside,
-                    **({"groups": groups} if groups else {}),
-                    **({"relays": relays} if relays else {}),
-                },
-                summary=(
-                    f"{plural(len(all_ids), 'sensitive entity', 'sensitive entities')} "
-                    f"exposed: {'; '.join(parts)}.{holds}"
-                ),
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=actions,
             )
         ]

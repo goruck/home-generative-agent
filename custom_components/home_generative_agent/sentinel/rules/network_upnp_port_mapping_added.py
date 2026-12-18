@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import posture_cap
 
-from .network_common import make_finding, plural, posture
+from .network_common import make_finding, posture
 
 if TYPE_CHECKING:
     from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
@@ -34,27 +37,16 @@ class NetworkUpnpPortMappingAddedRule:
         )
         entity_id = section.get("upnp_port_mapping_entity_id")
         entities = [str(entity_id)] if entity_id else []
-        sentence = (
-            f"{plural(added, 'new port mapping')} "
-            f"{'was' if added == 1 else 'were'} opened through UPnP since the "
-            "last check"
-        )
-        if total is not None:
-            sentence += f" ({plural(total, 'mapping')} open in total)"
-        sentence += (
-            ". A device on your network asked the router to make it reachable "
-            "from the internet."
-        )
+        evidence = {"added": added, "count": total}
+        display = {"previous_count": section.get("upnp_port_mapping_previous_count")}
         return [
             make_finding(
                 self.rule_id,
                 severity="medium",
                 triggering_entities=entities,
-                evidence={"added": added, "count": total},
-                display={
-                    "previous_count": section.get("upnp_port_mapping_previous_count")
-                },
-                summary=sentence,
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Open the router's UPnP or port-forwarding page to see "

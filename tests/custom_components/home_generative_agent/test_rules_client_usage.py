@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING, Any, cast
 from custom_components.home_generative_agent.sentinel.baseline import (
     METRIC_HOURLY_PREFIX,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    human_bytes,
+)
 from custom_components.home_generative_agent.sentinel.rules.network_client_usage_anomaly import (
     USAGE_ENTITY_COOLDOWN_MINUTES,
     NetworkClientUsageAnomalyRule,
     hour_metrics,
-    human_bytes,
     usage_coverage,
 )
 from custom_components.home_generative_agent.snapshot.network import (

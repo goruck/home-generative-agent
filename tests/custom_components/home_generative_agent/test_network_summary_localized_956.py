@@ -39,11 +39,20 @@ from custom_components.home_generative_agent.sentinel.rules.ha_http_proxy_miscon
 from custom_components.home_generative_agent.sentinel.rules.ha_long_lived_token_stale import (
     HaLongLivedTokenStaleRule,
 )
+from custom_components.home_generative_agent.sentinel.rules.ha_new_admin_or_token import (
+    HaNewAdminOrTokenRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.ha_sensitive_entity_exposed_without_pin import (
+    HaSensitiveEntityExposedWithoutPinRule,
+)
 from custom_components.home_generative_agent.sentinel.rules.ha_trusted_networks_bypass_login import (
     HaTrustedNetworksBypassLoginRule,
 )
 from custom_components.home_generative_agent.sentinel.rules.ha_webhook_automation_public import (
     HaWebhookAutomationPublicRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_client_usage_anomaly import (
+    NetworkClientUsageAnomalyRule,
 )
 from custom_components.home_generative_agent.sentinel.rules.network_common import (
     MAX_LISTED_ITEMS as RULES_MAX_LISTED_ITEMS,
@@ -66,8 +75,20 @@ from custom_components.home_generative_agent.sentinel.rules.network_router_updat
 from custom_components.home_generative_agent.sentinel.rules.network_unconfigured_discovered_device import (
     NetworkUnconfiguredDiscoveredDeviceRule,
 )
+from custom_components.home_generative_agent.sentinel.rules.network_unknown_device_joined import (
+    NetworkUnknownDeviceJoinedRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_upnp_enabled import (
+    NetworkUpnpEnabledRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_upnp_port_mapping_added import (
+    NetworkUpnpPortMappingAddedRule,
+)
 from custom_components.home_generative_agent.sentinel.rules.radio_coordinator_update_pending import (
     RadioCoordinatorUpdatePendingRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.radio_new_device_joined import (
+    RadioNewDeviceJoinedRule,
 )
 from custom_components.home_generative_agent.sentinel.rules.zigbee_permit_join_open import (
     ZigbeePermitJoinOpenRule,
@@ -75,12 +96,21 @@ from custom_components.home_generative_agent.sentinel.rules.zigbee_permit_join_o
 from custom_components.home_generative_agent.sentinel.rules.zwave_inclusion_active import (
     ZwaveInclusionActiveRule,
 )
+from custom_components.home_generative_agent.sentinel.rules.zwave_insecure_security_class import (
+    ZwaveInsecureSecurityClassRule,
+)
 
+from .test_rules_client_usage import MB, _usual
+from .test_rules_client_usage import _client as _usage_client
+from .test_rules_client_usage import _snapshot as _usage_snapshot
 from .test_rules_guest_client import _guest
 from .test_rules_guest_client import _snapshot as _guest_snapshot
 from .test_rules_network import _entity
 from .test_rules_network import _snapshot as _network_snapshot
+from .test_rules_radio import _device
 from .test_rules_radio import _snapshot as _radio_snapshot
+from .test_rules_router import _client as _router_client
+from .test_rules_router import _snapshot as _router_snapshot
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -98,6 +128,42 @@ def _one(findings: list[AnomalyFinding]) -> AnomalyFinding:
 _ZIGBEE = {
     "zigbee_permit_join": True,
     "zigbee_permit_join_entity_ids": ["switch.z2m_bridge_permit_join"],
+}
+
+_EXPOSED = {
+    "conversation": ["lock.front"],
+    "cloud.alexa": ["cover.all_covers", "lock.front"],
+}
+_SENSITIVE: dict[str, dict[str, Any]] = {
+    "no_pin": {
+        "exposed_sensitive_entities": _EXPOSED,
+        "critical_action_pin_enabled": False,
+    },
+    "one_outside": {
+        "exposed_sensitive_entities": _EXPOSED,
+        "critical_action_pin_enabled": True,
+        "assist_agents_outside_pin": ["conversation.ollama"],
+    },
+    "two_outside": {
+        "exposed_sensitive_entities": _EXPOSED,
+        "critical_action_pin_enabled": True,
+        "assist_agents_outside_pin": ["conversation.a", "conversation.b"],
+    },
+    "unverified": {
+        "exposed_sensitive_entities": _EXPOSED,
+        "critical_action_pin_enabled": True,
+    },
+    "groups_and_relays": {
+        "exposed_sensitive_entities": {
+            "cloud.google_assistant": ["cover.all_covers", "switch.garage_relay"],
+        },
+        "exposed_sensitive_groups": {
+            "cover.all_covers": [f"cover.c{i}" for i in range(5)],
+        },
+        "exposed_sensitive_relays": {"switch.garage_relay": ["cover.garage"]},
+        "critical_action_pin_enabled": True,
+        "assist_agents_outside_pin": [],
+    },
 }
 
 # (case id, finding factory). Each factory runs the real rule.
@@ -385,6 +451,194 @@ _CASES: list[tuple[str, Callable[[], AnomalyFinding]]] = [
         )
         for n in (1, 3, 12)
     ],
+    *[
+        (
+            f"admin_token_{admins}_{tokens}",
+            (
+                lambda admins=admins, tokens=tokens: _one(
+                    HaNewAdminOrTokenRule().evaluate(
+                        _network_snapshot(
+                            ha_security={
+                                "new_admin_users": [f"admin{i}" for i in range(admins)],
+                                "new_long_lived_tokens": [
+                                    f"token{i}" for i in range(tokens)
+                                ],
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for admins, tokens in ((1, 1), (2, 0), (0, 5), (3, 2))
+    ],
+    *[
+        (
+            f"unknown_devices_{n}_{home}_{night}",
+            (
+                lambda n=n, home=home, night=night: _one(
+                    NetworkUnknownDeviceJoinedRule(grace_minutes=0).evaluate(
+                        _router_snapshot(
+                            [
+                                _router_client(f"c{i:02}", connected=i != 1)
+                                for i in range(n)
+                            ],
+                            [f"c{i:02}" for i in range(n)],
+                            anyone_home=home,
+                            is_night=night,
+                        )
+                    )
+                )
+            ),
+        )
+        for n, home, night in ((1, True, False), (3, False, False), (12, True, True))
+    ],
+    *[
+        (
+            f"radio_new_{n}_{home}",
+            (
+                lambda n=n, home=home: _one(
+                    RadioNewDeviceJoinedRule().evaluate(
+                        _radio_snapshot(
+                            devices=[
+                                _device(f"d{i}", manufacturer="IKEA", model="E1812")
+                                for i in range(n)
+                            ],
+                            new_devices=[f"zigbee:d{i}" for i in range(n)],
+                            anyone_home=home,
+                        )
+                    )
+                )
+            ),
+        )
+        for n, home in ((1, True), (2, False), (5, True))
+    ],
+    *[
+        (
+            f"zwave_{security}_{s0}",
+            (
+                lambda security=security, s0=s0: _one(
+                    ZwaveInsecureSecurityClassRule().evaluate(
+                        _radio_snapshot(
+                            devices=[
+                                _device(
+                                    f"lock{i}",
+                                    "zwave",
+                                    name=f"Lock {i}",
+                                    security=True,
+                                    security_class=("none", "s0")[i % 2],
+                                )
+                                for i in range(security)
+                            ]
+                            + [
+                                _device(
+                                    f"sw{i}",
+                                    "zwave",
+                                    name=f"Switch {i}",
+                                    security_class="s0",
+                                )
+                                for i in range(s0)
+                            ]
+                        )
+                    )
+                )
+            ),
+        )
+        for security, s0 in ((1, 0), (0, 3), (2, 1), (12, 0))
+    ],
+    *[
+        (
+            f"upnp_enabled_{source}_{len(names)}_{count}",
+            (
+                lambda source=source, names=names, count=count: _one(
+                    NetworkUpnpEnabledRule().evaluate(
+                        _network_snapshot(
+                            posture={
+                                "upnp_enabled": True,
+                                "upnp_evidence": source,
+                                "upnp_gateway_names": names,
+                                **(
+                                    {}
+                                    if count is None
+                                    else {"upnp_port_mapping_count": count}
+                                ),
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for source, names, count in (
+            ("ssdp", [], None),
+            ("integration", ["eero"], 1),
+            ("discovery_flow", ["a", "b", "c"], 3),
+            ("eero", ["eero"], 0),
+            ("mystery", [], 7),
+        )
+    ],
+    *[
+        (
+            f"upnp_added_{added}_{total}",
+            (
+                lambda added=added, total=total: _one(
+                    NetworkUpnpPortMappingAddedRule().evaluate(
+                        _network_snapshot(
+                            posture={
+                                "upnp_port_mappings_added": added,
+                                **(
+                                    {}
+                                    if total is None
+                                    else {"upnp_port_mapping_count": total}
+                                ),
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for added, total in ((1, None), (2, 1), (5, 9))
+    ],
+    *[
+        (
+            f"usage_{figure}_{usual}",
+            (
+                lambda figure=figure, usual=usual: _one(
+                    NetworkClientUsageAnomalyRule().evaluate(
+                        _usage_snapshot(
+                            [
+                                _usage_client(
+                                    "a",
+                                    **{
+                                        "up"
+                                        if figure == "data_up_day_bytes"
+                                        else "down": (3_200 * MB)
+                                    },
+                                )
+                            ],
+                            _usual("a", figure, usual),
+                        )
+                    )
+                )
+            ),
+        )
+        for figure, usual in (
+            ("data_up_day_bytes", 800 * MB),
+            ("data_down_day_bytes", 100 * MB),
+            ("data_up_day_bytes", 0),
+        )
+    ],
+    *[
+        (
+            f"sensitive_{label}",
+            (
+                lambda security=security: _one(
+                    HaSensitiveEntityExposedWithoutPinRule().evaluate(
+                        _network_snapshot(ha_security=security)
+                    )
+                )
+            ),
+        )
+        for label, security in _SENSITIVE.items()
+    ],
 ]
 
 
@@ -656,6 +910,98 @@ def test_malformed_list_evidence_falls_back(
 ) -> None:
     finding = AnomalyFinding(
         anomaly_id="bad",
+        type=ftype,
+        severity="low",
+        confidence=0.9,
+        triggering_entities=[],
+        evidence={**evidence, "summary": "Old sentence."},
+        suggested_actions=[],
+        is_sensitive=True,
+    )
+    assert _network_summary(finding, _hass("cs")) == "Old sentence."
+
+
+def _case(name: str) -> AnomalyFinding:
+    return dict(_CASES)[name]()
+
+
+def test_czech_admin_and_token_sentence() -> None:
+    assert _network_summary(_case("admin_token_1_1"), _hass("cs")) == (
+        "Nový účet správce: admin0; nový dlouhodobý přístupový token: token0."
+    )
+    assert _network_summary(_case("admin_token_0_5"), _hass("cs")) == (
+        "Nové dlouhodobé přístupové tokeny: token0, token1, token2, token3, token4."
+    )
+
+
+def test_czech_pin_gate_wording_names_each_case() -> None:
+    no_pin = _network_summary(_case("sensitive_no_pin"), _hass("cs")) or ""
+    assert "lock.front pro Assist bez PINu pro kritické akce" in no_pin
+    one = _network_summary(_case("sensitive_one_outside"), _hass("cs")) or ""
+    assert "nepokrývá agenta pipeline conversation.ollama" in one
+    unverified = _network_summary(_case("sensitive_unverified"), _hass("cs")) or ""
+    assert "kde nelze ověřit pokrytí PINem pro kritické akce" in unverified
+
+
+def test_czech_zwave_second_clause_stays_lowercase() -> None:
+    text = _network_summary(_case("zwave_2_1"), _hass("cs")) or ""
+    assert text.startswith("Bezpečnostní zařízení Z-Wave bez S2: Lock 0 (bez")
+    assert "; zařízení Z-Wave se starším zabezpečením S0: Switch 0." in text
+    alone = _network_summary(_case("zwave_0_3"), _hass("cs")) or ""
+    assert alone.startswith("Zařízení Z-Wave se starším zabezpečením S0: ")
+
+
+def test_presence_context_stays_out_of_the_anomaly_id() -> None:
+    def radio(*, home: bool) -> AnomalyFinding:
+        return _one(
+            RadioNewDeviceJoinedRule().evaluate(
+                _radio_snapshot(
+                    devices=[_device("d0")],
+                    new_devices=["zigbee:d0"],
+                    anyone_home=home,
+                )
+            )
+        )
+
+    assert radio(home=True).anomaly_id == radio(home=False).anomaly_id
+
+
+@pytest.mark.parametrize(
+    ("ftype", "evidence"),
+    [
+        # Stored before #956: no context or names in display.
+        ("network_unknown_device_joined", {"names": ["Phone (wireless)"]}),
+        ("radio_new_device_joined", {"device_keys": ["zigbee:d0"]}),
+        ("zwave_insecure_security_class", {"devices": {"d": "s0"}}),
+        ("ha_sensitive_entity_exposed_without_pin", {"exposures": {"x": ["lock.a"]}}),
+        # Malformed.
+        ("ha_new_admin_or_token", {"new_admin_users": "Guest"}),
+        (
+            "zwave_insecure_security_class",
+            {"security_devices": [["Lock", "s2"]], "s0_devices": []},
+        ),
+        ("network_upnp_enabled", {"gateways": None, "evidence": "ssdp"}),
+        ("network_upnp_port_mapping_added", {"added": True, "count": 3}),
+        (
+            "network_client_usage_anomaly",
+            {"name": "TV", "direction": "sideways", "today_bytes": 1, "usual_bytes": 1},
+        ),
+        (
+            "ha_sensitive_entity_exposed_without_pin",
+            {
+                "exposures": {"conversation": ["lock.a"]},
+                "critical_action_pin_enabled": True,
+                "assist_agents_outside_pin": None,
+                "groups": {"g": None},
+            },
+        ),
+    ],
+)
+def test_batch_3_old_or_malformed_evidence_falls_back(
+    ftype: str, evidence: dict[str, Any]
+) -> None:
+    finding = AnomalyFinding(
+        anomaly_id="old",
         type=ftype,
         severity="low",
         confidence=0.9,
