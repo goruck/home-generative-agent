@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
-from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding, plural
+from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
 
 if TYPE_CHECKING:
     from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
@@ -55,20 +58,15 @@ class HaAddonExposedPortRule:
         high = sorted(
             slug for slug in exposed if _high_risk(slug, names.get(slug, slug))
         )
-        listed = ", ".join(
-            f"{names.get(slug, slug)} ({', '.join(str(p) for p in ports)})"
-            for slug, ports in sorted(exposed.items())
-        )
+        evidence = {"addons": exposed, "high_risk": high}
+        display = {"addon_names": {s: names.get(s, s) for s in exposed}}
         return [
             make_finding(
                 self.rule_id,
                 severity="high" if high else "medium",
-                evidence={"addons": exposed, "high_risk": high},
-                display={"addon_names": {s: names.get(s, s) for s in exposed}},
-                summary=(
-                    f"{plural(len(exposed), 'add-on')} listening on host ports, "
-                    f"reachable by anything on your network: {listed}."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Disable the host port in each add-on's Network settings if "

@@ -16,8 +16,17 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    MAX_LISTED_ITEMS,
+)
 from custom_components.home_generative_agent.sentinel.notifier import _network_summary
 from custom_components.home_generative_agent.sentinel.owed import SEEN_WHILE_SILENCED
+from custom_components.home_generative_agent.sentinel.rules.ha_addon_exposed_port import (
+    HaAddonExposedPortRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.ha_addon_unprotected import (
+    HaAddonUnprotectedRule,
+)
 from custom_components.home_generative_agent.sentinel.rules.ha_cloud_remote_ui_enabled import (
     HaCloudRemoteUiEnabledRule,
 )
@@ -27,8 +36,20 @@ from custom_components.home_generative_agent.sentinel.rules.ha_failed_logins imp
 from custom_components.home_generative_agent.sentinel.rules.ha_http_proxy_misconfigured import (
     HaHttpProxyMisconfiguredRule,
 )
+from custom_components.home_generative_agent.sentinel.rules.ha_long_lived_token_stale import (
+    HaLongLivedTokenStaleRule,
+)
 from custom_components.home_generative_agent.sentinel.rules.ha_trusted_networks_bypass_login import (
     HaTrustedNetworksBypassLoginRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.ha_webhook_automation_public import (
+    HaWebhookAutomationPublicRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_common import (
+    MAX_LISTED_ITEMS as RULES_MAX_LISTED_ITEMS,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_guest_client_present import (
+    NetworkGuestClientPresentRule,
 )
 from custom_components.home_generative_agent.sentinel.rules.network_public_ip_changed import (
     NetworkPublicIpChangedRule,
@@ -39,6 +60,15 @@ from custom_components.home_generative_agent.sentinel.rules.network_router_postu
     NetworkProtectionDisabledRule,
     NetworkWpa3DisabledRule,
 )
+from custom_components.home_generative_agent.sentinel.rules.network_router_update_pending import (
+    NetworkRouterUpdatePendingRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.network_unconfigured_discovered_device import (
+    NetworkUnconfiguredDiscoveredDeviceRule,
+)
+from custom_components.home_generative_agent.sentinel.rules.radio_coordinator_update_pending import (
+    RadioCoordinatorUpdatePendingRule,
+)
 from custom_components.home_generative_agent.sentinel.rules.zigbee_permit_join_open import (
     ZigbeePermitJoinOpenRule,
 )
@@ -46,6 +76,9 @@ from custom_components.home_generative_agent.sentinel.rules.zwave_inclusion_acti
     ZwaveInclusionActiveRule,
 )
 
+from .test_rules_guest_client import _guest
+from .test_rules_guest_client import _snapshot as _guest_snapshot
+from .test_rules_network import _entity
 from .test_rules_network import _snapshot as _network_snapshot
 from .test_rules_radio import _snapshot as _radio_snapshot
 
@@ -210,6 +243,148 @@ _CASES: list[tuple[str, Callable[[], AnomalyFinding]]] = [
         )
         for home in (True, False)
     ],
+    *[
+        (
+            f"addons_exposed_{n}",
+            (
+                lambda n=n: _one(
+                    HaAddonExposedPortRule().evaluate(
+                        _network_snapshot(
+                            ha_security={
+                                "addons_with_host_ports": {
+                                    f"addon_{i}": [8000 + i, 22] for i in range(n)
+                                },
+                                "addon_names": {"addon_0": "Samba share"},
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for n in (1, 3, 5)
+    ],
+    *[
+        (
+            f"addons_unprotected_{n}",
+            (
+                lambda n=n: _one(
+                    HaAddonUnprotectedRule().evaluate(
+                        _network_snapshot(
+                            ha_security={
+                                "addons_unprotected": [f"addon_{i}" for i in range(n)],
+                                "addon_names": {"addon_0": "Terminal & SSH"},
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for n in (1, 2, 6)
+    ],
+    *[
+        (
+            f"tokens_stale_{n}",
+            (
+                lambda n=n: _one(
+                    HaLongLivedTokenStaleRule(stale_days=180).evaluate(
+                        _network_snapshot(
+                            ha_security={
+                                "long_lived_token_age_days": {
+                                    f"token {i}": 200 + i for i in range(n)
+                                }
+                                | {"fresh": 3}
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for n in (1, 4, 5)
+    ],
+    *[
+        (
+            f"webhooks_{critical}",
+            (
+                lambda critical=critical: _one(
+                    HaWebhookAutomationPublicRule().evaluate(
+                        _network_snapshot(
+                            ha_security={
+                                "webhook_automations_public": [
+                                    "automation.open_garage",
+                                    "automation.lights",
+                                ],
+                                "webhook_automations_critical": (
+                                    ["automation.open_garage"] if critical else []
+                                ),
+                            }
+                        )
+                    )
+                )
+            ),
+        )
+        for critical in (True, False)
+    ],
+    (
+        "router_updates",
+        lambda: _one(
+            NetworkRouterUpdatePendingRule().evaluate(
+                _network_snapshot(
+                    posture={
+                        "router_update_pending": True,
+                        "router_update_entities": ["update.eero_fw", "update.fritz_fw"],
+                    },
+                    entities=[
+                        _entity(
+                            "update.eero_fw",
+                            "on",
+                            friendly_name="eero Firmware",
+                            platform="eero",
+                            installed_version="7.1",
+                            latest_version="7.2",
+                        )
+                    ],
+                )
+            )
+        ),
+    ),
+    (
+        "radio_updates",
+        lambda: _one(
+            RadioCoordinatorUpdatePendingRule().evaluate(
+                _radio_snapshot(
+                    posture={"coordinator_update_pending": ["update.zbt_1_firmware"]}
+                )
+            )
+        ),
+    ),
+    (
+        "discovered",
+        lambda: _one(
+            NetworkUnconfiguredDiscoveredDeviceRule().evaluate(
+                _network_snapshot(
+                    ha_security={
+                        "discovered_unconfigured": [
+                            {"handler": "reolink", "source": "dhcp", "title": ""},
+                            {"handler": "hue", "source": "ssdp", "title": "Hue"},
+                        ]
+                    }
+                )
+            )
+        ),
+    ),
+    *[
+        (
+            f"guests_{n}",
+            (
+                lambda n=n: _one(
+                    NetworkGuestClientPresentRule().evaluate(
+                        _guest_snapshot([_guest(f"g{i:02}") for i in range(n)])
+                    )
+                )
+            ),
+        )
+        for n in (1, 3, 12)
+    ],
 ]
 
 
@@ -345,3 +520,86 @@ def test_dynamic_rule_named_like_a_built_in_keeps_its_own_sentence() -> None:
         assert _network_summary(finding, _hass(language)) == (
             "Dynamic DNS is off at the router."
         )
+
+
+def test_listing_cap_matches_the_rules() -> None:
+    assert MAX_LISTED_ITEMS == RULES_MAX_LISTED_ITEMS
+
+
+def test_czech_list_sentences_keep_the_items_and_take_the_right_form() -> None:
+    def czech(n: int) -> str:
+        finding = _one(
+            HaAddonUnprotectedRule().evaluate(
+                _network_snapshot(
+                    ha_security={
+                        "addons_unprotected": [f"a{i}" for i in range(n)],
+                        "addon_names": {"a0": "Terminal & SSH"},
+                    }
+                )
+            )
+        )
+        return _network_summary(finding, _hass("cs")) or ""
+
+    assert czech(1).startswith("1 doplněk běží")
+    assert czech(1).endswith(": Terminal & SSH.")
+    assert czech(3).startswith("3 doplňky běží")
+    assert czech(5).startswith("5 doplňků běží")
+
+
+def test_guest_overflow_tail_is_localized() -> None:
+    finding = _one(
+        NetworkGuestClientPresentRule().evaluate(
+            _guest_snapshot([_guest(f"g{i:02}") for i in range(12)])
+        )
+    )
+    assert finding.evidence["summary"].endswith(", and 2 more.")
+    assert (_network_summary(finding, _hass("cs")) or "").endswith(", a 2 dalších.")
+    assert (_network_summary(finding, _hass("zh-Hans")) or "").endswith("另外 2 个。")
+
+
+def test_webhook_critical_marker_is_localized() -> None:
+    finding = _one(
+        HaWebhookAutomationPublicRule().evaluate(
+            _network_snapshot(
+                ha_security={
+                    "webhook_automations_public": ["automation.open_garage"],
+                    "webhook_automations_critical": ["automation.open_garage"],
+                }
+            )
+        )
+    )
+    assert "automation.open_garage (může odemknout nebo otevřít vstup)" in (
+        _network_summary(finding, _hass("cs")) or ""
+    )
+
+
+@pytest.mark.parametrize(
+    "ftype",
+    [
+        "ha_addon_exposed_port",
+        "ha_addon_unprotected",
+        "ha_long_lived_token_stale",
+        "ha_webhook_automation_public",
+        "network_router_update_pending",
+        "radio_coordinator_update_pending",
+        "network_unconfigured_discovered_device",
+        "network_guest_client_present",
+    ],
+)
+def test_list_rules_stored_before_956_fall_back(ftype: str) -> None:
+    """Router and radio updates stored no names before #956; others no lists."""
+    finding = AnomalyFinding(
+        anomaly_id="old",
+        type=ftype,
+        severity="low",
+        confidence=0.9,
+        triggering_entities=[],
+        evidence={
+            "entity_ids": ["update.x"],
+            "versions": {"update.x": {"installed": "1", "latest": "2"}},
+            "summary": "Old sentence.",
+        },
+        suggested_actions=[],
+        is_sensitive=True,
+    )
+    assert _network_summary(finding, _hass("cs")) == "Old sentence."

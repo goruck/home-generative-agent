@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
-from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding, plural
+from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -49,19 +52,14 @@ class HaWebhookAutomationPublicRule:
         if not public:
             return []
         critical_public = sorted(e for e in public if e in critical)
-        listed = ", ".join(
-            f"{e} (can unlock or open an entry)" if e in critical else e for e in public
-        )
+        evidence = {"automations": public, "critical": critical_public}
         return [
             make_finding(
                 self.rule_id,
                 severity="high" if critical_public else "medium",
                 triggering_entities=public,
-                evidence={"automations": public, "critical": critical_public},
-                summary=(
-                    f"{plural(len(public), 'automation')} accepting webhooks from "
-                    f"outside the local network: {listed}."
-                ),
+                evidence=evidence,
+                summary=stored_summary(self.rule_id, evidence, {}),
                 suggested_actions=[
                     (
                         "Set each webhook trigger to 'Only accessible from the local "

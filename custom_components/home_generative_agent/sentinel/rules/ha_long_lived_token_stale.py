@@ -7,9 +7,12 @@ from typing import TYPE_CHECKING
 from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_HA_TOKEN_STALE_DAYS,
 )
+from custom_components.home_generative_agent.sentinel.network_summaries import (
+    stored_summary,
+)
 from custom_components.home_generative_agent.snapshot.network import ha_cap
 
-from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding, plural
+from .network_common import POSTURE_COOLDOWN_MINUTES, ha_security, make_finding
 
 if TYPE_CHECKING:
     from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
@@ -50,18 +53,15 @@ class HaLongLivedTokenStaleRule:
         }
         if not old:
             return []
-        listed = ", ".join(f"{label} ({days} d)" for label, days in sorted(old.items()))
+        evidence = {"tokens": sorted(old), "threshold_days": self._stale_days}
+        display = {"token_age_days": dict(sorted(old.items()))}
         return [
             make_finding(
                 self.rule_id,
                 severity="low",
-                evidence={"tokens": sorted(old), "threshold_days": self._stale_days},
-                display={"token_age_days": dict(sorted(old.items()))},
-                summary=(
-                    f"{plural(len(old), 'long-lived access token')} older than "
-                    f"{self._stale_days} days: {listed}. Home Assistant cannot tell "
-                    "whether they are still used; consider rotating them."
-                ),
+                evidence=evidence,
+                display=display,
+                summary=stored_summary(self.rule_id, evidence, display),
                 suggested_actions=[
                     (
                         "Revoke tokens you no longer use from your profile page under "

@@ -71,6 +71,8 @@ _DUMMY_KWARGS: dict[str, Any] = {
     "listed": "Camera (30 min)",
     "days": 3,
     "ids": "switch.z2m_bridge_permit_join",
+    "handler": "hue",
+    "source": "zeroconf",
 }
 
 
@@ -288,6 +290,34 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "summary_network_guest_network_idle_many": {"days"},
     "summary_zigbee_permit_join_open": {"ids"},
     "summary_zigbee_permit_join_open_away": {"ids"},
+    "summary_addons_exposed_one": {"count", "listed"},
+    "summary_addons_exposed_few": {"count", "listed"},
+    "summary_addons_exposed_many": {"count", "listed"},
+    "summary_addons_unprotected_one": {"count", "listed"},
+    "summary_addons_unprotected_few": {"count", "listed"},
+    "summary_addons_unprotected_many": {"count", "listed"},
+    "summary_tokens_stale_one": {"count", "days", "listed"},
+    "summary_tokens_stale_few": {"count", "days", "listed"},
+    "summary_tokens_stale_many": {"count", "days", "listed"},
+    "summary_webhooks_public_one": {"count", "listed"},
+    "summary_webhooks_public_few": {"count", "listed"},
+    "summary_webhooks_public_many": {"count", "listed"},
+    "summary_router_updates_one": {"count", "listed"},
+    "summary_router_updates_few": {"count", "listed"},
+    "summary_router_updates_many": {"count", "listed"},
+    "summary_radio_updates_one": {"count", "listed"},
+    "summary_radio_updates_few": {"count", "listed"},
+    "summary_radio_updates_many": {"count", "listed"},
+    "summary_discovered_devices_one": {"count", "listed"},
+    "summary_discovered_devices_few": {"count", "listed"},
+    "summary_discovered_devices_many": {"count", "listed"},
+    "summary_guest_clients_one": {"count", "listed"},
+    "summary_guest_clients_few": {"count", "listed"},
+    "summary_guest_clients_many": {"count", "listed"},
+    "summary_item_days": {"name", "days"},
+    "summary_webhook_critical_item": {"name"},
+    "summary_discovered_item": {"name", "handler", "source"},
+    "summary_and_more": {"count"},
 }
 
 

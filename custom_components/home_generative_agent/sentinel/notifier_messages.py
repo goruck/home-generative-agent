@@ -420,6 +420,103 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Zigbee2MQTT is accepting new devices while nobody is home (permit join "
             "is on: {ids})."
         ),
+        "summary_addons_exposed_one": (
+            "{count} add-on listening on host ports, reachable by anything on your "
+            "network: {listed}."
+        ),
+        "summary_addons_exposed_few": (
+            "{count} add-ons listening on host ports, reachable by anything on your "
+            "network: {listed}."
+        ),
+        "summary_addons_exposed_many": (
+            "{count} add-ons listening on host ports, reachable by anything on your "
+            "network: {listed}."
+        ),
+        "summary_addons_unprotected_one": (
+            "{count} add-on running with protection mode off, which grants full "
+            "access to the host system: {listed}."
+        ),
+        "summary_addons_unprotected_few": (
+            "{count} add-ons running with protection mode off, which grants full "
+            "access to the host system: {listed}."
+        ),
+        "summary_addons_unprotected_many": (
+            "{count} add-ons running with protection mode off, which grants full "
+            "access to the host system: {listed}."
+        ),
+        "summary_tokens_stale_one": (
+            "{count} long-lived access token older than {days} days: {listed}. Home "
+            "Assistant cannot tell whether they are still used; consider rotating "
+            "them."
+        ),
+        "summary_tokens_stale_few": (
+            "{count} long-lived access tokens older than {days} days: {listed}. Home "
+            "Assistant cannot tell whether they are still used; consider rotating "
+            "them."
+        ),
+        "summary_tokens_stale_many": (
+            "{count} long-lived access tokens older than {days} days: {listed}. Home "
+            "Assistant cannot tell whether they are still used; consider rotating "
+            "them."
+        ),
+        "summary_webhooks_public_one": (
+            "{count} automation accepting webhooks from outside the local network: "
+            "{listed}."
+        ),
+        "summary_webhooks_public_few": (
+            "{count} automations accepting webhooks from outside the local network: "
+            "{listed}."
+        ),
+        "summary_webhooks_public_many": (
+            "{count} automations accepting webhooks from outside the local network: "
+            "{listed}."
+        ),
+        "summary_router_updates_one": (
+            "Router firmware {count} update available: {listed}."
+        ),
+        "summary_router_updates_few": (
+            "Router firmware {count} updates available: {listed}."
+        ),
+        "summary_router_updates_many": (
+            "Router firmware {count} updates available: {listed}."
+        ),
+        "summary_radio_updates_one": (
+            "Radio coordinator or proxy firmware {count} update available: {listed}."
+        ),
+        "summary_radio_updates_few": (
+            "Radio coordinator or proxy firmware {count} updates available: {listed}."
+        ),
+        "summary_radio_updates_many": (
+            "Radio coordinator or proxy firmware {count} updates available: {listed}."
+        ),
+        "summary_discovered_devices_one": (
+            "Home Assistant discovered {count} unconfigured device on your network: "
+            "{listed}."
+        ),
+        "summary_discovered_devices_few": (
+            "Home Assistant discovered {count} unconfigured devices on your network: "
+            "{listed}."
+        ),
+        "summary_discovered_devices_many": (
+            "Home Assistant discovered {count} unconfigured devices on your network: "
+            "{listed}."
+        ),
+        "summary_guest_clients_one": (
+            "{count} guest Wi-Fi device you have not trusted is connected while "
+            "nobody is home: {listed}."
+        ),
+        "summary_guest_clients_few": (
+            "{count} guest Wi-Fi devices you have not trusted are connected while "
+            "nobody is home: {listed}."
+        ),
+        "summary_guest_clients_many": (
+            "{count} guest Wi-Fi devices you have not trusted are connected while "
+            "nobody is home: {listed}."
+        ),
+        "summary_item_days": "{name} ({days} d)",
+        "summary_webhook_critical_item": "{name} (can unlock or open an entry)",
+        "summary_discovered_item": "{name} ({handler} via {source})",
+        "summary_and_more": "and {count} more",
         "action_hint_high": "Urgent: check and secure it now.",
         "action_hint_medium": "Check soon and secure it if unexpected.",
         "action_hint_low": "Review when convenient.",
@@ -803,6 +900,102 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "Zigbee2MQTT přijímá nová zařízení, zatímco nikdo není doma (párování je "
             "zapnuté: {ids})."
         ),
+        "summary_addons_exposed_one": (
+            "{count} doplněk naslouchá na portech hostitele a je dostupný komukoli "
+            "ve vaší síti: {listed}."
+        ),
+        "summary_addons_exposed_few": (
+            "{count} doplňky naslouchají na portech hostitele a jsou dostupné "
+            "komukoli ve vaší síti: {listed}."
+        ),
+        "summary_addons_exposed_many": (
+            "{count} doplňků naslouchá na portech hostitele a je dostupných komukoli "
+            "ve vaší síti: {listed}."
+        ),
+        "summary_addons_unprotected_one": (
+            "{count} doplněk běží s vypnutým režimem ochrany, což mu dává plný "
+            "přístup k hostitelskému systému: {listed}."
+        ),
+        "summary_addons_unprotected_few": (
+            "{count} doplňky běží s vypnutým režimem ochrany, což jim dává plný "
+            "přístup k hostitelskému systému: {listed}."
+        ),
+        "summary_addons_unprotected_many": (
+            "{count} doplňků běží s vypnutým režimem ochrany, což jim dává plný "
+            "přístup k hostitelskému systému: {listed}."
+        ),
+        "summary_tokens_stale_one": (
+            "{count} dlouhodobý přístupový token starší než {days} dní: {listed}. "
+            "Home Assistant nepozná, zda se ještě používá; zvažte jeho výměnu."
+        ),
+        "summary_tokens_stale_few": (
+            "{count} dlouhodobé přístupové tokeny starší než {days} dní: {listed}. "
+            "Home Assistant nepozná, zda se ještě používají; zvažte jejich výměnu."
+        ),
+        "summary_tokens_stale_many": (
+            "{count} dlouhodobých přístupových tokenů starších než {days} dní: "
+            "{listed}. Home Assistant nepozná, zda se ještě používají; zvažte jejich "
+            "výměnu."
+        ),
+        "summary_webhooks_public_one": (
+            "{count} automatizace přijímá webhooky odkudkoli mimo místní síť: {listed}."
+        ),
+        "summary_webhooks_public_few": (
+            "{count} automatizace přijímají webhooky odkudkoli mimo místní síť: "
+            "{listed}."
+        ),
+        "summary_webhooks_public_many": (
+            "{count} automatizací přijímá webhooky odkudkoli mimo místní síť: {listed}."
+        ),
+        "summary_router_updates_one": (
+            "K dispozici je {count} aktualizace firmwaru routeru: {listed}."
+        ),
+        "summary_router_updates_few": (
+            "K dispozici jsou {count} aktualizace firmwaru routeru: {listed}."
+        ),
+        "summary_router_updates_many": (
+            "K dispozici je {count} aktualizací firmwaru routeru: {listed}."
+        ),
+        "summary_radio_updates_one": (
+            "K dispozici je {count} aktualizace firmwaru rádiového koordinátoru nebo "
+            "proxy: {listed}."
+        ),
+        "summary_radio_updates_few": (
+            "K dispozici jsou {count} aktualizace firmwaru rádiového koordinátoru "
+            "nebo proxy: {listed}."
+        ),
+        "summary_radio_updates_many": (
+            "K dispozici je {count} aktualizací firmwaru rádiového koordinátoru nebo "
+            "proxy: {listed}."
+        ),
+        "summary_discovered_devices_one": (
+            "Home Assistant ve vaší síti objevil {count} nenastavené zařízení: "
+            "{listed}."
+        ),
+        "summary_discovered_devices_few": (
+            "Home Assistant ve vaší síti objevil {count} nenastavená zařízení: "
+            "{listed}."
+        ),
+        "summary_discovered_devices_many": (
+            "Home Assistant ve vaší síti objevil {count} nenastavených zařízení: "
+            "{listed}."
+        ),
+        "summary_guest_clients_one": (
+            "K síti Wi-Fi pro hosty je připojeno {count} zařízení, kterému jste "
+            "nedůvěřovali, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_guest_clients_few": (
+            "K síti Wi-Fi pro hosty jsou připojena {count} zařízení, kterým jste "
+            "nedůvěřovali, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_guest_clients_many": (
+            "K síti Wi-Fi pro hosty je připojeno {count} zařízení, kterým jste "
+            "nedůvěřovali, zatímco nikdo není doma: {listed}."
+        ),
+        "summary_item_days": "{name} ({days} d)",
+        "summary_webhook_critical_item": "{name} (může odemknout nebo otevřít vstup)",
+        "summary_discovered_item": "{name} ({handler} přes {source})",
+        "summary_and_more": "a {count} dalších",
         "action_hint_high": "Naléhavé: zkontrolujte a zajistěte to hned.",
         "action_hint_medium": "Zkontrolujte brzy a zajistěte, pokud je to neobvyklé.",
         "action_hint_low": "Projděte si to, až budete mít čas.",
@@ -1126,6 +1319,79 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "summary_zigbee_permit_join_open_away": (
             "无人在家时，Zigbee2MQTT 正在接受新设备（允许加入已开启：{ids}）。"
         ),
+        "summary_addons_exposed_one": (
+            "{count} 个加载项在主机端口上监听，网络中的任何设备都能访问：{listed}。"
+        ),
+        "summary_addons_exposed_few": (
+            "{count} 个加载项在主机端口上监听，网络中的任何设备都能访问：{listed}。"
+        ),
+        "summary_addons_exposed_many": (
+            "{count} 个加载项在主机端口上监听，网络中的任何设备都能访问：{listed}。"
+        ),
+        "summary_addons_unprotected_one": (
+            "{count} 个加载项在关闭保护模式的情况下运行，可完全访问主机系统：{listed}。"
+        ),
+        "summary_addons_unprotected_few": (
+            "{count} 个加载项在关闭保护模式的情况下运行，可完全访问主机系统：{listed}。"
+        ),
+        "summary_addons_unprotected_many": (
+            "{count} 个加载项在关闭保护模式的情况下运行，可完全访问主机系统：{listed}。"
+        ),
+        "summary_tokens_stale_one": (
+            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "无法判断它们是否仍在使用；建议更换。"
+        ),
+        "summary_tokens_stale_few": (
+            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "无法判断它们是否仍在使用；建议更换。"
+        ),
+        "summary_tokens_stale_many": (
+            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "无法判断它们是否仍在使用；建议更换。"
+        ),
+        "summary_webhooks_public_one": (
+            "{count} 个自动化接受来自本地网络之外的 webhook：{listed}。"
+        ),
+        "summary_webhooks_public_few": (
+            "{count} 个自动化接受来自本地网络之外的 webhook：{listed}。"
+        ),
+        "summary_webhooks_public_many": (
+            "{count} 个自动化接受来自本地网络之外的 webhook：{listed}。"
+        ),
+        "summary_router_updates_one": "路由器固件有 {count} 个可用更新：{listed}。",
+        "summary_router_updates_few": "路由器固件有 {count} 个可用更新：{listed}。",
+        "summary_router_updates_many": "路由器固件有 {count} 个可用更新：{listed}。",
+        "summary_radio_updates_one": (
+            "无线协调器或代理固件有 {count} 个可用更新：{listed}。"
+        ),
+        "summary_radio_updates_few": (
+            "无线协调器或代理固件有 {count} 个可用更新：{listed}。"
+        ),
+        "summary_radio_updates_many": (
+            "无线协调器或代理固件有 {count} 个可用更新：{listed}。"
+        ),
+        "summary_discovered_devices_one": (
+            "Home Assistant 在您的网络中发现了 {count} 个未配置的设备：{listed}。"
+        ),
+        "summary_discovered_devices_few": (
+            "Home Assistant 在您的网络中发现了 {count} 个未配置的设备：{listed}。"
+        ),
+        "summary_discovered_devices_many": (
+            "Home Assistant 在您的网络中发现了 {count} 个未配置的设备：{listed}。"
+        ),
+        "summary_guest_clients_one": (
+            "无人在家时，访客 Wi-Fi 上连接了 {count} 台您未信任的设备：{listed}。"
+        ),
+        "summary_guest_clients_few": (
+            "无人在家时，访客 Wi-Fi 上连接了 {count} 台您未信任的设备：{listed}。"
+        ),
+        "summary_guest_clients_many": (
+            "无人在家时，访客 Wi-Fi 上连接了 {count} 台您未信任的设备：{listed}。"
+        ),
+        "summary_item_days": "{name}（{days} 天）",
+        "summary_webhook_critical_item": "{name}（可解锁或打开出入口）",
+        "summary_discovered_item": "{name}（{handler}，经由 {source}）",
+        "summary_and_more": "另外 {count} 个",
         "action_hint_high": "紧急：请立即检查并确保安全。",
         "action_hint_medium": "请尽快检查；如果不是预期内的，请确保安全。",
         "action_hint_low": "方便时查看一下。",
