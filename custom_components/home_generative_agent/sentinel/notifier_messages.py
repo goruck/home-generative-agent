@@ -445,17 +445,17 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "access to the host system: {listed}."
         ),
         "summary_tokens_stale_one": (
-            "{count} long-lived access token older than {days} days: {listed}. Home "
+            "{count} long-lived access token older than {age}: {listed}. Home "
             "Assistant cannot tell whether they are still used; consider rotating "
             "them."
         ),
         "summary_tokens_stale_few": (
-            "{count} long-lived access tokens older than {days} days: {listed}. Home "
+            "{count} long-lived access tokens older than {age}: {listed}. Home "
             "Assistant cannot tell whether they are still used; consider rotating "
             "them."
         ),
         "summary_tokens_stale_many": (
-            "{count} long-lived access tokens older than {days} days: {listed}. Home "
+            "{count} long-lived access tokens older than {age}: {listed}. Home "
             "Assistant cannot tell whether they are still used; consider rotating "
             "them."
         ),
@@ -513,10 +513,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{count} guest Wi-Fi devices you have not trusted are connected while "
             "nobody is home: {listed}."
         ),
+        "summary_age_days_one": "{days} days",
+        "summary_age_days_few": "{days} days",
+        "summary_age_days_many": "{days} days",
         "summary_item_days": "{name} ({days} d)",
         "summary_webhook_critical_item": "{name} (can unlock or open an entry)",
         "summary_discovered_item": "{name} ({handler} via {source})",
-        "summary_and_more": "and {count} more",
+        "summary_and_more_one": "and {count} more",
+        "summary_and_more_few": "and {count} more",
+        "summary_and_more_many": "and {count} more",
         "action_hint_high": "Urgent: check and secure it now.",
         "action_hint_medium": "Check soon and secure it if unexpected.",
         "action_hint_low": "Review when convenient.",
@@ -925,15 +930,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "přístup k hostitelskému systému: {listed}."
         ),
         "summary_tokens_stale_one": (
-            "{count} dlouhodobý přístupový token starší než {days} dní: {listed}. "
+            "{count} dlouhodobý přístupový token starší než {age}: {listed}. "
             "Home Assistant nepozná, zda se ještě používá; zvažte jeho výměnu."
         ),
         "summary_tokens_stale_few": (
-            "{count} dlouhodobé přístupové tokeny starší než {days} dní: {listed}. "
+            "{count} dlouhodobé přístupové tokeny starší než {age}: {listed}. "
             "Home Assistant nepozná, zda se ještě používají; zvažte jejich výměnu."
         ),
         "summary_tokens_stale_many": (
-            "{count} dlouhodobých přístupových tokenů starších než {days} dní: "
+            "{count} dlouhodobých přístupových tokenů starších než {age}: "
             "{listed}. Home Assistant nepozná, zda se ještě používají; zvažte jejich "
             "výměnu."
         ),
@@ -992,10 +997,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "K síti Wi-Fi pro hosty je připojeno {count} zařízení, kterým jste "
             "nedůvěřovali, zatímco nikdo není doma: {listed}."
         ),
+        "summary_age_days_one": "{days} den",
+        "summary_age_days_few": "{days} dny",
+        "summary_age_days_many": "{days} dní",
         "summary_item_days": "{name} ({days} d)",
         "summary_webhook_critical_item": "{name} (může odemknout nebo otevřít vstup)",
         "summary_discovered_item": "{name} ({handler} přes {source})",
-        "summary_and_more": "a {count} dalších",
+        "summary_and_more_one": "a {count} další",
+        "summary_and_more_few": "a {count} další",
+        "summary_and_more_many": "a {count} dalších",
         "action_hint_high": "Naléhavé: zkontrolujte a zajistěte to hned.",
         "action_hint_medium": "Zkontrolujte brzy a zajistěte, pokud je to neobvyklé.",
         "action_hint_low": "Projděte si to, až budete mít čas.",
@@ -1338,15 +1348,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
             "{count} 个加载项在关闭保护模式的情况下运行，可完全访问主机系统：{listed}。"
         ),
         "summary_tokens_stale_one": (
-            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "{count} 个长期访问令牌已超过 {age}：{listed}。Home Assistant "
             "无法判断它们是否仍在使用；建议更换。"
         ),
         "summary_tokens_stale_few": (
-            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "{count} 个长期访问令牌已超过 {age}：{listed}。Home Assistant "
             "无法判断它们是否仍在使用；建议更换。"
         ),
         "summary_tokens_stale_many": (
-            "{count} 个长期访问令牌已超过 {days} 天：{listed}。Home Assistant "
+            "{count} 个长期访问令牌已超过 {age}：{listed}。Home Assistant "
             "无法判断它们是否仍在使用；建议更换。"
         ),
         "summary_webhooks_public_one": (
@@ -1388,10 +1398,15 @@ _MESSAGES: dict[str, dict[str, str]] = {
         "summary_guest_clients_many": (
             "无人在家时，访客 Wi-Fi 上连接了 {count} 台您未信任的设备：{listed}。"
         ),
+        "summary_age_days_one": "{days} 天",
+        "summary_age_days_few": "{days} 天",
+        "summary_age_days_many": "{days} 天",
         "summary_item_days": "{name}（{days} 天）",
         "summary_webhook_critical_item": "{name}（可解锁或打开出入口）",
         "summary_discovered_item": "{name}（{handler}，经由 {source}）",
-        "summary_and_more": "另外 {count} 个",
+        "summary_and_more_one": "另外 {count} 个",
+        "summary_and_more_few": "另外 {count} 个",
+        "summary_and_more_many": "另外 {count} 个",
         "action_hint_high": "紧急：请立即检查并确保安全。",
         "action_hint_medium": "请尽快检查；如果不是预期内的，请确保安全。",
         "action_hint_low": "方便时查看一下。",

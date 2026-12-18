@@ -34,7 +34,8 @@ MAX_LISTED_ITEMS = 10
 def _counted(hass: HomeAssistant | None, key: str, count: int, **kwargs: Any) -> str:
     """Return the ``key`` sentence in the plural form *count* takes."""
     category = notif_plural_category(count)
-    return notif_msg(hass, f"{key}_{category}", count=count, **kwargs)
+    kwargs.setdefault("count", count)
+    return notif_msg(hass, f"{key}_{category}", **kwargs)
 
 
 def _join(items: Sequence[str]) -> str:
@@ -45,9 +46,7 @@ def _capped(hass: HomeAssistant | None, names: Sequence[str]) -> str:
     """Join *names*, capping the list with an "and N more" tail."""
     shown = list(names[:MAX_LISTED_ITEMS])
     if len(names) > MAX_LISTED_ITEMS:
-        shown.append(
-            notif_msg(hass, "summary_and_more", count=len(names) - MAX_LISTED_ITEMS)
-        )
+        shown.append(_counted(hass, "summary_and_more", len(names) - MAX_LISTED_ITEMS))
     return _join(shown)
 
 
@@ -94,9 +93,8 @@ def tokens_stale(ev: Mapping[str, Any], hass: HomeAssistant | None) -> str | Non
             for label, days in sorted(ages.items())
         ]
     )
-    return _counted(
-        hass, "summary_tokens_stale", len(ages), days=threshold, listed=listed
-    )
+    age = _counted(hass, "summary_age_days", threshold, days=threshold)
+    return _counted(hass, "summary_tokens_stale", len(ages), age=age, listed=listed)
 
 
 def webhooks_public(ev: Mapping[str, Any], hass: HomeAssistant | None) -> str | None:
@@ -193,6 +191,25 @@ def guest_clients(ev: Mapping[str, Any], hass: HomeAssistant | None) -> str | No
         len(names),
         listed=_capped(hass, [str(name) for name in names]),
     )
+
+
+def render(
+    rule_id: str, evidence: Mapping[str, Any], hass: HomeAssistant | None
+) -> str | None:
+    """
+    Return *rule_id*'s sentence from stored *evidence*, or None.
+
+    None when the rule has no renderer here, or when the stored evidence is
+    missing or malformed (a finding persisted by an older version, or
+    damaged): the caller then shows the stored sentence instead.
+    """
+    renderer = RENDERERS.get(rule_id)
+    if renderer is None:
+        return None
+    try:
+        return renderer(evidence, hass)
+    except (TypeError, ValueError, AttributeError, KeyError):
+        return None
 
 
 RENDERERS: dict[

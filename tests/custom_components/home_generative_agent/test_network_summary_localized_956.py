@@ -553,7 +553,7 @@ def test_guest_overflow_tail_is_localized() -> None:
         )
     )
     assert finding.evidence["summary"].endswith(", and 2 more.")
-    assert (_network_summary(finding, _hass("cs")) or "").endswith(", a 2 dalších.")
+    assert (_network_summary(finding, _hass("cs")) or "").endswith(", a 2 další.")
     assert (_network_summary(finding, _hass("zh-Hans")) or "").endswith("另外 2 个。")
 
 
@@ -599,6 +599,68 @@ def test_list_rules_stored_before_956_fall_back(ftype: str) -> None:
             "versions": {"update.x": {"installed": "1", "latest": "2"}},
             "summary": "Old sentence.",
         },
+        suggested_actions=[],
+        is_sensitive=True,
+    )
+    assert _network_summary(finding, _hass("cs")) == "Old sentence."
+
+
+def test_czech_overflow_tail_takes_the_omitted_counts_form() -> None:
+    def tail(n: int) -> str:
+        finding = _one(
+            NetworkGuestClientPresentRule().evaluate(
+                _guest_snapshot([_guest(f"g{i:02}") for i in range(n)])
+            )
+        )
+        return (_network_summary(finding, _hass("cs")) or "").rsplit(", ", 1)[-1]
+
+    assert tail(11) == "a 1 další."
+    assert tail(14) == "a 4 další."
+    assert tail(15) == "a 5 dalších."
+
+
+@pytest.mark.parametrize(
+    ("days", "phrase"), [(1, "1 den"), (3, "3 dny"), (30, "30 dní")]
+)
+def test_czech_token_age_threshold_takes_its_own_form(days: int, phrase: str) -> None:
+    finding = _one(
+        HaLongLivedTokenStaleRule(stale_days=days).evaluate(
+            _network_snapshot(
+                ha_security={"long_lived_token_age_days": {"a": 40, "b": 41}}
+            )
+        )
+    )
+    assert finding.evidence["summary"].startswith(
+        f"2 long-lived access tokens older than {days} days: "
+    )
+    assert f"starší než {phrase}: " in (_network_summary(finding, _hass("cs")) or "")
+
+
+@pytest.mark.parametrize(
+    ("ftype", "evidence"),
+    [
+        (
+            "ha_long_lived_token_stale",
+            {"threshold_days": 180, "token_age_days": {"t": None}},
+        ),
+        ("ha_addon_exposed_port", {"addons": {"ssh": None}}),
+        ("ha_webhook_automation_public", {"automations": ["a"], "critical": [{}]}),
+        (
+            "network_router_update_pending",
+            {"entity_ids": [{}], "versions": {}, "names": {}},
+        ),
+    ],
+)
+def test_malformed_list_evidence_falls_back(
+    ftype: str, evidence: dict[str, Any]
+) -> None:
+    finding = AnomalyFinding(
+        anomaly_id="bad",
+        type=ftype,
+        severity="low",
+        confidence=0.9,
+        triggering_entities=[],
+        evidence={**evidence, "summary": "Old sentence."},
         suggested_actions=[],
         is_sensitive=True,
     )

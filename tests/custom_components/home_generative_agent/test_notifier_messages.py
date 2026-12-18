@@ -296,9 +296,9 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "summary_addons_unprotected_one": {"count", "listed"},
     "summary_addons_unprotected_few": {"count", "listed"},
     "summary_addons_unprotected_many": {"count", "listed"},
-    "summary_tokens_stale_one": {"count", "days", "listed"},
-    "summary_tokens_stale_few": {"count", "days", "listed"},
-    "summary_tokens_stale_many": {"count", "days", "listed"},
+    "summary_tokens_stale_one": {"count", "age", "listed"},
+    "summary_tokens_stale_few": {"count", "age", "listed"},
+    "summary_tokens_stale_many": {"count", "age", "listed"},
     "summary_webhooks_public_one": {"count", "listed"},
     "summary_webhooks_public_few": {"count", "listed"},
     "summary_webhooks_public_many": {"count", "listed"},
@@ -317,7 +317,12 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "summary_item_days": {"name", "days"},
     "summary_webhook_critical_item": {"name"},
     "summary_discovered_item": {"name", "handler", "source"},
-    "summary_and_more": {"count"},
+    "summary_and_more_one": {"count"},
+    "summary_and_more_few": {"count"},
+    "summary_and_more_many": {"count"},
+    "summary_age_days_one": {"days"},
+    "summary_age_days_few": {"days"},
+    "summary_age_days_many": {"days"},
 }
 
 
