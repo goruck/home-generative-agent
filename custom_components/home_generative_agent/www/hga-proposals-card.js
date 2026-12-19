@@ -792,6 +792,18 @@ class HgaProposalsCard extends HTMLElement {
       "carbon",
       "safety",
     ];
+    const isMotionSensorId = (entityId) =>
+      (!entityId.includes(".") || entityId.startsWith("binary_sensor.")) &&
+      (entityId.includes("motion") || entityId.includes("vmd") ||
+        motionClassIds.has(entityId));
+    const hasMotionNamedEntry = entityIds.some(
+      (entityId) => isMotionSensorId(entityId) &&
+        ["window", "door", "entry"].some((token) => entityId.includes(token))
+    );
+    const hasLockOrAlarm = entityIds.some(
+      (entityId) => entityId.startsWith("lock.") ||
+        entityId.startsWith("alarm_control_panel.")
+    );
     let entryIds = entityIds.filter(
       (entityId) =>
         // Domain restriction mirrors _find_entry_entity_ids server-side
@@ -807,11 +819,11 @@ class HgaProposalsCard extends HTMLElement {
         // Motion-named IDs with an entry substring (outdoor_motion,
         // doorbell_motion) are motion sensors, not entries — mirrors the
         // server's non_motion_entry_ids guard (issue #516).
-        !(entityId.includes("motion") || entityId.includes("vmd")) &&
-        !motionClassIds.has(entityId)
+        !isMotionSensorId(entityId)
     );
     let entryIdsFromText = false;
-    if (entryIds.length === 0 && entryTextRe.test(text)) {
+    if (entryIds.length === 0 && !hasLockOrAlarm && !hasMotionNamedEntry &&
+        entryTextRe.test(text)) {
       // Locale-named entity IDs (e.g. Czech "okno") carry no English entry
       // token — when the candidate text names an entry, promote unclassified
       // binary_sensor/cover IDs (mirrors proposal_templates.py, issue #504).
@@ -831,12 +843,7 @@ class HgaProposalsCard extends HTMLElement {
     // proposal_templates.py, so a candidate with resolvable non-motion
     // evidence (person.*) plus an index-based motion path still predicts
     // the motion route the server takes (issue #518 review).
-    const evidenceMotionIds = entityIds.filter(
-      (entityId) =>
-        entityId.includes("motion") ||
-        entityId.includes("vmd") ||
-        motionClassIds.has(entityId)
-    );
+    const evidenceMotionIds = entityIds.filter(isMotionSensorId);
     let motionSensorIds = evidenceMotionIds;
     if (evidenceMotionIds.length === 0) {
       // Capture-group form instead of a lookbehind: a lookbehind regex
@@ -848,11 +855,7 @@ class HgaProposalsCard extends HTMLElement {
       let proseMatch;
       while ((proseMatch = proseIdRe.exec(text)) !== null) {
         const proseId = proseMatch[1];
-        if (
-          proseId.includes("motion") ||
-          proseId.includes("vmd") ||
-          motionClassIds.has(proseId)
-        ) {
+        if (isMotionSensorId(proseId)) {
           motionSensorIds.push(proseId);
         }
       }
@@ -864,37 +867,6 @@ class HgaProposalsCard extends HTMLElement {
     // _low_battery_route_applies in proposal_templates.py).
     const inactive = this._candidateInactivitySignal(candidate);
     const { hasLowBatterySignal } = this._lowBatteryContext(candidate, text);
-    const lowBatteryRoute =
-      hasLowBatterySignal ||
-      (entityIds.some(
-        (entityId) => entityId.startsWith("sensor.") && entityId.includes("battery")
-      ) &&
-        ["battery", "low", "below"].some((term) => text.includes(term)));
-    const exemptRoute =
-      lowBatteryRoute ||
-      [
-        "unavailable",
-        "offline",
-        "unreachable",
-        "stale",
-        "not updated",
-        "last seen",
-        "last updated",
-      ].some((term) => text.includes(term));
-    const citesDoorLockOrAlarm =
-      entryIds.length > 0 ||
-      entityIds.some(
-        (entityId) =>
-          entityId.startsWith("lock.") ||
-          entityId.startsWith("alarm_control_panel.")
-      );
-    if (
-      motionSensorIds.length > 0 &&
-      this._candidateAttachedInactivitySignal(candidate) &&
-      (citesDoorLockOrAlarm || !exemptRoute)
-    ) {
-      return null;
-    }
     // Low-battery context (issue #522) — computed before the entry legs so
     // the lock-battery precedence check below can mirror the normalizer,
     // whose lock-battery branch precedes the open-entry branches.
@@ -944,6 +916,28 @@ class HgaProposalsCard extends HTMLElement {
       if (fallback.length === 1) {
         batterySensorIds = fallback;
       }
+    }
+    const lowBatteryRoute = batterySensorIds.length > 0 &&
+      (hasLowBatterySignal ||
+        ["battery", "low", "below"].some((term) => text.includes(term)));
+    const exemptRoute =
+      lowBatteryRoute ||
+      [
+        "unavailable",
+        "offline",
+        "unreachable",
+        "stale",
+        "not updated",
+        "last seen",
+        "last updated",
+      ].some((term) => text.includes(term));
+    const citesDoorLockOrAlarm = entryIds.length > 0 || hasLockOrAlarm;
+    if (
+      motionSensorIds.length > 0 &&
+      this._candidateAttachedInactivitySignal(candidate) &&
+      (citesDoorLockOrAlarm || !exemptRoute)
+    ) {
+      return null;
     }
     // Lock-battery precedence: the normalizer routes lock + low-battery
     // candidates to low_battery_sensors (or refuses them) BEFORE any

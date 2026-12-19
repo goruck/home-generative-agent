@@ -1676,12 +1676,7 @@ def _find_motion_entity_ids(
         entity_id = _extract_entity_id_from_evidence_path(path)
         if entity_id is None:
             continue
-        if (
-            "motion" in entity_id
-            or "vmd" in entity_id
-            # Named in the home's language, motion by device class (#961).
-            or entity_id in motion_class_ids
-        ):
+        if _is_motion_sensor_id(entity_id, motion_class_ids):
             ids.append(entity_id)
     return sorted(set(ids))
 
