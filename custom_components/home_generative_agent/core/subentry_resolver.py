@@ -1109,12 +1109,19 @@ def _warn_unserved_opt_in(
     category_provider: Mapping[str, ModelProviderConfig],
     providers_by_id: Mapping[str, ModelProviderConfig],
 ) -> None:
-    """Log an opt-in feature that names no provider (none chosen, or deleted)."""
+    """
+    Log an opt-in feature that names no provider (none chosen, or deleted).
+
+    Not one held local: it does not run on the Conversation model, and setup
+    says so in a line of its own (#1216).
+    """
+    held = features_held_local(features, providers_by_id)
     for feature in features.values():
         cat = FEATURE_CATEGORY_MAP.get(feature.feature_type)
         if (
             cat in OPT_IN_CATEGORIES
             and cat not in category_provider
+            and cat not in held
             and not providers_by_id.get(feature.model_provider_id or "")
         ):
             LOGGER.warning(

@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import voluptuous as vol
@@ -34,6 +34,7 @@ from custom_components.home_generative_agent.const import (
     CONF_CRITICAL_ACTION_PIN_HASH,
     CONF_CRITICAL_ACTION_PIN_SALT,
     CONF_SCHEMA_FIRST_YAML,
+    SUBENTRY_TYPE_MODEL_PROVIDER,
 )
 from custom_components.home_generative_agent.conversation import HGAConversationEntity
 from custom_components.home_generative_agent.core.runtime import HGAData
@@ -398,3 +399,40 @@ async def test_schema_first_yaml_answers_without_streaming(hass: HomeAssistant) 
     last = house.chat_log.content[-1]
     assert isinstance(last, conversation.AssistantContent)
     assert last.agent_id == AGENT_ID
+
+
+@pytest.mark.parametrize(
+    ("providers", "held", "said"),
+    [
+        (0, {}, "isn't configured with a model provider"),
+        (1, {}, "Choose one for it in the Home Generative Agent settings."),
+        (1, {"chat": object()}, "Repairs page has the details."),
+    ],
+)
+async def test_a_stopped_conversation_feature_says_what_to_do(
+    hass: HomeAssistant,
+    monkeypatch: pytest.MonkeyPatch,
+    providers: int,
+    held: dict[str, object],
+    said: str,
+) -> None:
+    """With no provider to run on, "try again" would never help (#1216)."""
+    house = _House(hass, _model())
+    house.runtime_data.chat_has_provider = False
+    cast("Any", house.entity.entry).subentries = {
+        str(n): SimpleNamespace(subentry_type=SUBENTRY_TYPE_MODEL_PROVIDER)
+        for n in range(providers)
+    }
+    monkeypatch.setattr(hga_conversation, "held_local_features", lambda _entry: held)
+
+    ack = AsyncMock(return_value=None)
+    monkeypatch.setattr(house.entity, "_async_speak_turn_start_ack", ack)
+
+    result = await house.say("How is the house?")
+
+    # A pipeline that streamed the acknowledgement would not speak this.
+    ack.assert_not_awaited()
+
+    assert said in house.spoken(result)
+    assert "try again" not in house.spoken(result)
+    assert ("Repairs" in house.spoken(result)) is bool(held)

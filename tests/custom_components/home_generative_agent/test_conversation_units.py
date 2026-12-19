@@ -3859,6 +3859,7 @@ def _schema_first_turn(
             pending_actions=pending,
             model_deployments={},
             chat_model=types.SimpleNamespace(bind_tools=MagicMock()),
+            chat_has_provider=True,
             chat_model_options={},
             vision_model=None,
             summarization_model=None,

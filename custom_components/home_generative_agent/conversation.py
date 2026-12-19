@@ -159,6 +159,7 @@ from .core.fallback import (
 from .core.memories import memory_user as memory_store_user
 from .core.openai_client import SEPARATED_REASONING_KWARG, THINKING_OFF_LS_PARAM
 from .core.pipeline_guard import async_check_pin_pipeline_conflict
+from .core.subentry_resolver import held_local_features
 from .core.utils import (
     builds_differ,
     extract_final,
@@ -227,6 +228,36 @@ def _recommit_final_assistant_content(chat_log: conversation.ChatLog) -> None:
     ):
         _final_content = cast("conversation.AssistantContent", chat_log.content.pop())
         chat_log.async_add_assistant_content_without_tools(_final_content)
+
+
+def _no_chat_model_message(entry: ConfigEntry, *, has_provider: bool) -> str:
+    """
+    Say why the Conversation model cannot answer, and what to change.
+
+    *has_provider* is whether a provider serves the Conversation feature; one
+    can exist and not serve it (#1216).
+    """
+    if not any(
+        subentry.subentry_type == SUBENTRY_TYPE_MODEL_PROVIDER
+        for subentry in entry.subentries.values()
+    ):
+        return (
+            "This integration isn't configured with a model provider. "
+            "Go to Settings -> Devices & Services -> Home Generative Agent -> "
+            "Add Model Provider."
+        )
+    if has_provider:
+        return (
+            "This model doesn't support tool calling. "
+            "Choose a compatible model or provider."
+        )
+    msg = (
+        "The Conversation feature is stopped because it has no model provider "
+        "it can use. Choose one for it in the Home Generative Agent settings."
+    )
+    if "chat" in held_local_features(entry):
+        msg += " Home Assistant's Repairs page has the details."
+    return msg
 
 
 def _streaming_failure_content(stream_error: Exception | None) -> str:
@@ -2766,7 +2797,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         finally:
             end_pin_turn(runtime_data.pending_actions, pin_turn_id)
 
-    async def _async_handle_message_active(  # noqa: PLR0911, PLR0913, PLR0915
+    async def _async_handle_message_active(  # noqa: PLR0911, PLR0913
         self,
         user_input: conversation.ConversationInput,
         chat_log: conversation.ChatLog,
@@ -2840,6 +2871,22 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                 response=intent_response, conversation_id=conversation_id
             )
 
+        # Use the already-configured chat model from __init__.py. Checked before the
+        # acknowledgement: once a pipeline streams that, it never speaks an error.
+        base_llm = runtime_data.chat_model
+        if not runtime_data.chat_has_provider or not hasattr(base_llm, "bind_tools"):
+            _LOGGER.error("Error during conversation processing.")
+            intent_response = intent.IntentResponse(language=user_input.language)
+            intent_response.async_set_error(
+                intent.IntentResponseErrorCode.UNKNOWN,
+                _no_chat_model_message(
+                    self.entry, has_provider=runtime_data.chat_has_provider
+                ),
+            )
+            return conversation.ConversationResult(
+                response=intent_response, conversation_id=conversation_id
+            )
+
         # The schema-first path adds its whole reply at once, which a pipeline
         # already streaming (started by the acknowledgement) would never speak.
         ack = _voice_tool_acknowledgement(options, user_input)
@@ -2883,34 +2930,6 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                 ],
             )
         )
-
-        # Use the already-configured chat model from __init__.py.
-        base_llm = runtime_data.chat_model
-        if not hasattr(base_llm, "bind_tools"):
-            _LOGGER.error("Error during conversation processing.")
-            intent_response = intent.IntentResponse(language=user_input.language)
-            has_provider = any(
-                subentry.subentry_type == SUBENTRY_TYPE_MODEL_PROVIDER
-                for subentry in self.entry.subentries.values()
-            )
-            if not has_provider:
-                msg = (
-                    "This integration isn't configured with a model provider. "
-                    "Go to Settings -> Devices & Services -> Home Generative Agent -> "
-                    "Add Model Provider."
-                )
-            else:
-                msg = (
-                    "This model doesn't support tool calling. "
-                    "Choose a compatible model or provider."
-                )
-            intent_response.async_set_error(
-                intent.IntentResponseErrorCode.UNKNOWN,
-                msg,
-            )
-            return conversation.ConversationResult(
-                response=intent_response, conversation_id=conversation_id
-            )
 
         app_config: RunnableConfig = {
             "configurable": {

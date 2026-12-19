@@ -246,6 +246,28 @@ def test_sentinel_is_held_with_a_held_conversation() -> None:
     assert set(held_local_features(entry)) == {"chat", "sentinel"}
 
 
+@pytest.mark.parametrize(("cloud_left", "lines"), [(True, 0), (False, 1)])
+def test_a_held_sentinel_is_not_said_to_run_on_conversation(
+    caplog: pytest.LogCaptureFixture,
+    cloud_left: bool,  # noqa: FBT001
+    lines: int,
+) -> None:
+    """Setup logs that a held Sentinel is off; the resolver said the opposite."""
+    entry = _entry(
+        _provider(
+            "other", *(("openai", "cloud") if cloud_left else ("ollama", "edge"))
+        ),
+        _feature("conversation", "other", was="cloud" if cloud_left else "edge"),
+        _feature("sentinel_model", "gone", was="edge"),
+    )
+
+    with caplog.at_level("WARNING"):
+        resolve_runtime_options(cast("Any", entry))
+
+    said = [r for r in caplog.records if "runs on the Conversation" in r.getMessage()]
+    assert len(said) == lines
+
+
 def _issues(hass: Any, entry_id: str) -> list[ir.IssueEntry]:
     prefix = f"{ISSUE_FEATURE_HELD_LOCAL}_{entry_id}_"
     return [
@@ -279,7 +301,7 @@ def _held(*feature_types: str) -> dict[str, FeatureConfig]:
 
 @pytest.mark.asyncio
 async def test_setup_builds_no_model_for_a_held_feature_and_raises_the_issue(
-    hass: Any, monkeypatch: pytest.MonkeyPatch
+    hass: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """
     Held features run nothing, though an Ollama server answers at the default.
@@ -309,9 +331,15 @@ async def test_setup_builds_no_model_for_a_held_feature_and_raises_the_issue(
         ),
     )
 
-    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+    with caplog.at_level("INFO"):
+        assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
 
+    assert (
+        "chat=none, vlm=none, summarization=none, sentinel=none. embeddings=none."
+        in caplog.text
+    )
     runtime = entry.runtime_data
+    assert runtime.chat_has_provider is False
     assert isinstance(runtime.chat_model, hga_component.NullChat)
     assert isinstance(runtime.vision_model, hga_component.NullChat)
     assert isinstance(runtime.summarization_model, hga_component.NullChat)
