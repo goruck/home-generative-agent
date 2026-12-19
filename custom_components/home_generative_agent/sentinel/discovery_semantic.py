@@ -869,7 +869,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and not lock_ids
         and not alarm_ids
         and not any(
-            is_motion(entity_id)
+            _is_motion_sensor_named(entity_id, motion_class_ids)
             and any(token in entity_id for token in ("door", "window", "entry"))
             for entity_id in entity_ids
         )
@@ -1024,7 +1024,17 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # key names that one camera too (issue #1220).
         entities = camera_ids[:1]
     elif (
-        (inactive and low_battery_route)
+        (
+            # Inactivity with a low-battery route is keyed on the battery
+            # only when the normalizer refuses nothing else first: a motion
+            # subject and no entry, lock or alarm (issue #1176 review).
+            inactive
+            and low_battery_route
+            and motion_ids
+            and not inactivity_entry_ids
+            and not lock_ids
+            and not alarm_ids
+        )
         or has_low_battery_signal
         or (
             # Second arm mirrors the normalizer's disjunctive battery branch:
@@ -1570,9 +1580,23 @@ def _extract_entity_ids(evidence_paths: list[str]) -> list[str]:
 
 
 def _is_motion_named(entity_id: str) -> bool:
-    return ("." not in entity_id or entity_id.startswith("binary_sensor.")) and (
+    # Covers are never motion subjects: Motion Blinds names real blinds and
+    # garage doors cover.motionblinds_* (issue #1176 review). Mirrors
+    # _is_motion_subject_id in proposal_templates.py.
+    return not entity_id.startswith("cover.") and (
         "motion" in entity_id or "vmd" in entity_id
     )
+
+
+def _is_motion_sensor_named(
+    entity_id: str, motion_class_ids: frozenset[str] = frozenset()
+) -> bool:
+    # Stricter test for a motion sensor named after a door: only a
+    # binary_sensor or a domainless ID, as _is_motion_sensor_id in
+    # proposal_templates.py (issue #1136).
+    if "." in entity_id and not entity_id.startswith("binary_sensor."):
+        return False
+    return "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids
 
 
 def _extract_text_motion_ids(

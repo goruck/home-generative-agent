@@ -792,8 +792,17 @@ class HgaProposalsCard extends HTMLElement {
       "carbon",
       "safety",
     ];
+    // A motion sensor named after a door: binary_sensor or domainless only
+    // (mirrors _is_motion_sensor_id in proposal_templates.py, issue #1136).
     const isMotionSensorId = (entityId) =>
       (!entityId.includes(".") || entityId.startsWith("binary_sensor.")) &&
+      (entityId.includes("motion") || entityId.includes("vmd") ||
+        motionClassIds.has(entityId));
+    // A motion subject: anything motion-named except a cover, since Motion
+    // Blinds names covers cover.motionblinds_* (mirrors
+    // _is_motion_subject_id, issue #1176 review).
+    const isMotionSubjectId = (entityId) =>
+      !entityId.startsWith("cover.") &&
       (entityId.includes("motion") || entityId.includes("vmd") ||
         motionClassIds.has(entityId));
     const hasMotionNamedEntry = entityIds.some(
@@ -843,7 +852,7 @@ class HgaProposalsCard extends HTMLElement {
     // proposal_templates.py, so a candidate with resolvable non-motion
     // evidence (person.*) plus an index-based motion path still predicts
     // the motion route the server takes (issue #518 review).
-    const evidenceMotionIds = entityIds.filter(isMotionSensorId);
+    const evidenceMotionIds = entityIds.filter(isMotionSubjectId);
     let motionSensorIds = evidenceMotionIds;
     if (evidenceMotionIds.length === 0) {
       // Capture-group form instead of a lookbehind: a lookbehind regex
@@ -855,7 +864,7 @@ class HgaProposalsCard extends HTMLElement {
       let proseMatch;
       while ((proseMatch = proseIdRe.exec(text)) !== null) {
         const proseId = proseMatch[1];
-        if (isMotionSensorId(proseId)) {
+        if (isMotionSubjectId(proseId)) {
           motionSensorIds.push(proseId);
         }
       }
@@ -1088,7 +1097,13 @@ class HgaProposalsCard extends HTMLElement {
       return null;
     }
 
-    if (!inactive && (text.includes("motion") || text.includes("camera"))) {
+    // The normalizer's camera branch needs a motion sensor (issue #1176
+    // review); without one the candidate goes on to the later legs.
+    if (
+      motionSensorIds.length > 0 &&
+      !inactive &&
+      (text.includes("motion") || text.includes("camera"))
+    ) {
       if (!cameraId) {
         return null;
       }
