@@ -855,11 +855,7 @@ class HgaProposalsCard extends HTMLElement {
       let proseMatch;
       while ((proseMatch = proseIdRe.exec(text)) !== null) {
         const proseId = proseMatch[1];
-        if (
-          proseId.includes("motion") ||
-          proseId.includes("vmd") ||
-          motionClassIds.has(proseId)
-        ) {
+        if (isMotionSensorId(proseId)) {
           motionSensorIds.push(proseId);
         }
       }
