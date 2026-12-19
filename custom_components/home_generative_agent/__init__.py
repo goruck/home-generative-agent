@@ -5485,6 +5485,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
     entry.runtime_data = HGAData(
         options=options,
         chat_model=chat_model,
+        chat_has_provider="chat" not in unserved,
         chat_model_options=ollama_chat_model_options,
         vision_model=vision_model,
         summarization_model=summarization_model,
@@ -5644,13 +5645,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
         "chat=%s, vlm=%s, summarization=%s, sentinel=%s. embeddings=%s. "
         "OpenAI ok=%s, Ollama ok=%s, Gemini ok=%s, Anthropic ok=%s."
     )
+    # A category with no provider runs no model, whatever type the options'
+    # defaults name for it (#1216).
+    sentinel_label = sentinel_provider or ("none" if "chat" in unserved else "chat")
     LOGGER.info(
         msg,
-        chat_provider,
-        vlm_provider,
-        sum_provider,
-        sentinel_provider or "chat",
-        embedding_provider,
+        "none" if "chat" in unserved else chat_provider,
+        "none" if "vlm" in unserved else vlm_provider,
+        "none" if "summarization" in unserved else sum_provider,
+        "none" if "sentinel" in held_local else sentinel_label,
+        "none" if "embedding" in unserved else embedding_provider,
         openai_ok,
         ollama_any_ok,
         gemini_ok,

@@ -79,6 +79,9 @@ class HGAData:
     proposal_store: ProposalStore | None
     rule_registry: RuleRegistry | None
     baseline_updater: SentinelBaselineUpdater | None = None
+    # False when no provider serves the Conversation feature: chat_model is
+    # then a placeholder that answers nothing (#1216).
+    chat_has_provider: bool = True
     # Network / HA-security audit: persistent, non-secret user+token inventory.
     auth_inventory: AuthInventory | None = None
     # Radio devices known to this home (Zigbee, Z-Wave, Bluetooth, Matter).
