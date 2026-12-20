@@ -627,17 +627,17 @@ class HgaProposalsCard extends HTMLElement {
     );
   }
 
-  // The first camera the evidence cites, in any bracket form the model
-  // writes (mirrors camera_evidence_entity_ids in
-  // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
-  _cameraEvidenceEntityId(evidencePaths) {
+  // The cameras the evidence cites, first cited first (mirrors
+  // camera_evidence_entity_ids in sentinel/evidence_paths.py).
+  _cameraEvidenceEntityIds(evidencePaths) {
     if (!Array.isArray(evidencePaths)) {
-      return null;
+      return [];
     }
     const activityRe =
       /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
     const entityRe =
       /^entities\[(?:entity_id=|entity_ids contains )?[ \t]*['"`]?camera\.([a-z0-9_]+)['"`]?[ \t]*\]/;
+    const cameraIds = [];
     for (const path of evidencePaths) {
       if (typeof path !== "string") {
         continue;
@@ -647,10 +647,20 @@ class HgaProposalsCard extends HTMLElement {
       const stripped = path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, "");
       const match = activityRe.exec(stripped) || entityRe.exec(stripped);
       if (match) {
-        return `camera.${match[1]}`;
+        const cameraId = `camera.${match[1]}`;
+        if (!cameraIds.includes(cameraId)) {
+          cameraIds.push(cameraId);
+        }
       }
     }
-    return null;
+    return cameraIds;
+  }
+
+  // The first camera the evidence cites (mirrors
+  // camera_evidence_entity_ids(evidence_paths)[0] in evidence_paths.py).
+  // Nothing is inferred from the candidate ID.
+  _cameraEvidenceEntityId(evidencePaths) {
+    return this._cameraEvidenceEntityIds(evidencePaths)[0] ?? null;
   }
 
   // The text the normalizer reads, its fields in the same order (mirrors
@@ -957,6 +967,21 @@ class HgaProposalsCard extends HTMLElement {
         ? this._sanitizeRuleName(candidate?.candidate_id) || "low_battery_sensors"
         : null;
     }
+    const hasUnknownPerson =
+      ["unknown", "unrecognized", "stranger", "unidentified", "indeterminate"].some(
+        (term) => text.includes(term)
+      ) &&
+      ["person", "people", "face", "occupant", "resident"].some((term) =>
+        text.includes(term)
+      );
+    const cameraIds = this._cameraEvidenceEntityIds(evidencePaths);
+    const cameraId = cameraIds[0] || null;
+    // Unknown-person camera candidates normalize to an unknown-person camera
+    // rule (when home/away) or are refused (when presence is "any"), never to
+    // entry/lock/motion_without_camera rules (issue #1241 / #1220).
+    if (hasUnknownPerson && (cameraId || text.includes("cam"))) {
+      return null;
+    }
     const hasNight = this._nightSignal(canonicalPaths, text);
     // Occupancy resolves through the shared evidence-first signal — mirrors
     // evidence_paths.presence_signal via _presenceSignal (issue #524). A
@@ -1070,14 +1095,6 @@ class HgaProposalsCard extends HTMLElement {
     // wins for night-worded candidates, mirroring the normalizer's branch
     // order. Unknown-person and camera-evidence candidates keep their
     // camera-template routing (server-side day-branch guards).
-    const hasUnknownPerson =
-      ["unknown", "unrecognized", "stranger", "unidentified", "indeterminate"].some(
-        (term) => text.includes(term)
-      ) &&
-      ["person", "people", "face", "occupant", "resident"].some((term) =>
-        text.includes(term)
-      );
-    const cameraId = this._cameraEvidenceEntityId(evidencePaths);
     // Only a camera_activity[...] path takes the candidate to the camera
     // rule; one that just names a camera entity keeps the plain motion rule
     // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
@@ -1086,16 +1103,12 @@ class HgaProposalsCard extends HTMLElement {
       return "motion_detected_while_away";
     }
 
-    // An unknown-person candidate with a presence condition normalizes to an
-    // unknown-person camera rule, whose ID is not inferred here. It must not
-    // be taken for the motion rule below and hidden behind one (issue #1220
-    // review).
-    if (hasUnknownPerson && (isAway || isHome) && (cameraId || text.includes("cam"))) {
-      return null;
-    }
-
-    if (!inactive && (text.includes("motion") || text.includes("camera"))) {
-      if (!cameraId) {
+    if (
+      !inactive &&
+      !hasUnknownPerson &&
+      (text.includes("motion") || text.includes("camera"))
+    ) {
+      if (cameraIds.length !== 1) {
         return null;
       }
       return `motion_without_camera_${cameraId.replaceAll(".", "_")}`;
@@ -1278,6 +1291,21 @@ class HgaProposalsCard extends HTMLElement {
       .join(" ")
       .toLowerCase();
     const canonicalPaths = this._canonicalEvidencePaths(candidate);
+    const hasUnknownPerson =
+      ["unknown", "unrecognized", "stranger", "unidentified", "indeterminate"].some(
+        (term) => text.includes(term)
+      ) &&
+      ["person", "people", "face", "occupant", "resident"].some((term) =>
+        text.includes(term)
+      );
+    const cameraIds = this._cameraEvidenceEntityIds(evidencePaths);
+    const cameraId = cameraIds[0] || null;
+    // Unknown-person camera candidates normalize to an unknown-person camera
+    // rule (when home/away) or are refused (when presence is "any"), never to
+    // entry/lock/motion_without_camera rules (issue #1241 / #1220).
+    if (hasUnknownPerson && (cameraId || text.includes("cam"))) {
+      return null;
+    }
     const hasNight = this._nightSignal(canonicalPaths, text);
     // Evidence-first occupancy (issue #524): the old text-only substring
     // check never fired for structured away candidates, understating their

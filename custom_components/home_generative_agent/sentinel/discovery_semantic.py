@@ -962,14 +962,6 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         predicate = "open"
     elif _contains_any(text, ("unavailable", "offline", "unreachable")):
         predicate = "unavailable"
-    elif "disarmed" in text and not (inactive and motion_ids):
-        # Main's #1163 wording on the alarm route ("no motion for 24 hours
-        # while the alarm is disarmed") is refused by the alarm-motion
-        # branches; keyed disarmed, it would hide or suppress a real
-        # alarm-motion proposal on the same sensor (issue #1166 review). It
-        # falls through to the motion leg below. Without a motion entity it is
-        # an alarm proposal that keeps the disarmed key.
-        predicate = "disarmed"
     elif (
         (camera_ids or _contains_any(text, ("camera", "cam")))
         and _contains_any(
@@ -989,23 +981,34 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # applies — and prose with incidental "battery" but no qualifier
         # keeps its camera keying, matching the normalizer branch order.
         and not (lock_ids and _has_low_battery_signal(text, slug_text))
+        and not (
+            not camera_ids
+            and "disarmed" in text
+            and presence_signal(evidence_paths, text) == "any"
+        )
     ):
-        # Checked before the battery/power/motion legs, mirroring the
-        # normalizer's branch order (camera branches precede the battery
-        # and power branches): an unknown-person camera candidate that also
-        # cites a motion sensor or a power spike normalizes to the
-        # sensitive camera template, so keying it subject=motion or
-        # predicate=power_anomaly would let a plain motion or baseline
-        # rule's coverage check silently swallow the camera proposal
-        # (issue #518 verification reviews). Term lists mirror
-        # proposal_templates._UNKNOWN_TERMS/_PERSON_TERMS ("occupant"/
-        # "resident" cover their plurals as substrings). Text-only camera
-        # signals key entities= to match any-camera rules.
+        # Checked before the disarmed/battery/power/motion legs, mirroring the
+        # normalizer's branch order (unknown-person camera precedes alarm and
+        # battery/power branches, issue #1241 / #518): an unknown-person camera
+        # candidate that also cites an alarm panel, motion sensor, or power
+        # spike normalizes to the unknown-person camera route (or refuses), so
+        # keying it subject=alarm/motion/power would collapse or mis-dedup it.
+        # Term lists mirror proposal_templates._UNKNOWN_TERMS/_PERSON_TERMS
+        # ("occupant"/"resident" cover their plurals as substrings). Text-only
+        # camera signals key entities= to match any-camera rules.
         subject = "camera"
         predicate = "unknown_person"
         # The normalizer builds the rule on the first camera cited, so the
         # key names that one camera too (issue #1220).
         entities = camera_ids[:1]
+    elif "disarmed" in text and not (inactive and motion_ids):
+        # Main's #1163 wording on the alarm route ("no motion for 24 hours
+        # while the alarm is disarmed") is refused by the alarm-motion
+        # branches; keyed disarmed, it would hide or suppress a real
+        # alarm-motion proposal on the same sensor (issue #1166 review). It
+        # falls through to the motion leg below. Without a motion entity it is
+        # an alarm proposal that keeps the disarmed key.
+        predicate = "disarmed"
     elif _has_low_battery_signal(text, slug_text) or (
         # Second arm mirrors the normalizer's disjunctive battery branch:
         # battery-named sensor evidence plus battery/low/below prose routes

@@ -410,3 +410,36 @@ def test_card_keeps_the_plain_motion_rule_for_a_named_camera() -> None:
     assert out["results"][2:] == [
         cites_camera_activity(paths) for paths in _CAMERA_PATH_SETS
     ]
+
+
+def test_card_refuses_unknown_person_any_presence_and_multi_camera_motion() -> None:
+    """Proposals card returns null for #1241 unknown-person and multi-camera drafts."""
+    unknown_any_presence = {
+        "candidate_id": "outdoor_motion_unknown_person_alarm",
+        "title": "Outdoor motion detected with unknown person while alarm is disarmed",
+        "summary": "Motion near cameras with an unrecognized person.",
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.driveway_motion].state",
+            "camera_activity[camera_entity_id=camera.driveway].last_activity",
+            "camera_activity[camera_entity_id=camera.porch].last_activity",
+            "entities[entity_id=alarm_control_panel.home].state",
+        ],
+    }
+    multi_camera_motion = {
+        "candidate_id": "motion_multi_cam",
+        "title": "Outdoor motion with idle cameras",
+        "summary": "Motion with no camera activity.",
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.driveway_motion].state",
+            "camera_activity[camera_entity_id=camera.driveway].last_activity",
+            "camera_activity[camera_entity_id=camera.porch].last_activity",
+        ],
+    }
+    out = _run_card(
+        {"language": "en"},
+        [
+            ("_inferRuleIdFromCandidate", [unknown_any_presence]),
+            ("_inferRuleIdFromCandidate", [multi_camera_motion]),
+        ],
+    )
+    assert out["results"] == [None, None]
