@@ -4893,15 +4893,13 @@ def test_issue_1241_unknown_person_camera_with_alarm_keeps_camera_route() -> Non
         "template_id": normalized.template_id,
         "params": normalized.params,
     }
-    candidate_key = candidate_semantic_key(candidate)
-    assert candidate_key == (
-        "v1|subject=camera|predicate=unknown_person|night=1|home=1|scope=any|"
-        "entities=camera.yard"
-    )
-    assert rule_semantic_key(rule) == (
+    # The rule ignores the hour, so its "at night" proposal keys as the rule.
+    expected_key = (
         "v1|subject=camera|predicate=unknown_person|night=any|home=1|scope=any|"
         "entities=camera.yard"
     )
+    assert candidate_semantic_key(candidate) == expected_key
+    assert rule_semantic_key(rule) == expected_key
 
 
 def test_issue_1241_unknown_person_without_presence_is_refused() -> None:

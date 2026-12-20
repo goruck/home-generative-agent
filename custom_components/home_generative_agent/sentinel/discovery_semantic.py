@@ -31,6 +31,7 @@ from .evidence_paths import (
     network_posture_keys,
     night_signal,
     presence_signal,
+    states_unknown_person,
     usable_environmental_class_entity_ids,
     usable_motion_class_entity_ids,
 )
@@ -894,6 +895,36 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
             or not (inactivity_route_exempt(text) or low_battery_route)
         )
     )
+    unknown_person_on_camera = (
+        not inactivity_refused
+        and _has_unknown_person_signal(text)
+        and bool(camera_ids or _contains_any(text, ("camera", "cam")))
+    )
+    if unknown_person_on_camera:
+        # The normalizer is asked directly rather than mirrored, as for lock
+        # durations (#1241). Its unknown-person rules ignore the hour and the
+        # alarm, so a proposal worded "at night" keys as the rule it becomes
+        # and is covered by it; one it sends elsewhere (a battery, a lock)
+        # keys as that rule.
+        normalized = _normalized_rule(candidate, evidence_paths)
+        if normalized is not None:
+            rule_key = rule_semantic_key(
+                {"template_id": normalized.template_id, "params": normalized.params}
+            )
+            # Candidate keys never carry |template=; the statistical legs
+            # below key those.
+            if rule_key is not None and "|template=" not in rule_key:
+                return rule_key
+            unknown_person_on_camera = False
+        elif (
+            camera_ids and not lock_ids and states_unknown_person(text, evidence_paths)
+        ):
+            # Refused: keyed on the camera with no occupancy, which no rule
+            # is, so an alarm or motion rule cannot hide it.
+            return (
+                "v1|subject=camera|predicate=unknown_person|night=any|home=any|"
+                f"scope=any|entities={camera_ids[0]}"
+            )
     if not inactivity_refused and any(
         entity_id.split(".", 1)[0] in _ENTRY_DURATION_DOMAINS
         for entity_id in entity_ids
@@ -979,16 +1010,16 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         predicate = "open"
     elif _contains_any(text, ("unavailable", "offline", "unreachable")):
         predicate = "unavailable"
+    elif "disarmed" in text and not (inactive and motion_ids):
+        # Main's #1163 wording on the alarm route ("no motion for 24 hours
+        # while the alarm is disarmed") is refused by the alarm-motion
+        # branches; keyed disarmed, it would hide or suppress a real
+        # alarm-motion proposal on the same sensor (issue #1166 review). It
+        # falls through to the motion leg below. Without a motion entity it is
+        # an alarm proposal that keeps the disarmed key.
+        predicate = "disarmed"
     elif (
-        (camera_ids or _contains_any(text, ("camera", "cam")))
-        and _contains_any(
-            text,
-            ("unknown", "unrecognized", "stranger", "unidentified", "indeterminate"),
-        )
-        and _contains_any(
-            text,
-            ("person", "people", "face", "occupant", "resident"),
-        )
+        unknown_person_on_camera
         # The normalizer's lock-battery branch precedes its camera branches:
         # a compound candidate citing a lock plus low-battery wording
         # normalizes to low_battery_sensors, so it must not key as an
@@ -998,34 +1029,23 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # applies — and prose with incidental "battery" but no qualifier
         # keeps its camera keying, matching the normalizer branch order.
         and not (lock_ids and _has_low_battery_signal(text, slug_text))
-        and not (
-            not camera_ids
-            and "disarmed" in text
-            and presence_signal(evidence_paths, text) == "any"
-        )
     ):
-        # Checked before the disarmed/battery/power/motion legs, mirroring the
-        # normalizer's branch order (unknown-person camera precedes alarm and
-        # battery/power branches, issue #1241 / #518): an unknown-person camera
-        # candidate that also cites an alarm panel, motion sensor, or power
-        # spike normalizes to the unknown-person camera route (or refuses), so
-        # keying it subject=alarm/motion/power would collapse or mis-dedup it.
-        # Term lists mirror proposal_templates._UNKNOWN_TERMS/_PERSON_TERMS
-        # ("occupant"/"resident" cover their plurals as substrings). Text-only
-        # camera signals key entities= to match any-camera rules.
+        # Checked before the battery/power/motion legs, mirroring the
+        # normalizer's branch order (camera branches precede the battery
+        # and power branches): an unknown-person camera candidate that also
+        # cites a motion sensor or a power spike normalizes to the
+        # sensitive camera template, so keying it subject=motion or
+        # predicate=power_anomaly would let a plain motion or baseline
+        # rule's coverage check silently swallow the camera proposal
+        # (issue #518 verification reviews). Term lists mirror
+        # proposal_templates._UNKNOWN_TERMS/_PERSON_TERMS ("occupant"/
+        # "resident" cover their plurals as substrings). Text-only camera
+        # signals key entities= to match any-camera rules.
         subject = "camera"
         predicate = "unknown_person"
         # The normalizer builds the rule on the first camera cited, so the
         # key names that one camera too (issue #1220).
         entities = camera_ids[:1]
-    elif "disarmed" in text and not (inactive and motion_ids):
-        # Main's #1163 wording on the alarm route ("no motion for 24 hours
-        # while the alarm is disarmed") is refused by the alarm-motion
-        # branches; keyed disarmed, it would hide or suppress a real
-        # alarm-motion proposal on the same sensor (issue #1166 review). It
-        # falls through to the motion leg below. Without a motion entity it is
-        # an alarm proposal that keeps the disarmed key.
-        predicate = "disarmed"
     elif (
         (
             # Inactivity with a low-battery route is keyed on the battery
@@ -1156,7 +1176,15 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # own, and only with a resolved subject: subject-less inactivity
         # candidates key None so identity-hash dedup applies.
         if not inactive:
-            predicate = "active"
+            # Refused when it cites several cameras (issue #1241), so it must
+            # not key as the one-camera rule on the same sensors.
+            predicate = (
+                "active_several_cameras"
+                if subject == "motion"
+                and len(camera_ids) > 1
+                and _normalized_rule(candidate, evidence_paths) is None
+                else "active"
+            )
         elif subject != "unknown":
             predicate = "inactivity"
     if predicate == "unavailable" and sensor_ids:
@@ -1894,6 +1922,13 @@ def _threshold_rule_key(
     return rule_semantic_key(
         {"template_id": normalized.template_id, "params": normalized.params}
     )
+
+
+def _has_unknown_person_signal(text: str) -> bool:
+    """Mirror of the normalizer's _UNKNOWN_TERMS and _PERSON_TERMS check."""
+    return _contains_any(
+        text, ("unknown", "unrecognized", "stranger", "unidentified", "indeterminate")
+    ) and _contains_any(text, ("person", "people", "face", "occupant", "resident"))
 
 
 def _duration_rule_key(
