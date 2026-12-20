@@ -91,17 +91,61 @@ _DERIVED_ALIASES: Final = {
 
 # The camera an evidence path cites, in every bracket form the model writes:
 # camera_activity[entity_id=camera.x], camera_activity[camera_entity_id=x]
-# (the domain may be left off there), entities[entity_id=camera.x],
+# (the domain may be left off there, and the "=" spaced or missing),
+# camera_activity[last_activity for camera.x], entities[entity_id=camera.x],
 # entities[entity_ids contains camera.x] and entities[camera.x]. The ID may be
 # quoted.
 _CAMERA_ACTIVITY_PATH_RE = re.compile(
-    r"^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )"
-    r"[ \t]*['\"`]?(?:camera\.)?([a-z0-9_]+)['\"`]?[ \t]*\]"
+    r"^camera_activity\[(?:"
+    r"(?:(?:camera_)?entity_id(?:[ \t]*=|[ \t])|entity_ids contains )"
+    r"[ \t]*['\"`]?(?:camera\.)?"
+    r"|[a-z_]+ for [ \t]*['\"`]?camera\."
+    r")([a-z0-9_]+)['\"`]?[ \t]*\]"
 )
 _CAMERA_ENTITY_PATH_RE = re.compile(
     r"^entities\[(?:entity_id=|entity_ids contains )?"
     r"[ \t]*['\"`]?camera\.([a-z0-9_]+)['\"`]?[ \t]*\]"
 )
+
+
+# "unknown person", "unrecognized adult face", "a stranger": the text names a
+# person nobody knows. Whole words, close together, so "camera interface
+# status unknown" and "person.sam is unknown" do not count.
+_UNKNOWN_PERSON_RE = re.compile(
+    r"\bstrangers?\b|"
+    r"\b(?:unknown|unrecognized|unidentified|indeterminate)[ _-]+(?:[a-z]+[ _-]+)?"
+    r"(?:persons?|people|faces?|occupants?|residents?)(?![a-z0-9_]|\.[a-z0-9_])"
+)
+_PERSON_WORD_RE = re.compile(
+    r"\b(?:persons?|people|faces?|occupants?|residents?)(?![a-z0-9_]|\.[a-z0-9_])"
+)
+_NO_UNKNOWN_PERSON_RE = re.compile(
+    r"\b(?:no|without(?: an?| any)?)[ _-]+"
+    r"(?:unknown|unrecognized|unidentified|indeterminate|strangers?)\b"
+)
+
+
+def states_unknown_person(text: str, evidence_paths: object) -> bool:
+    """
+    Return True when a proposal is about an unknown person (issue #1241).
+
+    Stricter than the normalizer's any-words check, because it takes a
+    proposal away from the alarm and motion rules. Beside evidence on who the
+    camera recognized, the two words need not be together; the caller has
+    checked the first one.
+    """
+    if _NO_UNKNOWN_PERSON_RE.search(text):
+        return False
+    if _UNKNOWN_PERSON_RE.search(text):
+        return True
+    return (
+        _PERSON_WORD_RE.search(text) is not None
+        and isinstance(evidence_paths, (list, tuple))
+        and any(
+            isinstance(path, str) and "recognized_people" in path
+            for path in evidence_paths
+        )
+    )
 
 
 def _strip_camera_path(path: str) -> str:

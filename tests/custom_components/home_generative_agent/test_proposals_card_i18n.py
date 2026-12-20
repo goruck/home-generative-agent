@@ -312,6 +312,12 @@ _CAMERA_PATH_SETS: list[list[object]] = [
     ["entities[31].state", "camera_activity[3].x", "entities[camera.porch.state]"],
     ["entities[entity_id=sensor.camera_battery].state", None, 7],
     [],
+    # Spellings seen in stored proposals (issue #1241).
+    ["camera_activity[last_activity for camera.porch]"],
+    ["camera_activity[entity_id camera.porch].recognized_people"],
+    ["camera_activity[camera_entity_id = camera.porch].last_activity"],
+    # Without the domain "for" names nothing certain.
+    ["camera_activity[last_activity for porch]"],
 ]
 
 
@@ -322,14 +328,14 @@ def test_card_reads_the_camera_as_the_server_does() -> None:
 
     out = _run_card(
         {"language": "en"},
-        [("_cameraEvidenceEntityId", [paths]) for paths in _CAMERA_PATH_SETS],
+        [("_cameraEvidenceEntityIds", [paths]) for paths in _CAMERA_PATH_SETS],
     )
-    expected = [
-        (camera_evidence_entity_ids(paths) or [None])[0] for paths in _CAMERA_PATH_SETS
-    ]
+    expected = [camera_evidence_entity_ids(paths) for paths in _CAMERA_PATH_SETS]
     assert out["results"] == expected
-    assert expected[0] == "camera.porch"
-    assert expected[9] == "camera.garage"
+    assert expected[0] == ["camera.porch"]
+    assert expected[8] == ["camera.garage", "camera.porch"]
+    assert expected[9] == ["camera.garage"]
+    assert expected[-4:] == [["camera.porch"]] * 3 + [[]]
 
 
 def test_card_does_not_take_an_unknown_person_draft_for_a_motion_rule() -> None:

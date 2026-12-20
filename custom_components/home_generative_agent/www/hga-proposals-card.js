@@ -619,7 +619,7 @@ class HgaProposalsCard extends HTMLElement {
       return false;
     }
     const activityRe =
-      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
+      /^camera_activity\[(?:(?:(?:camera_)?entity_id(?:[ \t]*=|[ \t])|entity_ids contains )[ \t]*['"`]?(?:camera\.)?|[a-z_]+ for [ \t]*['"`]?camera\.)([a-z0-9_]+)['"`]?[ \t]*\]/;
     return evidencePaths.some(
       (path) =>
         typeof path === "string" &&
@@ -627,15 +627,40 @@ class HgaProposalsCard extends HTMLElement {
     );
   }
 
-  // The first camera the evidence cites, in any bracket form the model
-  // writes (mirrors camera_evidence_entity_ids in
-  // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
-  _cameraEvidenceEntityId(evidencePaths) {
-    if (!Array.isArray(evidencePaths)) {
-      return null;
+  // Mirrors states_unknown_person in sentinel/evidence_paths.py (issue #1241).
+  _statesUnknownPerson(candidate, evidencePaths) {
+    const text = this._candidateSignalText(candidate);
+    if (
+      /\b(?:no|without(?: an?| any)?)[ _-]+(?:unknown|unrecognized|unidentified|indeterminate|strangers?)\b/.test(
+        text
+      )
+    ) {
+      return false;
     }
+    return (
+      /\bstrangers?\b|\b(?:unknown|unrecognized|unidentified|indeterminate)[ _-]+(?:[a-z]+[ _-]+)?(?:persons?|people|faces?|occupants?|residents?)(?![a-z0-9_]|\.[a-z0-9_])/.test(
+        text
+      ) ||
+      (/\b(?:persons?|people|faces?|occupants?|residents?)(?![a-z0-9_]|\.[a-z0-9_])/.test(
+        text
+      ) &&
+        Array.isArray(evidencePaths) &&
+        evidencePaths.some(
+          (path) => typeof path === "string" && path.includes("recognized_people")
+        ))
+    );
+  }
+
+  // The cameras the evidence cites, first cited first, in any bracket form
+  // the model writes (mirrors camera_evidence_entity_ids in
+  // sentinel/evidence_paths.py). Nothing is inferred from the candidate ID.
+  _cameraEvidenceEntityIds(evidencePaths) {
+    if (!Array.isArray(evidencePaths)) {
+      return [];
+    }
+    const cameraIds = new Set();
     const activityRe =
-      /^camera_activity\[(?:(?:camera_)?entity_id=|entity_ids contains )[ \t]*['"`]?(?:camera\.)?([a-z0-9_]+)['"`]?[ \t]*\]/;
+      /^camera_activity\[(?:(?:(?:camera_)?entity_id(?:[ \t]*=|[ \t])|entity_ids contains )[ \t]*['"`]?(?:camera\.)?|[a-z_]+ for [ \t]*['"`]?camera\.)([a-z0-9_]+)['"`]?[ \t]*\]/;
     const entityRe =
       /^entities\[(?:entity_id=|entity_ids contains )?[ \t]*['"`]?camera\.([a-z0-9_]+)['"`]?[ \t]*\]/;
     for (const path of evidencePaths) {
@@ -647,10 +672,10 @@ class HgaProposalsCard extends HTMLElement {
       const stripped = path.replace(/^[ \t'"`]+|[ \t'"`]+$/g, "");
       const match = activityRe.exec(stripped) || entityRe.exec(stripped);
       if (match) {
-        return `camera.${match[1]}`;
+        cameraIds.add(`camera.${match[1]}`);
       }
     }
-    return null;
+    return [...cameraIds];
   }
 
   // The text the normalizer reads, its fields in the same order (mirrors
@@ -1006,10 +1031,40 @@ class HgaProposalsCard extends HTMLElement {
       }
     }
 
+    const hasUnknownPerson =
+      ["unknown", "unrecognized", "stranger", "unidentified", "indeterminate"].some(
+        (term) => text.includes(term)
+      ) &&
+      ["person", "people", "face", "occupant", "resident"].some((term) =>
+        text.includes(term)
+      );
+    const cameraIds = this._cameraEvidenceEntityIds(evidencePaths);
+    const cameraId = cameraIds[0];
+    // The normalizer makes an unknown-person rule, or, without a presence
+    // condition, refuses one that cites motion or gives an alarm state (issue
+    // #1241). Both come before its battery branch.
+    const unknownPersonRoute =
+      hasUnknownPerson &&
+      (isAway || isHome
+        ? Boolean(cameraId) || text.includes("cam")
+        : Boolean(cameraId) &&
+          this._statesUnknownPerson(candidate, evidencePaths) &&
+          ((motionSensorIds.length > 0 && !inactive) ||
+            (entityIds.some((entityId) =>
+              entityId.startsWith("alarm_control_panel.")
+            ) &&
+              ["armed_home", "armed_away", "armed_night", "disarmed"].some(
+                (term) => text.includes(term)
+              ))));
+
     // Non-lock low-battery candidates (issue #522): the lock-precedence
     // check above handled lock evidence; here the conjunctive signal plus a
     // battery sensor routes ahead of the unlocked-lock text leg.
-    if (hasLowBatterySignal && batterySensorIds.length > 0) {
+    if (
+      hasLowBatterySignal &&
+      batterySensorIds.length > 0 &&
+      !unknownPersonRoute
+    ) {
       return this._sanitizeRuleName(candidate?.candidate_id) || "low_battery_sensors";
     }
 
@@ -1073,14 +1128,6 @@ class HgaProposalsCard extends HTMLElement {
     // wins for night-worded candidates, mirroring the normalizer's branch
     // order. Unknown-person and camera-evidence candidates keep their
     // camera-template routing (server-side day-branch guards).
-    const hasUnknownPerson =
-      ["unknown", "unrecognized", "stranger", "unidentified", "indeterminate"].some(
-        (term) => text.includes(term)
-      ) &&
-      ["person", "people", "face", "occupant", "resident"].some((term) =>
-        text.includes(term)
-      );
-    const cameraId = this._cameraEvidenceEntityId(evidencePaths);
     // Only a camera_activity[...] path takes the candidate to the camera
     // rule; one that just names a camera entity keeps the plain motion rule
     // (mirrors cites_camera_activity in sentinel/evidence_paths.py).
@@ -1093,10 +1140,9 @@ class HgaProposalsCard extends HTMLElement {
     // unknown-person camera rule, whose ID is not inferred here. It must not
     // be taken for the motion rule below and hidden behind one (issue #1220
     // review).
-    if (hasUnknownPerson && (isAway || isHome) && (cameraId || text.includes("cam"))) {
+    if (unknownPersonRoute) {
       return null;
     }
-
     // The normalizer's camera branch needs a motion sensor (issue #1176
     // review); without one the candidate goes on to the later legs.
     if (
@@ -1104,7 +1150,8 @@ class HgaProposalsCard extends HTMLElement {
       !inactive &&
       (text.includes("motion") || text.includes("camera"))
     ) {
-      if (!cameraId) {
+      // One camera to a rule: the normalizer refuses several (issue #1241).
+      if (cameraIds.length !== 1) {
         return null;
       }
       return `motion_without_camera_${cameraId.replaceAll(".", "_")}`;

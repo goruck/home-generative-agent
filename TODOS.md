@@ -1779,6 +1779,17 @@ That satisfies all three cases at once: different devices with identical prose s
 
 ---
 
+### Proposals card and dedup key: two small camera-proposal mismatches
+
+**What:** (1) The card's `_extractEntityIds` does not read a bare evidence path (`binary_sensor.hall_motion.state`), which the normalizer does, so a motion-without-camera proposal citing its sensor that way shows no preview, or a low-battery one when it also cites a battery. (2) A motion proposal that also cites a door-named cover (`cover.garage_door`, `cover.motionblinds_door`) keys as `subject=entry_door`, and with a home condition previews an open-door rule, while the normalizer registers the motion rule, so the active rule does not cover its own proposal.
+
+**Why:** Found in the PR #1240 review. The server registers the right rule in both cases; only the preview and the dedup are off. 12 of 352 stored proposals on the field-test box use bare paths, and none hit (1).
+
+**How to apply:** Teach `_extractEntityIds` the dot-notation leg of `_extract_entity_id_from_evidence_path`, and key a motion-without-camera candidate from the normalizer's rule (`_normalized_rule`), as the unknown-person key does.
+
+**Effort:** S
+**Priority:** P3
+
 ### Night-branch guard symmetry for unknown-person/camera candidates
 
 **What:** The day-agnostic away-motion branch (v3.23.0) excludes unknown-person and camera-evidence candidates so they keep their camera-template routing, but the night branch (v3.22.0) still captures night-worded candidates of those classes — a "unknown person and motion at night while away" candidate registers a low-signal motion rule instead of the sensitive camera rule. Left asymmetric deliberately: changing the night branch's routing would re-key candidates whose rules users already activated (dedup churn without a migration story).
