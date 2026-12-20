@@ -24,6 +24,7 @@ from .evidence_paths import (
     candidate_pattern_prose,
     canonicalize_evidence_path,
     inactivity_route_exempt,
+    motion_class_entity_ids,
     network_client_direction,
     network_client_keys,
     network_posture_expected,
@@ -836,6 +837,7 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
     entry_unresolved = False
     window_ids = [e for e in window_ids if _is_entry_domain(e)]
     door_ids = [e for e in door_ids if _is_entry_domain(e)]
+    inactivity_entry_ids = door_ids + window_ids
     if entry_named and not window_ids and not door_ids and not lock_ids:
         # Only non-entry domains were door- or window-named
         # (light.garage_door_light). The normalizer then takes the cited
@@ -859,22 +861,37 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
     # an active door, lock or motion rule must not cover it, and it must not
     # suppress them. Mirrors the normalizer's condition, low-battery route
     # included.
+    # Match the normalizer's entry fallback even when the contact has no
+    # English entry token. A motion sensor named after a door blocks that
+    # fallback, as does a resolved lock or alarm.
+    if (
+        not inactivity_entry_ids
+        and not lock_ids
+        and not alarm_ids
+        and not any(
+            _is_motion_sensor_named(entity_id, motion_class_ids)
+            and any(token in entity_id for token in ("door", "window", "entry"))
+            for entity_id in entity_ids
+        )
+    ):
+        inactivity_entry_ids = _text_entry_entity_ids(
+            entity_ids, text, motion_class_entity_ids(candidate)
+        )
+    battery_ids = _named_battery_sensor_entity_ids(entity_ids)
+    has_low_battery_signal = _has_low_battery_signal(text, slug_text)
+    if not battery_ids and has_low_battery_signal:
+        battery_ids = _battery_sensor_entity_ids(entity_ids)
+    low_battery_route = bool(battery_ids) and (
+        has_low_battery_signal or _contains_any(text, ("battery", "low", "below"))
+    )
     inactivity_refused = bool(
         motion_ids
         and candidate_attached_inactivity_signal(candidate)
         and (
-            door_ids
-            or window_ids
+            inactivity_entry_ids
             or lock_ids
             or alarm_ids
-            or not (
-                inactivity_route_exempt(text)
-                or _has_low_battery_signal(text, slug_text)
-                or (
-                    _named_battery_sensor_entity_ids(entity_ids)
-                    and _contains_any(text, ("battery", "low", "below"))
-                )
-            )
+            or not (inactivity_route_exempt(text) or low_battery_route)
         )
     )
     if not inactivity_refused and any(
@@ -1006,44 +1023,59 @@ def candidate_semantic_key(  # noqa: C901, PLR0911, PLR0912, PLR0915
         # The normalizer builds the rule on the first camera cited, so the
         # key names that one camera too (issue #1220).
         entities = camera_ids[:1]
-    elif _has_low_battery_signal(text, slug_text) or (
-        # Second arm mirrors the normalizer's disjunctive battery branch:
-        # battery-named sensor evidence plus battery/low/below prose routes
-        # to low_battery_sensors even WITHOUT a low-battery qualifier — a
-        # "battery baseline deviation" candidate normalizes to the threshold
-        # template, so keying it predicate=power_anomaly (with night/home
-        # context preserved) would let context variants pile up as distinct
-        # novel candidates and the activated rule never dedup re-proposals.
-        # Named IDs only: the normalizer invokes its locale fallback solely
-        # on the conjunctive signal, so the fallback must not widen this arm.
-        named_battery_ids
-        and _contains_any(text, ("battery", "low", "below"))
-        # Sensor-only-evidence gate (pre-landing adversarial review,
-        # empirically reproduced regression): the normalizer's battery
-        # branch sits AFTER its alarm/motion/camera/entry branches, and the
-        # key chain does not mirror all of them — a motion+camera candidate
-        # that incidentally cites a battery sensor with bare "low" prose
-        # ("camera activity stays low") must keep its motion/camera keying,
-        # or an activated low_battery rule on that sensor silently swallows
-        # the unrelated proposal and the activated motion rule never dedups
-        # it. The arm therefore fires only when battery sensors are the
-        # ONLY subject evidence. Window/door/motion-named ids that are
-        # themselves battery-named (sensor.front_door_battery,
-        # sensor.hallway_motion_battery) do not block: the normalizer's
-        # _NON_ENTRY_ID_TOKENS contains "battery" and its away-motion
-        # branches guard on battery_sensor_ids, so such ids are never
-        # entries or motion subjects there and its battery branch handles
-        # them (Codex structured review). Mixed motion+battery shapes keep
-        # their (pre-existing, base-parity) keying rather than gaining a
-        # new mismatch.
-        # A cited camera alone does not take the candidate off the battery
-        # branch: the normalizer's camera branches need an unknown-person
-        # signal (keyed above) or a motion sensor (issue #1220 review).
-        and not (camera_ids and motion_ids)
-        and not lock_ids
-        and not alarm_ids
-        and all(
-            eid in named_battery_ids for eid in (*window_ids, *door_ids, *motion_ids)
+    elif (
+        (
+            # Inactivity with a low-battery route is keyed on the battery
+            # only when the normalizer refuses nothing else first: a motion
+            # subject and no entry, lock or alarm (issue #1176 review).
+            inactive
+            and low_battery_route
+            and motion_ids
+            and not inactivity_entry_ids
+            and not lock_ids
+            and not alarm_ids
+        )
+        or has_low_battery_signal
+        or (
+            # Second arm mirrors the normalizer's disjunctive battery branch:
+            # battery-named sensor evidence plus battery/low/below prose routes
+            # to low_battery_sensors even WITHOUT a low-battery qualifier — a
+            # "battery baseline deviation" candidate normalizes to the threshold
+            # template, so keying it predicate=power_anomaly (with night/home
+            # context preserved) would let context variants pile up as distinct
+            # novel candidates and the activated rule never dedup re-proposals.
+            # Named IDs only: the normalizer invokes its locale fallback solely
+            # on the conjunctive signal, so the fallback must not widen this arm.
+            named_battery_ids
+            and _contains_any(text, ("battery", "low", "below"))
+            # Sensor-only-evidence gate (pre-landing adversarial review,
+            # empirically reproduced regression): the normalizer's battery
+            # branch sits AFTER its alarm/motion/camera/entry branches, and the
+            # key chain does not mirror all of them — a motion+camera candidate
+            # that incidentally cites a battery sensor with bare "low" prose
+            # ("camera activity stays low") must keep its motion/camera keying,
+            # or an activated low_battery rule on that sensor silently swallows
+            # the unrelated proposal and the activated motion rule never dedups
+            # it. The arm therefore fires only when battery sensors are the
+            # ONLY subject evidence. Window/door/motion-named ids that are
+            # themselves battery-named (sensor.front_door_battery,
+            # sensor.hallway_motion_battery) do not block: the normalizer's
+            # _NON_ENTRY_ID_TOKENS contains "battery" and its away-motion
+            # branches guard on battery_sensor_ids, so such ids are never
+            # entries or motion subjects there and its battery branch handles
+            # them (Codex structured review). Mixed motion+battery shapes keep
+            # their (pre-existing, base-parity) keying rather than gaining a
+            # new mismatch.
+            # A cited camera alone does not take the candidate off the battery
+            # branch: the normalizer's camera branches need an unknown-person
+            # signal (keyed above) or a motion sensor (issue #1220 review).
+            and not (camera_ids and motion_ids)
+            and not lock_ids
+            and not alarm_ids
+            and all(
+                eid in named_battery_ids
+                for eid in (*window_ids, *door_ids, *motion_ids)
+            )
         )
     ):
         predicate = "low_battery"
@@ -1548,7 +1580,23 @@ def _extract_entity_ids(evidence_paths: list[str]) -> list[str]:
 
 
 def _is_motion_named(entity_id: str) -> bool:
-    return "motion" in entity_id or "vmd" in entity_id
+    # Covers are never motion subjects: Motion Blinds names real blinds and
+    # garage doors cover.motionblinds_* (issue #1176 review). Mirrors
+    # _is_motion_subject_id in proposal_templates.py.
+    return not entity_id.startswith("cover.") and (
+        "motion" in entity_id or "vmd" in entity_id
+    )
+
+
+def _is_motion_sensor_named(
+    entity_id: str, motion_class_ids: frozenset[str] = frozenset()
+) -> bool:
+    # Stricter test for a motion sensor named after a door: only a
+    # binary_sensor or a domainless ID, as _is_motion_sensor_id in
+    # proposal_templates.py (issue #1136).
+    if "." in entity_id and not entity_id.startswith("binary_sensor."):
+        return False
+    return "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids
 
 
 def _extract_text_motion_ids(

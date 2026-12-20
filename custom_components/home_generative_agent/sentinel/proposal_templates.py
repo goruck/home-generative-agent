@@ -1618,6 +1618,22 @@ def _is_motion_sensor_id(
     return "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids
 
 
+def _is_motion_subject_id(
+    entity_id: str, motion_class_ids: frozenset[str] = frozenset()
+) -> bool:
+    """
+    Return True for evidence that counts as a motion subject.
+
+    Wider than ``_is_motion_sensor_id``: a ``sensor.*_last_motion`` or
+    ``event.*_motion`` entity still makes a motion proposal. Only covers are
+    left out, because the Motion Blinds integration names real blinds and
+    garage doors ``cover.motionblinds_*`` (issue #1176 review).
+    """
+    if entity_id.startswith("cover."):
+        return False
+    return "motion" in entity_id or "vmd" in entity_id or entity_id in motion_class_ids
+
+
 def _find_motion_named_entry_ids(
     evidence_paths: list[str], motion_class_ids: frozenset[str] = frozenset()
 ) -> list[str]:
@@ -1676,12 +1692,7 @@ def _find_motion_entity_ids(
         entity_id = _extract_entity_id_from_evidence_path(path)
         if entity_id is None:
             continue
-        if (
-            "motion" in entity_id
-            or "vmd" in entity_id
-            # Named in the home's language, motion by device class (#961).
-            or entity_id in motion_class_ids
-        ):
+        if _is_motion_subject_id(entity_id, motion_class_ids):
             ids.append(entity_id)
     return sorted(set(ids))
 
