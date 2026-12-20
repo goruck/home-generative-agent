@@ -39,6 +39,7 @@ from .evidence_paths import (
     network_posture_keys,
     night_signal,
     presence_signal,
+    states_unknown_person,
     threshold_sensor_kind,
     usable_environmental_class_entity_ids,
     usable_motion_class_entity_ids,
@@ -300,6 +301,8 @@ _CYCLICAL_LOAD_TOKENS: frozenset[str] = frozenset(
 # the cycle. Whole-token matched like _ENVIRONMENTAL_SIGNAL_TERMS.
 _DIURNAL_ENV_TOKENS = ("illuminance", "lux")
 _ALARM_STATES = ("armed_home", "armed_away", "armed_night", "disarmed", "triggered")
+# States that send a candidate citing an alarm panel to alarm_state_mismatch.
+_ALARM_MISMATCH_TERMS = ("armed_home", "armed_away", "armed_night", "disarmed")
 _UNKNOWN_TERMS = (
     "unknown",
     "unrecognized",
@@ -555,6 +558,17 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         text, _PERSON_TERMS
     )
     has_camera_signal = camera_id is not None or _contains_any(text, _CAMERA_TERMS)
+    # A stranger on camera is what the proposal is about; an alarm state, a
+    # motion sensor or the word "window" beside it is context. The branches
+    # for those run first, so each leaves such a proposal to the
+    # unknown-person branches (issue #1241). A camera only named in the text
+    # counts when an any-camera rule can be built, which needs occupancy.
+    # "camera" in full: "cam" also matches "came".
+    unknown_person_on_camera = (
+        has_unknown_person_signal
+        and states_unknown_person(text, evidence_paths)
+        and (camera_id is not None or ("camera" in text and presence != "any"))
+    )
     summary = {
         "alarm_id": alarm_id,
         "lock_ids": lock_ids,
@@ -582,6 +596,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
         and not inactive
+        and not unknown_person_on_camera
     ):
         default_rule_id = "motion_detected_at_night_while_alarm_disarmed"
         return NormalizationResult(
@@ -608,6 +623,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and _contains_any(text, ("motion", "vmd"))
         and _contains_any(text, ("alarm", "disarmed"))
         and not inactive
+        and not unknown_person_on_camera
     ):
         default_rule_id = (
             f"motion_while_alarm_disarmed_and_home_present_{alarm_id.replace('.', '_')}"
@@ -775,7 +791,8 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         alarm_id
         and not motion_ids
         and not entry_ids
-        and _contains_any(text, ("armed_home", "armed_away", "armed_night", "disarmed"))
+        and not unknown_person_on_camera
+        and _contains_any(text, _ALARM_MISMATCH_TERMS)
     ):
         detected_state = _extract_alarm_state(text) or "armed_home"
         effective_presence = presence if presence != "any" else "home"
@@ -1064,6 +1081,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
         and not motion_named_entry_ids
         and has_night
         and presence == "away"
+        and not unknown_person_on_camera
         and _contains_any(text, ("open", "window"))
     ):
         return NormalizationResult(
@@ -1117,12 +1135,40 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             )
         )
 
+    # The unknown-person rules need to know whether anyone is home. Without
+    # that, the proposal is refused rather than handed to the motion branch
+    # below, or to the alarm branch it skipped above: the user would get a
+    # rule about something else (issue #1241).
+    if unknown_person_on_camera and (
+        (motion_ids and not inactive)
+        or (alarm_id and _contains_any(text, _ALARM_MISMATCH_TERMS))
+    ):
+        return NormalizationResult(
+            normalized=None,
+            reason_code="unsupported_pattern",
+            details={
+                "reason": "an unknown-person rule needs a home or away condition",
+                **summary,
+            },
+        )
+
     if (
         motion_ids
         and camera_id
         and _contains_any(text, ("motion", "camera", "activity"))
         and not inactive
     ):
+        if len(camera_evidence_entity_ids(evidence_paths)) > 1:
+            # The rule holds one camera, so motion in one area would alert
+            # that a camera in another area is idle (issue #1241).
+            return NormalizationResult(
+                normalized=None,
+                reason_code="unsupported_pattern",
+                details={
+                    "reason": "a motion-without-camera rule watches one camera",
+                    **summary,
+                },
+            )
         return NormalizationResult(
             normalized=NormalizedRule(
                 rule_id=f"motion_without_camera_{camera_id.replace('.', '_')}",
