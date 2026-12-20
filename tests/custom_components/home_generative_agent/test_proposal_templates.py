@@ -4866,3 +4866,96 @@ def test_issue_1166_door_and_lock_proposals_beside_a_quiet_motion_sensor(
     )
     assert result.normalized is not None
     assert result.normalized.template_id == template_id
+
+
+def test_issue_1241_unknown_person_camera_with_alarm_keeps_camera_route() -> None:
+    """Unknown-person camera proposals citing the alarm keep the camera route (#1241)."""
+    candidate = {
+        "candidate_id": "unknown_person_yard_alarm_home",
+        "title": "Unknown person detected in the yard at night while home",
+        "summary": "Unknown person seen on camera while the alarm is disarmed.",
+        "pattern": "unknown person on camera when alarm disarmed",
+        "suggested_type": "security",
+        "confidence_hint": 0.8,
+        "evidence_paths": [
+            "camera_activity[camera_entity_id=camera.yard].recognized_people",
+            "entities[entity_id=alarm_control_panel.home].state",
+            "derived.is_night",
+            "derived.anyone_home",
+        ],
+    }
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "unknown_person_camera_when_home"
+    assert normalized.params == {"camera_entity_id": "camera.yard"}
+    rule = {
+        "rule_id": normalized.rule_id,
+        "template_id": normalized.template_id,
+        "params": normalized.params,
+    }
+    # The rule ignores the hour, so its "at night" proposal keys as the rule.
+    expected_key = (
+        "v1|subject=camera|predicate=unknown_person|night=any|home=1|scope=any|"
+        "entities=camera.yard"
+    )
+    assert candidate_semantic_key(candidate) == expected_key
+    assert rule_semantic_key(rule) == expected_key
+
+
+def test_issue_1241_unknown_person_without_presence_is_refused() -> None:
+    """Unknown-person proposals without home/away must refuse, not misroute (#1241)."""
+    motion_multi_cam = {
+        "candidate_id": "outdoor_motion_unknown_person_alarm",
+        "title": "Outdoor motion detected with unknown person while alarm is disarmed",
+        "summary": "Motion near cameras with an unrecognized person detected.",
+        "pattern": "motion and unknown person while alarm disarmed",
+        "suggested_type": "security",
+        "confidence_hint": 0.7,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.driveway_motion].state",
+            "entities[entity_id=binary_sensor.porch_motion].state",
+            "entities[entity_id=binary_sensor.yard_motion].state",
+            "camera_activity[camera_entity_id=camera.driveway].last_activity",
+            "camera_activity[camera_entity_id=camera.porch].last_activity",
+            "entities[entity_id=alarm_control_panel.home].state",
+        ],
+    }
+    result_motion = explain_normalize_candidate(motion_multi_cam)
+    assert result_motion.normalized is None
+    assert result_motion.reason_code == "unsupported_pattern"
+
+    alarm_only = {
+        "candidate_id": "unknown_person_camera_alarm_any_presence",
+        "title": "Unknown person on camera while alarm is disarmed",
+        "summary": "An unrecognized person was detected while the alarm is disarmed.",
+        "pattern": "unknown person on camera and alarm disarmed",
+        "suggested_type": "security",
+        "confidence_hint": 0.7,
+        "evidence_paths": [
+            "camera_activity[camera_entity_id=camera.yard].recognized_people",
+            "entities[entity_id=alarm_control_panel.home].state",
+        ],
+    }
+    result_alarm = explain_normalize_candidate(alarm_only)
+    assert result_alarm.normalized is None
+    assert result_alarm.reason_code == "unsupported_pattern"
+
+
+def test_issue_1241_motion_without_camera_refuses_multiple_cameras() -> None:
+    """motion_without_camera_activity refuses proposals citing multiple cameras (#1241)."""
+    candidate = {
+        "candidate_id": "motion_without_multi_cameras",
+        "title": "Outdoor motion with idle cameras",
+        "summary": "Motion detected with no camera activity on either camera.",
+        "pattern": "motion without camera activity",
+        "suggested_type": "security",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "entities[entity_id=binary_sensor.driveway_motion].state",
+            "camera_activity[camera_entity_id=camera.driveway].last_activity",
+            "camera_activity[camera_entity_id=camera.porch].last_activity",
+        ],
+    }
+    result = explain_normalize_candidate(candidate)
+    assert result.normalized is None
+    assert result.reason_code == "unsupported_pattern"
