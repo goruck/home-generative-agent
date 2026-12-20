@@ -449,7 +449,10 @@ def test_card_mirrors_the_motion_class_gate() -> None:
         "        ? allMotionClassIds" in card
     )
     assert "!allMotionClassIds.has(entityId)" in card
-    assert card.count(" motionClassIds.has(") + card.count("!motionClassIds.has(") == 3
+    assert "motionClassIds.has(entityId)" in card
+    assert "!isMotionSensorId(entityId)" in card
+    assert "entityIds.filter(isMotionSubjectId)" in card
+    assert "if (isMotionSubjectId(proseId))" in card
 
 
 def test_card_mirrors_the_inactivity_gate() -> None:
@@ -463,8 +466,8 @@ def test_card_mirrors_the_inactivity_gate() -> None:
         '(text.includes("motion") || text.includes("vmd")) &&\n      !inactive &&'
         in card
     )
-    assert (
-        'if (!inactive && (text.includes("motion") || text.includes("camera")))' in card
+    assert "motionSensorIds.length > 0 &&" + "\n      !inactive &&" in card.replace(
+        "\r\n", "\n"
     )
 
 
