@@ -70,11 +70,12 @@ jobs:
             --constraints-out "$RUNNER_TEMP/constraints-newest.txt"
 
         # Installed the way HA installs the integration: the manifest's pins
-        # under HA's package constraints.
+        # under HA's package constraints. The test requirements too, so a
+        # package HA pins doesn't float to a release HA doesn't run.
         - name: "Install requirements for HA ${{ steps.check.outputs.ha_version }}"
           if: steps.check.outputs.run_tests == 'true'
           run: |
-            python3 -m pip install -r "$RUNNER_TEMP/test-newest.txt"
+            python3 -m pip install -r "$RUNNER_TEMP/test-newest.txt" -c "$RUNNER_TEMP/constraints-newest.txt"
             python3 -m pip install -r requirements_runtime_manifest.txt -c "$RUNNER_TEMP/constraints-newest.txt"
 
         - name: "Test against HA ${{ steps.check.outputs.ha_version }}"
