@@ -16,8 +16,10 @@ venv:
 devdeps: venv
 	$(PIP) install -r requirements/dev.txt
 
+# Under the pinned HA's package constraints, as CI and HA itself install.
 testdeps: venv
-	$(PIP) install -r requirements/test.txt
+	$(PY) scripts/check_ha_versions.py constraints $(VENV)/ha-constraints.txt
+	$(PIP) install -r requirements/test.txt -c $(VENV)/ha-constraints.txt
 
 # Generate pinned runtime requirements from manifest and install them into the venv
 runtimedeps: venv

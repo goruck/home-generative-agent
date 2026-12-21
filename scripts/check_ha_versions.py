@@ -33,6 +33,14 @@ Two modes:
     can run the suite against it. Runs on a schedule, so a conflict shows up
     during HA's beta week instead of on release day.
 
+``constraints``
+    Write the ``package_constraints.txt`` of the HA version pinned in
+    ``requirements/test.txt``, for installing the test requirements under it
+    as HA installs everything. Without it, a package HA pins but the test
+    pins leave open floats to its newest release: ``habluetooth`` 10.0 left
+    every test erroring in the plugin's Bluetooth fixture while HA itself
+    pins 7.2.1.
+
 Needs ``uv`` on PATH for the resolution step. Everything else is stdlib.
 """
 
@@ -381,6 +389,17 @@ def _cmd_latest(requirements_out: Path | None, constraints_out: Path | None) -> 
     return 1 if failed else 0
 
 
+def _cmd_constraints(out: Path) -> int:
+    pins = _test_pins()
+    ha_version = _exact_version(pins[HA][0]) if HA in pins else None
+    if not ha_version:
+        _annotate("error", f"requirements/test.txt must pin {HA} exactly (==).")
+        return 1
+    out.write_text(HAPins(ha_version).constraints_text)
+    print(f"Home Assistant {ha_version}'s package constraints written to {out}")
+    return 0
+
+
 def main() -> int:
     """Run the check named on the command line."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
@@ -397,9 +416,16 @@ def main() -> int:
         type=Path,
         help="write the newest HA's package_constraints.txt here",
     )
+    constraints = sub.add_parser(
+        "constraints",
+        help="write the pinned HA's package_constraints.txt (for test installs)",
+    )
+    constraints.add_argument("out", type=Path, help="file to write")
     args = parser.parse_args()
     if args.mode == "pins":
         return _cmd_pins()
+    if args.mode == "constraints":
+        return _cmd_constraints(args.out)
     return _cmd_latest(args.requirements_out, args.constraints_out)
 
 
