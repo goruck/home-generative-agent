@@ -2673,12 +2673,15 @@ async def get_camera_last_events(  # noqa: D417
     )
 
 
-# Captions a camera history read returns (#1253): per camera when one is asked
-# for, and per camera when all are, so six cameras over a week stay near 90
-# captions of at most 300 characters, about 7k tokens. A camera with more
-# captions in the period is thinned evenly across it, and the result says so.
+# Captions a camera history read returns (#1253): 40 when one camera is asked
+# for, 15 per camera when all are, and at most 120 in all, so six cameras over
+# a week stay near 90 captions of at most 300 characters, about 7k tokens, and
+# a home with many cameras gets fewer per camera, not a longer result. A
+# camera with more captions in the period is thinned evenly across it, and the
+# result says so.
 CAMERA_HISTORY_MAX_PER_CAMERA = 40
 CAMERA_HISTORY_MAX_PER_CAMERA_ALL = 15
+CAMERA_HISTORY_MAX_TOTAL = 120
 CAMERA_HISTORY_CAPTION_MAX_CHARS = 300
 _CAMERA_HISTORY_TIMEOUT_SEC = 25
 NO_CAMERA_HISTORY_DATABASE = (
@@ -2848,12 +2851,25 @@ def _camera_history_entries(
         if row["unknown_person"] is True:
             caption["unknown_face"] = True
         captions[camera_entity_id].append(caption)
+    # The per-camera cap is applied in the database; the total one here, as
+    # the number of cameras with captions is known only now.
+    share = max(1, CAMERA_HISTORY_MAX_TOTAL // max(1, len(entries)))
     for camera_entity_id, entry in entries.items():
-        shown = captions[camera_entity_id]
+        shown = _spread(captions[camera_entity_id], share)
         if len(shown) < entry["captions_in_period"]:
             entry["shown"] = len(shown)
         entry["captions"] = shown
     return list(entries.values())
+
+
+def _spread(items: list[Any], limit: int) -> list[Any]:
+    """Keep at most *limit* items, evenly spaced, the first always among them."""
+    if len(items) <= limit:
+        return items
+    if limit == 1:
+        return items[:1]
+    last = len(items) - 1
+    return [items[round(i * last / (limit - 1))] for i in range(limit)]
 
 
 def _clip_text(text: str, limit: int) -> str:

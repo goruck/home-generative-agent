@@ -306,3 +306,32 @@ async def test_the_query_matches_a_camera_on_its_whole_namespace(
     assert params["prefix"] == prefix
     assert "prefix = %(prefix)s" in query
     assert params["cap"] == 15
+
+
+async def test_many_cameras_share_the_total(hass: HomeAssistant) -> None:
+    cameras = 20
+    rows = [
+        _row(f"cam_{c:02}", f"cam {c} caption {i}", i, 50)
+        for c in range(cameras)
+        for i in range(hga_tools.CAMERA_HISTORY_MAX_PER_CAMERA_ALL)
+    ]
+    history = _history(await _call(hass, _Calls(rows)))
+
+    share = hga_tools.CAMERA_HISTORY_MAX_TOTAL // cameras
+    assert len(history["cameras"]) == cameras
+    for entry in history["cameras"]:
+        assert entry["shown"] == share
+        texts = [c["caption"] for c in entry["captions"]]
+        # Newest and oldest of the camera's sample are both kept.
+        assert texts[0].endswith("caption 0")
+        assert texts[-1].endswith(
+            f"caption {hga_tools.CAMERA_HISTORY_MAX_PER_CAMERA_ALL - 1}"
+        )
+    total = sum(len(e["captions"]) for e in history["cameras"])
+    assert total <= hga_tools.CAMERA_HISTORY_MAX_TOTAL
+
+
+def test_spread_keeps_both_ends() -> None:
+    assert hga_tools._spread(list(range(10)), 4) == [0, 3, 6, 9]
+    assert hga_tools._spread(list(range(10)), 1) == [0]
+    assert hga_tools._spread([1, 2], 5) == [1, 2]
