@@ -335,3 +335,54 @@ def test_spread_keeps_both_ends() -> None:
     assert hga_tools._spread(list(range(10)), 4) == [0, 3, 6, 9]
     assert hga_tools._spread(list(range(10)), 1) == [0]
     assert hga_tools._spread([1, 2], 5) == [1, 2]
+
+
+async def test_the_time_shown_is_when_the_frame_was_captured(
+    hass: HomeAssistant,
+) -> None:
+    await hass.config.async_set_time_zone("America/Los_Angeles")
+    # Captured 23:59 local, stored (analyzed) after midnight.
+    row = _row("side", "A fox.", 0, 1)
+    row["key"] = "snapshot_20261221_235930.jpg"
+    late = _row("side", "Odd key.", 0, 2)
+    late["key"] = "not-a-snapshot"
+    history = _history(await _call(hass, _Calls([row, late])))
+
+    seen, fallback = history["cameras"][0]["captions"]
+    assert seen["time"] == "2026-12-21 23:59"
+    assert fallback["time"] == "2026-12-22 07:00"
+
+
+async def test_a_future_period_is_a_refusal(hass: HomeAssistant) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    calls = _Calls()
+    result = await _call(
+        hass,
+        calls,
+        local_start_time="2026-12-23T08:00:00",
+        local_end_time="2026-12-23T10:00:00",
+    )
+    assert isinstance(result, ToolFailure)
+    assert "before now" in result
+    assert calls.kwargs == []
+
+
+async def test_a_period_running_past_now_ends_now(hass: HomeAssistant) -> None:
+    await hass.config.async_set_time_zone("UTC")
+    calls = _Calls()
+    history = _history(
+        await _call(
+            hass,
+            calls,
+            local_start_time="2026-12-22T08:00:00",
+            local_end_time="2026-12-23T10:00:00",
+        )
+    )
+    assert calls.kwargs[0]["until"] == _NOW
+    assert history["period_used"] == "2026-12-22 08:00 to 2026-12-22 15:00."
+
+
+async def test_an_impossible_date_is_a_refusal(hass: HomeAssistant) -> None:
+    result = await _call(hass, _Calls(), local_start_time="2026-02-29T10:00:00")
+    assert isinstance(result, ToolFailure)
+    assert "start_time not valid" in result

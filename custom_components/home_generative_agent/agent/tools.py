@@ -93,6 +93,7 @@ from ..core.memories import (  # noqa: TID252
     store_available,
 )
 from ..core.utils import extract_final, verify_pin  # noqa: TID252
+from ..core.video_helpers import epoch_from_path  # noqa: TID252
 from ..sentinel.network_audit import (  # noqa: TID252
     NetworkAuditReport,
 )
@@ -2323,7 +2324,12 @@ def _as_utc(dattim: str | None, default: datetime, error_message: str) -> dateti
     if dattim is None:
         return default
 
-    parsed_datetime = dt_util.parse_datetime(dattim)
+    try:
+        parsed_datetime = dt_util.parse_datetime(dattim)
+    except ValueError:
+        # A well-formed but impossible date ("2026-02-29T10:00:00") raises
+        # instead of returning None; the model is told the same either way.
+        parsed_datetime = None
     if parsed_datetime is None:
         raise HomeAssistantError(error_message)
 
@@ -2767,8 +2773,12 @@ async def get_camera_history(  # noqa: D417, PLR0911
             f"{err}: give times as %Y-%m-%dT%H:%M:%S local time, or leave "
             "both out for the last 24 hours"
         )
+    # Nothing is stored ahead of now: the period read, and reported, ends here.
+    end_time = min(end_time, now)
     if start_time >= end_time:
-        return ToolFailure("The start time must be before the end time.")
+        return ToolFailure(
+            "The start time must be before the end time, and before now."
+        )
 
     per_camera = (
         CAMERA_HISTORY_MAX_PER_CAMERA
@@ -2791,7 +2801,7 @@ async def get_camera_history(  # noqa: D417, PLR0911
             "Tell the user, and to try again shortly."
         )
 
-    period = (start_time, min(end_time, now))
+    period = (start_time, end_time)
     result: dict[str, Any] = {}
     note = _default_period_note(local_start_time, local_end_time, period)
     if not note:
@@ -2840,7 +2850,7 @@ def _camera_history_entries(
             entries[camera_entity_id] = entry
             captions[camera_entity_id] = []
         caption: dict[str, Any] = {
-            "time": dt_util.as_local(row["created_at"]).strftime("%Y-%m-%d %H:%M"),
+            "time": _caption_seen_at(row).strftime("%Y-%m-%d %H:%M"),
             "caption": _clip_text(
                 str(row["content"] or "").strip(), CAMERA_HISTORY_CAPTION_MAX_CHARS
             ),
@@ -2860,6 +2870,22 @@ def _camera_history_entries(
             entry["shown"] = len(shown)
         entry["captions"] = shown
     return list(entries.values())
+
+
+def _caption_seen_at(row: Any) -> datetime:
+    """
+    Return the local time a caption's first frame was captured.
+
+    The caption is keyed by its first snapshot's name, which carries the
+    local capture time (snapshot_YYYYMMDD_HHMMSS); it is stored only after
+    the batch is analyzed, up to minutes later. A key in another form falls
+    back to when the caption was stored.
+    """
+    key = str(row.get("key") or "")
+    try:
+        return dt_util.as_local(dt_util.utc_from_timestamp(epoch_from_path(Path(key))))
+    except (ValueError, IndexError):
+        return dt_util.as_local(row["created_at"])
 
 
 def _spread(items: list[Any], limit: int) -> list[Any]:
