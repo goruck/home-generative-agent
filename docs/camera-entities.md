@@ -269,6 +269,8 @@ Active only in `notify_on_anomaly` mode. Repeated low-value notifications are su
 
 **Stored captions are kept for 30 days** ([#709](https://github.com/goruck/home-generative-agent/issues/709)). Every analyzed batch stores its caption, whether it notified or not, so a scene that keeps recurring always has a recent caption and stays deduplicated. A caption not written for 30 days is deleted with its embedding, every hour, the first time an hour after Home Assistant starts; a scene that has not been seen for that long notifies once more when it returns. The first run after upgrading deletes all older captions in batches of 2,000, pausing between batches.
 
+**Asking about past camera activity** ([#1253](https://github.com/goruck/home-generative-agent/issues/1253)). The stored captions are also what the agent reads when you ask about the past, such as "what did the cameras see this week?" or "was anyone at the front door yesterday?". It can go back as far as the captions are kept, 30 days, and needs the Database to be set up. A busy camera's captions are thinned evenly across the period you ask about, so the answer is drawn from a sample over a long period, not from every caption.
+
 **Lexical fast path:** A 30-minute window suppresses repeated artifact captions (nighttime glare, monochrome blur, empty walkway descriptions) even when the vector score falls below the threshold.
 
 ---

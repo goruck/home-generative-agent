@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import aiofiles
 import homeassistant.util.dt as dt_util
+import psycopg
 import voluptuous as vol
 import yaml
 from homeassistant.components import camera
@@ -50,9 +51,11 @@ from voluptuous import MultipleInvalid
 from ..const import (  # noqa: TID252
     AUTOMATION_TOOL_BLUEPRINT_NAME,
     AUTOMATION_TOOL_EVENT_REGISTERED,
+    CAPTION_RETENTION_DAYS,
     CONF_CRITICAL_ACTION_PIN_HASH,
     CONF_CRITICAL_ACTION_PIN_SALT,
     CONF_NOTIFY_SERVICE,
+    CONF_VIDEO_ANALYZER_MODE,
     CONF_VLM_PROMPT_EXTRA,
     CONF_VLM_RESPONSE_LANGUAGE,
     CRITICAL_PIN_MAX_LEN,
@@ -77,6 +80,7 @@ from ..const import (  # noqa: TID252
     VLM_USER_KW_TEMPLATE,
     VLM_USER_PROMPT,
 )
+from ..core.caption_store import async_caption_history  # noqa: TID252
 from ..core.conversation_helpers import _resolve_entity_id  # noqa: TID252
 from ..core.fallback import (  # noqa: TID252
     ProviderRefusedError,
@@ -89,6 +93,7 @@ from ..core.memories import (  # noqa: TID252
     store_available,
 )
 from ..core.utils import extract_final, verify_pin  # noqa: TID252
+from ..core.video_helpers import epoch_from_path  # noqa: TID252
 from ..sentinel.network_audit import (  # noqa: TID252
     NetworkAuditReport,
 )
@@ -117,7 +122,7 @@ from .automation_targets import (
     normalize_notify_service,
     service_exists,
 )
-from .camera_activity import get_camera_last_events_from_states
+from .camera_activity import camera_area_name, get_camera_last_events_from_states
 from .critical_push import CriticalPushResult, apply_critical_push
 from .helpers import (
     MAX_PIN_ATTEMPTS,
@@ -2319,7 +2324,12 @@ def _as_utc(dattim: str | None, default: datetime, error_message: str) -> dateti
     if dattim is None:
         return default
 
-    parsed_datetime = dt_util.parse_datetime(dattim)
+    try:
+        parsed_datetime = dt_util.parse_datetime(dattim)
+    except ValueError:
+        # A well-formed but impossible date ("2026-02-29T10:00:00") raises
+        # instead of returning None; the model is told the same either way.
+        parsed_datetime = None
     if parsed_datetime is None:
         raise HomeAssistantError(error_message)
 
@@ -2667,6 +2677,225 @@ async def get_camera_last_events(  # noqa: D417
         allow_unicode=True,
         sort_keys=False,
     )
+
+
+# Captions a camera history read returns (#1253): 40 when one camera is asked
+# for, 15 per camera when all are, and at most 120 in all, so six cameras over
+# a week stay near 90 captions of at most 300 characters, about 7k tokens, and
+# a home with many cameras gets fewer per camera, not a longer result. A
+# camera with more captions in the period is thinned evenly across it, and the
+# result says so.
+CAMERA_HISTORY_MAX_PER_CAMERA = 40
+CAMERA_HISTORY_MAX_PER_CAMERA_ALL = 15
+CAMERA_HISTORY_MAX_TOTAL = 120
+CAMERA_HISTORY_CAPTION_MAX_CHARS = 300
+_CAMERA_HISTORY_TIMEOUT_SEC = 25
+NO_CAMERA_HISTORY_DATABASE = (
+    "Camera history is not available: no database is set up for this "
+    "integration, so no camera captions are stored. Tell the user, and that "
+    "camera history needs the Database to be set up in this integration."
+)
+
+
+@tool(parse_docstring=True)
+async def get_camera_history(  # noqa: D417, PLR0911
+    camera_name: str | None = None,
+    local_start_time: str | None = None,
+    local_end_time: str | None = None,
+    *,
+    config: Annotated[RunnableConfig, InjectedToolArg()],
+) -> str:
+    """
+    Get what the cameras saw over a period: stored video analysis captions.
+
+    Use this for questions about past camera activity, such as "what did the
+    cameras see this week?", "was anyone at the front door yesterday?" or
+    "summarize the driveway camera since Monday". For only the latest event
+    per camera use get_camera_last_events; to look at a camera right now use
+    get_and_analyze_camera_image. Captions are kept for 30 days.
+
+    Args:
+        camera_name: Optional camera name or entity ID (e.g. 'front door' or
+            'camera.front_door'). Leave out for all cameras.
+        local_start_time: Start of the period in "%Y-%m-%dT%H:%M:%S" local time.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            both times for the last 24 hours. Leave out only this one for a
+            period ending at a time: the 24 hours before it is used.
+        local_end_time: End of the period in "%Y-%m-%dT%H:%M:%S" local time.
+            Use the home's local wall-clock time and no UTC offset. Leave out
+            only this one for "since" a time: the period runs up to now.
+
+    Returns:
+        For each camera with captions in the period: captions_in_period, and
+        captions newest first, each with its local time and text. When a
+        camera had more captions than are shown, "shown" says how many are,
+        spread evenly across the period. "not_notified: true" marks a scene
+        that was seen and stored but sent no notification, usually because it
+        repeated an earlier one. "unknown_face: true" marks a scene where face
+        recognition saw someone it did not know. "period_used" gives the
+        period read; state it in the answer when it was not asked for.
+
+    """
+    if "configurable" not in config:
+        return ToolFailure("Configuration not found. Please check your setup.")
+    configurable = config["configurable"]
+    hass: HomeAssistant = configurable["hass"]
+    runtime_data = configurable.get("hga_runtime_data")
+    pool = getattr(runtime_data, "pool", None)
+    if pool is None:
+        return ToolFailure(NO_CAMERA_HISTORY_DATABASE)
+
+    camera_name = _given_time(camera_name)
+    camera_object_id: str | None = None
+    if camera_name is not None:
+        camera_entity_id = _resolve_camera_entity_id(hass, camera_name)
+        if camera_entity_id is None:
+            return ToolFailure(
+                f"Camera '{camera_name}' was not found. Available cameras: "
+                f"{_available_camera_names(hass)}"
+            )
+        camera_object_id = camera_entity_id.removeprefix("camera.")
+
+    local_start_time = _given_time(local_start_time)
+    local_end_time = _given_time(local_end_time)
+    now = dt_util.utcnow()
+    try:
+        end_time = _as_utc(
+            dattim=local_end_time, default=now, error_message="end_time not valid"
+        )
+        start_time = _as_utc(
+            dattim=local_start_time,
+            default=end_time - timedelta(days=1),
+            error_message="start_time not valid",
+        )
+    except HomeAssistantError as err:
+        return ToolFailure(
+            f"{err}: give times as %Y-%m-%dT%H:%M:%S local time, or leave "
+            "both out for the last 24 hours"
+        )
+    # Nothing is stored ahead of now: the period read, and reported, ends here.
+    end_time = min(end_time, now)
+    if start_time >= end_time:
+        return ToolFailure(
+            "The start time must be before the end time, and before now."
+        )
+
+    per_camera = (
+        CAMERA_HISTORY_MAX_PER_CAMERA
+        if camera_object_id is not None
+        else CAMERA_HISTORY_MAX_PER_CAMERA_ALL
+    )
+    try:
+        async with asyncio.timeout(_CAMERA_HISTORY_TIMEOUT_SEC):
+            rows = await async_caption_history(
+                pool,
+                since=start_time,
+                until=end_time,
+                cap=per_camera,
+                camera=camera_object_id,
+            )
+    except (TimeoutError, psycopg.Error) as err:
+        LOGGER.warning("Could not read camera history: %s", err)
+        return ToolFailure(
+            "Camera history could not be read from the database just now. "
+            "Tell the user, and to try again shortly."
+        )
+
+    period = (start_time, end_time)
+    result: dict[str, Any] = {}
+    note = _default_period_note(local_start_time, local_end_time, period)
+    if not note:
+        start, end = (dt_util.as_local(t).strftime("%Y-%m-%d %H:%M") for t in period)
+        note = {"period_used": f"{start} to {end}."}
+    result.update(note)
+    if start_time < now - timedelta(days=CAPTION_RETENTION_DAYS):
+        result["retention_note"] = (
+            f"Captions are kept for {CAPTION_RETENTION_DAYS} days, so the "
+            "start of this period is no longer stored."
+        )
+    result["cameras"] = _camera_history_entries(hass, rows)
+    if not rows:
+        video_off = (
+            configurable.get("options", {}).get(CONF_VIDEO_ANALYZER_MODE) == "disable"
+        )
+        result["cameras"] = (
+            "No camera captions are stored for this period. Video analysis "
+            "is turned off in this integration, so new camera activity is "
+            "not recorded."
+            if video_off
+            else "No camera captions are stored for this period."
+        )
+    return yaml.dump(
+        {"camera_history": result},
+        default_flow_style=False,
+        allow_unicode=True,
+        sort_keys=False,
+    )
+
+
+def _camera_history_entries(
+    hass: HomeAssistant, rows: list[Any]
+) -> list[dict[str, Any]]:
+    """Group caption rows by camera into what get_camera_history returns."""
+    entries: dict[str, dict[str, Any]] = {}
+    captions: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        camera_entity_id = f"camera.{row['camera']}"
+        if camera_entity_id not in entries:
+            entry: dict[str, Any] = {"camera_entity_id": camera_entity_id}
+            area = camera_area_name(hass, camera_entity_id)
+            if area:
+                entry["area"] = area
+            entry["captions_in_period"] = int(row["total"])
+            entries[camera_entity_id] = entry
+            captions[camera_entity_id] = []
+        caption: dict[str, Any] = {
+            "time": _caption_seen_at(row).strftime("%Y-%m-%d %H:%M"),
+            "caption": _clip_text(
+                str(row["content"] or "").strip(), CAMERA_HISTORY_CAPTION_MAX_CHARS
+            ),
+        }
+        # Captions stored before the flag existed count as notified.
+        if row["notified"] is False:
+            caption["not_notified"] = True
+        if row["unknown_person"] is True:
+            caption["unknown_face"] = True
+        captions[camera_entity_id].append(caption)
+    # The per-camera cap is applied in the database; the total one here, as
+    # the number of cameras with captions is known only now.
+    share = max(1, CAMERA_HISTORY_MAX_TOTAL // max(1, len(entries)))
+    for camera_entity_id, entry in entries.items():
+        shown = _spread(captions[camera_entity_id], share)
+        if len(shown) < entry["captions_in_period"]:
+            entry["shown"] = len(shown)
+        entry["captions"] = shown
+    return list(entries.values())
+
+
+def _caption_seen_at(row: Any) -> datetime:
+    """
+    Return the local time a caption's first frame was captured.
+
+    The caption is keyed by its first snapshot's name, which carries the
+    local capture time (snapshot_YYYYMMDD_HHMMSS); it is stored only after
+    the batch is analyzed, up to minutes later. A key in another form falls
+    back to when the caption was stored.
+    """
+    key = str(row.get("key") or "")
+    try:
+        return dt_util.as_local(dt_util.utc_from_timestamp(epoch_from_path(Path(key))))
+    except (ValueError, IndexError):
+        return dt_util.as_local(row["created_at"])
+
+
+def _spread(items: list[Any], limit: int) -> list[Any]:
+    """Keep at most *limit* items, evenly spaced, the first always among them."""
+    if len(items) <= limit:
+        return items
+    if limit == 1:
+        return items[:1]
+    last = len(items) - 1
+    return [items[round(i * last / (limit - 1))] for i in range(limit)]
 
 
 def _clip_text(text: str, limit: int) -> str:
