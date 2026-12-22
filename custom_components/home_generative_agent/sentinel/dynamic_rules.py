@@ -27,7 +27,7 @@ from .models import (
     unknown_person_sighting_is_actionable,
 )
 from .power_units import is_power_unit, watts_per_unit
-from .proposal_templates import SUPPORTED_TEMPLATES
+from .proposal_templates import SUPPORTED_TEMPLATES, alarm_mismatch_suggested_actions
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -1322,6 +1322,14 @@ def _eval_alarm_state_mismatch(
         "alarm_state": alarm.get("state"),
         "expected_presence": expected_presence,
         "anyone_home": anyone_home,
+    }
+    # The stored action is ignored: rules approved before #1251 all say
+    # alarm_disarm, whatever the mismatch.
+    rule = {
+        **rule,
+        "suggested_actions": alarm_mismatch_suggested_actions(
+            alarm_state, expected_presence
+        ),
     }
     return [_build_finding(rule, [alarm_id], evidence)]
 

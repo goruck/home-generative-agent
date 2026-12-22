@@ -826,7 +826,9 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                 severity="low",
                 confidence=float(candidate.get("confidence_hint", 0.85)),
                 is_sensitive=False,
-                suggested_actions=["alarm_control_panel.alarm_disarm"],
+                suggested_actions=alarm_mismatch_suggested_actions(
+                    detected_state, effective_presence
+                ),
             )
         )
 
@@ -2158,6 +2160,40 @@ def _extract_threshold(text: str, *, low_side: bool) -> tuple[float, bool] | Non
         return None
     low_value = _low_threshold_value(text)
     return None if low_value is None else (low_value, True)
+
+
+# Alarm modes that already guard an empty home: arming again changes nothing.
+_ALARM_AWAY_ARMED_STATES = frozenset({"armed_away", "armed_vacation"})
+# Modes that leave an empty home less guarded than away mode would.
+_ALARM_NOT_AWAY_STATES = frozenset(
+    {"armed_home", "armed_night", "armed_custom_bypass", "disarmed"}
+)
+_ALARM_ARM_AWAY = "alarm_control_panel.alarm_arm_away"
+_ALARM_ARM_HOME = "alarm_control_panel.alarm_arm_home"
+
+
+def alarm_mismatch_suggested_actions(
+    alarm_state: object, expected_presence: object
+) -> list[str]:
+    """
+    Return the remediation for an alarm_state_mismatch rule (issue #1251).
+
+    The action follows the mismatch, never the stored rule: rules approved
+    before #1251 all carry alarm_disarm, which told users to disarm an empty
+    home, or to disarm an alarm that was already off. Nothing here ever
+    disarms. An empty home not in an away mode is offered arming away; an
+    occupied home armed away or disarmed is offered home mode. Every other
+    combination is not a mismatch with a fix, so it gets no action.
+    """
+    if not isinstance(alarm_state, str):
+        return []
+    if expected_presence == "away" and alarm_state in _ALARM_NOT_AWAY_STATES:
+        return [_ALARM_ARM_AWAY]
+    if expected_presence == "home" and (
+        alarm_state in _ALARM_AWAY_ARMED_STATES or alarm_state == "disarmed"
+    ):
+        return [_ALARM_ARM_HOME]
+    return []
 
 
 def _extract_alarm_state(text: str) -> str | None:
