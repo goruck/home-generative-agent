@@ -910,6 +910,30 @@ def _build_entity_staleness_execute_prompt(finding: AnomalyFinding) -> str:
     )
 
 
+def _alarm_presence_clause(finding: AnomalyFinding) -> str:
+    """
+    Return the occupancy precondition for an alarm-mode action (issue #1251).
+
+    The alert names the alarm's state and who was home when it was detected.
+    Someone may arrive before the tap, and the alarm's state alone still
+    matches then: arming away around them would set it off.
+    """
+    if finding.evidence.get("template_id") != "alarm_state_mismatch":
+        return ""
+    presence = finding.evidence.get("expected_presence")
+    if presence == "away":
+        return (
+            " The condition includes that nobody is home: check who is home "
+            "now, and if anyone is, do not change the alarm and say so."
+        )
+    if presence == "home":
+        return (
+            " The condition includes that someone is home: check who is home "
+            "now, and if nobody is, do not change the alarm and say so."
+        )
+    return ""
+
+
 def _build_execute_prompt(finding: AnomalyFinding) -> str:
     """Build a natural-language prompt for non-sensitive execute actions."""
     if finding.evidence.get("template_id") == "entity_staleness":
@@ -939,6 +963,7 @@ def _build_execute_prompt(finding: AnomalyFinding) -> str:
         "%Y-%m-%d %H:%M:%S UTC"
     )
     evidence_summary = _format_evidence_summary(finding.evidence)
+    presence_clause = _alarm_presence_clause(finding)
     return (
         f"Sentinel alert — {finding.severity} severity, "
         f"{finding.confidence:.0%} confidence, detected at {detected_at_str}. "
@@ -946,7 +971,7 @@ def _build_execute_prompt(finding: AnomalyFinding) -> str:
         f"Alert-time evidence: {evidence_summary}. "
         f"Suggested action: {suggested}. "
         f"Use GetLiveContext to check whether the alert condition is still active "
-        f"(state may have changed since detection).{camera_clause} "
+        f"(state may have changed since detection).{camera_clause}{presence_clause} "
         f"If still active, use your Home Assistant tools to take "
         f"the suggested action now. "
         f"If the condition has since resolved, explicitly acknowledge what Sentinel "

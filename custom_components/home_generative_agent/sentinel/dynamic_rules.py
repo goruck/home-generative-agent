@@ -27,7 +27,11 @@ from .models import (
     unknown_person_sighting_is_actionable,
 )
 from .power_units import is_power_unit, watts_per_unit
-from .proposal_templates import SUPPORTED_TEMPLATES
+from .proposal_templates import (
+    ALARM_AWAY_ARMED_STATES,
+    SUPPORTED_TEMPLATES,
+    alarm_mismatch_suggested_actions,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping
@@ -1304,8 +1308,12 @@ def _eval_alarm_state_mismatch(
     if not alarm_id or not alarm_state or not expected_presence:
         return []
     # armed_home / armed_night are designed for occupancy — never anomalous when
-    # expected_presence is "home", since that is their intended operating condition.
-    if alarm_state in SENTINEL_OCCUPANCY_ARMED_STATES and expected_presence == "home":
+    # expected_presence is "home", since that is their intended operating
+    # condition. Away modes are made for an empty home, so the same holds for
+    # them with "away": a rule approved before #1251 alerted on that pairing.
+    if (
+        alarm_state in SENTINEL_OCCUPANCY_ARMED_STATES and expected_presence == "home"
+    ) or (alarm_state in ALARM_AWAY_ARMED_STATES and expected_presence == "away"):
         return []
     anyone_home = snapshot["derived"]["anyone_home"]
     if expected_presence == "away" and anyone_home:
@@ -1322,6 +1330,14 @@ def _eval_alarm_state_mismatch(
         "alarm_state": alarm.get("state"),
         "expected_presence": expected_presence,
         "anyone_home": anyone_home,
+    }
+    # The stored action is ignored: rules approved before #1251 all say
+    # alarm_disarm, whatever the mismatch.
+    rule = {
+        **rule,
+        "suggested_actions": alarm_mismatch_suggested_actions(
+            alarm_state, expected_presence
+        ),
     }
     return [_build_finding(rule, [alarm_id], evidence)]
 
