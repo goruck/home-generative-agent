@@ -48,7 +48,11 @@ from ..const import (  # noqa: TID252
     RECOMMENDED_OLLAMA_URL,
     SIGNAL_TOOL_INDEX_UPDATED,
 )
-from .anthropic_client import model_is_adaptive_only
+from .anthropic_client import (
+    model_can_turn_thinking_off,
+    model_is_adaptive_only,
+    thinking_off_configurable,
+)
 from .db_utils import db_client_keepalives
 from .face_api import face_api_request, face_api_url
 from .fallback import (
@@ -2289,10 +2293,17 @@ def reasoning_field(
 _EFFORT_LEVELS = frozenset({"minimal", "low", "medium", "high"})
 
 # GPT-6 effort values (OpenAI model pages, 2026-11): none, minimal and the
-# rest are model-dependent. GPT-6 Astra and GPT-6.1 Sol reject none (HTTP 400)
-# and minimal; the other GPT-6 models accept none and no minimal.
+# rest are model-dependent. GPT-6 Astra, GPT-6.1 Sol and GPT-6.2 Astra and Sol
+# (pages checked 2026-12-22) reject none (HTTP 400) and minimal; the other
+# GPT-6 models accept none and no minimal.
 _GPT6_EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
-_GPT6_NO_NONE_PREFIXES = ("gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol")
+_GPT6_NO_NONE_PREFIXES = (
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+)
 _GPT5_MINOR_RE = re.compile(r"gpt-5\.(\d+)")
 # OpenAI: "Starting with GPT-5.4, Chat Completions does not support tool calling
 # with reasoning_effort values other than none."
@@ -2425,9 +2436,34 @@ def _anthropic_effort(budget: int | None) -> str:
     return _ANTHROPIC_DEFAULT_EFFORT
 
 
+_warned_anthropic_always_thinks: set[str] = set()
+
+
+def _anthropic_thinking_off(model: str) -> dict[str, Any]:
+    """
+    Turn thinking off for ``model``, or say once that it cannot be (#1109).
+
+    Claude 5 models think when nothing is sent, and most of them refuse
+    ``thinking: disabled``, so an Off setting on one of those still thinks.
+    """
+    if not model_can_turn_thinking_off(model):
+        if model not in _warned_anthropic_always_thinks:
+            _warned_anthropic_always_thinks.add(model)
+            LOGGER.warning(
+                "Thinking is set to Off, but Anthropic model %s always thinks; "
+                "it still thinks, at its default depth. To have no thinking, "
+                "pick claude-haiku-5-5 or a Claude 4 model",
+                model,
+            )
+        return {}
+    return thinking_off_configurable(model)
+
+
 def _thinking_anthropic(
     reasoning: Any, _effort: str | None, budget: int | None, model: str
 ) -> dict[str, Any]:
+    if reasoning is False:
+        return _anthropic_thinking_off(model)
     # Only an explicit On enables extended thinking; effort strings can only
     # arrive as stale data from another provider type and must not enable it.
     if reasoning is not True:

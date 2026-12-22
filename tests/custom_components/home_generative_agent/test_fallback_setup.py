@@ -16,6 +16,7 @@ from pytest_homeassistant.common import MockConfigEntry
 import custom_components.home_generative_agent as hga_component
 from custom_components.home_generative_agent.const import (
     CONF_ANTHROPIC_API_KEY,
+    CONF_ANTHROPIC_VLM,
     CONF_CHAT_MODEL_PROVIDER,
     CONF_CHAT_MODEL_TOP_P,
     CONF_EMBEDDING_MODEL_PROVIDER,
@@ -1429,6 +1430,47 @@ def _patch_anthropic_provider(
     )
     monkeypatch.setattr(hga_component, "async_prime_async_client", prime)
     return fake
+
+
+@pytest.mark.asyncio
+async def test_claude_haiku_5_5_off_chat_feature_calls_do_not_think(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    Vision and summary calls on Haiku 5.5 send thinking off (#1109).
+
+    Claude 5 thinks when nothing is sent; these calls never asked for it on
+    Claude 4. Covers a primary and a fallback member. Chat is left to the
+    user's thinking setting.
+    """
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _anthropic_primary_setup_data()
+    anthropic_provider = data.providers["anthropic1"]
+    anthropic_provider.capabilities.update({"vlm", "summarization"})
+    anthropic_provider.data["settings"]["summarization_model"] = "claude-haiku-5-5"
+    data.options[CONF_CHAT_MODEL_PROVIDER] = "openai"
+    data.options[CONF_VLM_PROVIDER] = "anthropic"
+    data.options[CONF_ANTHROPIC_VLM] = "claude-haiku-5-5"
+    data.fallback_chains["chat"] = [data.providers["openai1"], anthropic_provider]
+    data.fallback_chains["vlm"] = [anthropic_provider, data.providers["ollama1"]]
+    data.fallback_chains["summarization"] = [
+        data.providers["openai1"],
+        anthropic_provider,
+    ]
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    _patch_anthropic_provider(monkeypatch, AsyncMock())
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+
+    runtime = entry.runtime_data
+    vlm_primary = _configurable(runtime.vision_model, 0)
+    assert vlm_primary["model"] == "claude-haiku-5-5"
+    assert vlm_primary["thinking"] == {"type": "disabled"}
+    summary_fallback = _configurable(runtime.summarization_model, 1)
+    assert summary_fallback["model"] == "claude-haiku-5-5"
+    assert summary_fallback["thinking"] == {"type": "disabled"}
+    assert "thinking" not in _configurable(runtime.chat_model, 1)
 
 
 @pytest.mark.asyncio

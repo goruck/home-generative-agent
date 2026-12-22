@@ -759,6 +759,8 @@ CHAT_MODEL_OLLAMA_SUPPORTED = Literal[
 # loads until OpenAI rejects it (core/retired_model_guard.py raises a repair).
 CHAT_MODEL_OPENAI_SUPPORTED = Literal[
     "gpt-6.1-terra",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
     "gpt-6.1-sol",
     "gpt-6-astra",
     "gpt-6-luna",
@@ -770,8 +772,17 @@ CHAT_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
 ]
+# Claude 5 models think by default; only Haiku 5.5 can turn it off (#1109,
+# core/anthropic_client.py). The 4.x models stay offered while Anthropic serves
+# them.
 CHAT_MODEL_ANTHROPIC_SUPPORTED = Literal[
-    "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-opus-4-7",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5-20251001",
 ]
 
 CONF_CHAT_MODEL_PROVIDER = "chat_model_provider"
@@ -837,7 +848,12 @@ VLM_GEMINI_SUPPORTED = Literal[
     "gemini-2.5-flash-lite",
 ]
 VLM_ANTHROPIC_SUPPORTED = Literal[
-    "claude-opus-4-7", "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-haiku-5-5",
+    "claude-opus-4-7",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5-20251001",
 ]
 
 CONF_VLM_PROVIDER = "vlm_provider"
@@ -962,7 +978,10 @@ SUMMARIZATION_MODEL_GEMINI_SUPPORTED = Literal[
     "gemini-2.5-flash-lite",
 ]
 SUMMARIZATION_MODEL_ANTHROPIC_SUPPORTED = Literal[
-    "claude-sonnet-4-6", "claude-haiku-4-5-20251001"
+    "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-sonnet-4-6",
+    "claude-haiku-4-5-20251001",
 ]
 
 CONF_SUMMARIZATION_MODEL_PROVIDER = "summarization_provider"

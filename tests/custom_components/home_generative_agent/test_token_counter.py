@@ -63,6 +63,34 @@ def test_count_tokens_cross_provider_anthropic_returns_int() -> None:
     assert result > 0
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-sonnet-4-6", 100),
+        ("claude-haiku-4-5-20251001", 100),
+        ("claude-opus-4-7", 135),
+        ("claude-haiku-5-5", 135),
+        ("claude-sonnet-5-6", 135),
+    ],
+)
+def test_anthropic_count_is_scaled_for_the_newer_tokenizer(
+    model: str, expected: int
+) -> None:
+    """Opus 4.7 and later count about 35% more tokens than the older models (#1109)."""
+    with patch(
+        "custom_components.home_generative_agent.agent.token_counter._count_tokens_tiktoken",
+        return_value=100,
+    ):
+        result = count_tokens_cross_provider(
+            [HumanMessage(content="hi")],
+            model=model,
+            provider="anthropic",
+            options={},
+            chat_model_options={},
+        )
+    assert result == expected
+
+
 def test_count_tokens_cross_provider_anthropic_empty_messages() -> None:
     """Anthropic provider with no messages returns 0."""
     with patch(
