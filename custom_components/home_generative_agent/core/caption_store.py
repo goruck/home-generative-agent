@@ -12,6 +12,8 @@ import psycopg
 from ..const import CAPTION_RETENTION_DAYS  # noqa: TID252
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     from psycopg import AsyncConnection
     from psycopg.rows import DictRow
     from psycopg_pool import AsyncConnectionPool
@@ -400,3 +402,70 @@ class CaptionPruner:
                 deleted,
                 CAPTION_RETENTION_DAYS,
             )
+
+
+# The captions a camera history question reads (#1253). Each camera's captions
+# in the period, newest first, thinned to at most `cap` evenly spread across
+# the period: a busy week is still covered end to end, not only its last day.
+# The camera is read from the namespace, which the analyzer writes exactly
+# (video_analysis.<camera>), so captions stored before the camera field was
+# backfilled are read too. One camera is matched on the whole prefix, so
+# "side" never reads "side_gate" (#706). created_at, not updated_at: a caption
+# rewritten under the same key keeps the time it was seen.
+_HISTORY_SQL: Final = """
+    WITH period AS (
+        SELECT substr(prefix, %(start)s) AS camera,
+               value->>'content' AS content,
+               value->'notified' AS notified,
+               value->'unknown_person' AS unknown_person,
+               created_at,
+               row_number() OVER (
+                   PARTITION BY prefix ORDER BY created_at DESC, key DESC
+               ) AS rn,
+               count(*) OVER (PARTITION BY prefix) AS total
+        FROM store
+        WHERE prefix LIKE %(pattern)s
+          AND (%(prefix)s::text IS NULL OR prefix = %(prefix)s::text)
+          AND created_at >= %(since)s AND created_at < %(until)s
+    )
+    SELECT camera, content, notified, unknown_person, created_at, total
+    FROM period
+    WHERE (rn - 1) %% GREATEST(1, CEIL(total::numeric / %(cap)s)::int) = 0
+    ORDER BY camera, created_at DESC
+"""
+_HISTORY_TIMEOUT_SQL: Final = "SET LOCAL statement_timeout = '20s'"
+
+
+async def async_caption_history(
+    pool: AsyncConnectionPool[AsyncConnection[DictRow]],
+    *,
+    since: datetime,
+    until: datetime,
+    cap: int,
+    camera: str | None = None,
+) -> list[DictRow]:
+    """
+    Return the captions stored between ``since`` and ``until`` (#1253).
+
+    One row per caption kept: camera (object id), content, notified,
+    unknown_person, created_at, and total, the number of that camera's
+    captions in the period before thinning to at most ``cap``. Rows come
+    grouped by camera, newest first within each. ``camera`` limits the read
+    to one camera's captions.
+    """
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute(_HISTORY_TIMEOUT_SQL)
+        cur = await conn.execute(
+            _HISTORY_SQL,
+            {
+                "start": _CAMERA_START,
+                "pattern": _CAPTION_PREFIX_PATTERN,
+                "prefix": (
+                    None if camera is None else ".".join(caption_namespace(camera))
+                ),
+                "since": since,
+                "until": until,
+                "cap": cap,
+            },
+        )
+        return await cur.fetchall()

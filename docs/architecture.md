@@ -136,6 +136,7 @@ The agent has access to HA LLM API tools and the following custom LangChain tool
 | `write_yaml_file` | Write YAML to `/config/www/` and return a `/local/...` URL |
 | `confirm_sensitive_action` | Confirm and execute a pending critical action with a PIN |
 | `alarm_control` | Arm or disarm an alarm control panel with the alarm code |
+| `get_camera_history` | Read what the cameras saw over a period: the video analyzer's stored captions (kept 30 days), for one camera or all, the last 24 hours when no period is given. A camera with more captions than fit (40 when one camera is asked for, 15 each when all are) is thinned evenly across the period, so a week is covered end to end, and the result gives the full count. Captions that sent no notification (usually repeats) and ones with an unknown face are marked. Reads Postgres directly with a 20 s statement timeout; one camera is matched on its whole namespace, so `side` never reads `side_gate` ([#1253](https://github.com/goruck/home-generative-agent/issues/1253)) |
 | `get_entity_history` | Query HA database for entity history. Resolves only entities exposed to Assist; a hidden entity answers like a nonexistent one, so its existence is not confirmed |
 | `resolve_entity_ids` | Resolve entity IDs from friendly names, areas, labels, and domains |
 | ~~`get_current_device_state`~~ | ~~Get the current state of one or more HA devices~~ (deprecated; replaced by native HA GetLiveContext tool) |

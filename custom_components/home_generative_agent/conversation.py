@@ -99,6 +99,7 @@ from .agent.tools import (
     confirm_sensitive_action,
     forget_memory,
     get_and_analyze_camera_image,
+    get_camera_history,
     get_camera_last_events,
     get_entity_history,
     list_memories,
@@ -1793,6 +1794,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         langchain_tools: dict[str, Any] = {
             "get_and_analyze_camera_image": get_and_analyze_camera_image,
             "get_camera_last_events": get_camera_last_events,
+            "get_camera_history": get_camera_history,
             "upsert_memory": upsert_memory,
             "list_memories": list_memories,
             "forget_memory": forget_memory,
@@ -3171,6 +3173,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         local_tools = {
             "get_and_analyze_camera_image": get_and_analyze_camera_image,
             "get_camera_last_events": get_camera_last_events,
+            "get_camera_history": get_camera_history,
             "upsert_memory": upsert_memory,
             "list_memories": list_memories,
             "forget_memory": forget_memory,
