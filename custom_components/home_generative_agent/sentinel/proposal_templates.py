@@ -810,6 +810,16 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
                     **summary,
                 },
             )
+        # Away modes are made for an empty home (issue #1251).
+        if detected_state in ALARM_AWAY_ARMED_STATES and effective_presence == "away":
+            return NormalizationResult(
+                normalized=None,
+                reason_code="unsupported_pattern",
+                details={
+                    "reason": f"{detected_state} with away presence is not a mismatch",
+                    **summary,
+                },
+            )
         alarm_slug = alarm_id.replace(".", "_")
         default_rule_id = (
             f"alarm_state_mismatch_{detected_state}_{effective_presence}_{alarm_slug}"
@@ -2162,12 +2172,9 @@ def _extract_threshold(text: str, *, low_side: bool) -> tuple[float, bool] | Non
     return None if low_value is None else (low_value, True)
 
 
-# Alarm modes that already guard an empty home: arming again changes nothing.
-_ALARM_AWAY_ARMED_STATES = frozenset({"armed_away", "armed_vacation"})
-# Modes that leave an empty home less guarded than away mode would.
-_ALARM_NOT_AWAY_STATES = frozenset(
-    {"armed_home", "armed_night", "armed_custom_bypass", "disarmed"}
-)
+# Alarm modes made for an empty home: with nobody home they are the intended
+# state, never a mismatch (issue #1251), as armed_home with someone home is.
+ALARM_AWAY_ARMED_STATES: frozenset[str] = frozenset({"armed_away", "armed_vacation"})
 _ALARM_ARM_AWAY = "alarm_control_panel.alarm_arm_away"
 _ALARM_ARM_HOME = "alarm_control_panel.alarm_arm_home"
 
@@ -2180,18 +2187,18 @@ def alarm_mismatch_suggested_actions(
 
     The action follows the mismatch, never the stored rule: rules approved
     before #1251 all carry alarm_disarm, which told users to disarm an empty
-    home, or to disarm an alarm that was already off. Nothing here ever
-    disarms. An empty home not in an away mode is offered arming away; an
-    occupied home armed away or disarmed is offered home mode. Every other
-    combination is not a mismatch with a fix, so it gets no action.
+    home, or to disarm an alarm that was already off. Nothing here disarms.
+
+    Only two mismatches get an action: an empty home left disarmed is offered
+    away mode, and an occupied home armed for an empty one is offered home
+    mode. Home or night mode while nobody is home gets none: households arm
+    that way on purpose (pets), and Execute arming away there would set the
+    alarm off. A disarmed alarm with someone home, the usual daytime state,
+    gets none either: arming around people moving through doors trips it.
     """
-    if not isinstance(alarm_state, str):
-        return []
-    if expected_presence == "away" and alarm_state in _ALARM_NOT_AWAY_STATES:
+    if expected_presence == "away" and alarm_state == "disarmed":
         return [_ALARM_ARM_AWAY]
-    if expected_presence == "home" and (
-        alarm_state in _ALARM_AWAY_ARMED_STATES or alarm_state == "disarmed"
-    ):
+    if expected_presence == "home" and alarm_state in ALARM_AWAY_ARMED_STATES:
         return [_ALARM_ARM_HOME]
     return []
 
