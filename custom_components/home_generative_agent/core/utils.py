@@ -2444,18 +2444,20 @@ def _anthropic_thinking_off(model: str) -> dict[str, Any]:
     Turn thinking off for ``model``, or say once that it cannot be (#1109).
 
     Claude 5 models think when nothing is sent, and most of them refuse
-    ``thinking: disabled``, so an Off setting on one of those still thinks.
+    ``thinking: disabled``, so an Off setting on one of those thinks at the
+    lowest effort instead.
     """
-    if not model_can_turn_thinking_off(model):
-        if model not in _warned_anthropic_always_thinks:
-            _warned_anthropic_always_thinks.add(model)
-            LOGGER.warning(
-                "Thinking is set to Off, but Anthropic model %s always thinks; "
-                "it still thinks, at its default depth. To have no thinking, "
-                "pick claude-haiku-5-5 or a Claude 4 model",
-                model,
-            )
-        return {}
+    if (
+        not model_can_turn_thinking_off(model)
+        and model not in _warned_anthropic_always_thinks
+    ):
+        _warned_anthropic_always_thinks.add(model)
+        LOGGER.warning(
+            "Thinking is set to Off, but Anthropic model %s always thinks; it "
+            "thinks at the lowest effort instead. To have no thinking, pick "
+            "claude-haiku-5-5 or a Claude 4 model",
+            model,
+        )
     return thinking_off_configurable(model)
 
 

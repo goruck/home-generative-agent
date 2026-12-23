@@ -164,18 +164,27 @@ def model_can_turn_thinking_off(model: object) -> bool:
     return bool(_THINKING_OFF_MODEL_RE.search(name))
 
 
+# The least a Claude 5 model that cannot stop thinking will do: the API's own
+# answer to `thinking: disabled` on Sonnet 5.6 is "use adaptive and set
+# output_config.effort to low" (checked 2026-12-22, #1109).
+THINKING_LEAST_EFFORT = "low"
+
+
 def thinking_off_configurable(model: object) -> dict[str, Any]:
     """
     Return the configurable entries that keep ``model`` from thinking.
 
-    Empty for Claude 4.x, which does not think unless asked, and for a Claude 5
-    model that cannot stop (it thinks whatever is sent). Haiku 5.5, Opus 5 and
-    Sonnet 5 get ``thinking: disabled``, so a Sentinel, camera or summary call
-    on them is as quick as it was on Claude 4.x.
+    Empty for Claude 4.x, which does not think unless asked. Haiku 5.5, Opus 5
+    and Sonnet 5 get ``thinking: disabled``, so a Sentinel, camera or summary
+    call on them is as quick as it was on Claude 4.x. Every other Claude 5
+    model refuses that with a 400 and gets the lowest effort instead, so it
+    thinks as little as it can.
     """
-    if model_thinks_by_default(model) and model_can_turn_thinking_off(model):
+    if not model_thinks_by_default(model):
+        return {}
+    if model_can_turn_thinking_off(model):
         return {"thinking": dict(THINKING_DISABLED)}
-    return {}
+    return {"reasoning_effort": THINKING_LEAST_EFFORT}
 
 
 def default_max_tokens(model: str) -> int:

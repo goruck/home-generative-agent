@@ -1474,6 +1474,32 @@ async def test_claude_haiku_5_5_off_chat_feature_calls_do_not_think(
 
 
 @pytest.mark.asyncio
+async def test_claude_sonnet_5_6_off_chat_feature_calls_think_least(
+    hass: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sonnet 5.6 refuses thinking off; vision asks for the lowest effort."""
+    entry = MockConfigEntry(domain=DOMAIN, data={})
+    entry.add_to_hass(hass)
+    data = _anthropic_primary_setup_data()
+    anthropic_provider = data.providers["anthropic1"]
+    anthropic_provider.capabilities.add("vlm")
+    data.options[CONF_CHAT_MODEL_PROVIDER] = "openai"
+    data.options[CONF_VLM_PROVIDER] = "anthropic"
+    data.options[CONF_ANTHROPIC_VLM] = "claude-sonnet-5-6"
+    data.fallback_chains["chat"] = [data.providers["openai1"]]
+    data.fallback_chains["vlm"] = [anthropic_provider, data.providers["ollama1"]]
+    _patch_setup_dependencies(hass, monkeypatch, data)
+    _patch_anthropic_provider(monkeypatch, AsyncMock())
+
+    assert await cast("Any", hga_component).async_setup_entry(hass, entry) is True
+
+    vlm_primary = _configurable(entry.runtime_data.vision_model, 0)
+    assert vlm_primary["model"] == "claude-sonnet-5-6"
+    assert vlm_primary["reasoning_effort"] == "low"
+    assert "thinking" not in vlm_primary
+
+
+@pytest.mark.asyncio
 async def test_setup_primes_the_anthropic_client_before_publishing_it(
     hass: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -648,8 +648,9 @@ def test_which_claude_models_think_and_which_can_stop(
     ("model", "expected"),
     [
         ("claude-haiku-5-5", {"thinking": {"type": "disabled"}}),
-        ("claude-sonnet-5-6", {}),
-        ("claude-fable-5-2", {}),
+        ("claude-sonnet-5-6", {"reasoning_effort": "low"}),
+        ("claude-opus-5-6", {"reasoning_effort": "low"}),
+        ("claude-fable-5-2", {"reasoning_effort": "low"}),
         ("claude-haiku-4-5-20251001", {}),
         ("claude-opus-4-7", {}),
     ],
@@ -667,17 +668,14 @@ def test_thinking_off_on_haiku_5_5_sends_disabled() -> None:
 def test_thinking_off_on_a_model_that_always_thinks_warns_once(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Off cannot be honored on Sonnet 5.6; say so once rather than send a 400."""
+    """Off cannot be honored on Sonnet 5.6: lowest effort, and say so once."""
     model = "claude-sonnet-5-6"
     utils_module._warned_anthropic_always_thinks.discard(model)
     with caplog.at_level(logging.WARNING):
         for _ in range(2):
-            assert (
-                thinking_configurable(
-                    provider_type="anthropic", reasoning=False, model=model
-                )
-                == {}
-            )
+            assert thinking_configurable(
+                provider_type="anthropic", reasoning=False, model=model
+            ) == {"reasoning_effort": "low"}
     warnings = [r for r in caplog.records if "always thinks" in r.getMessage()]
     assert len(warnings) == 1
     assert model in warnings[0].getMessage()
@@ -716,6 +714,23 @@ def test_haiku_5_5_with_thinking_off_reaches_the_payload() -> None:
     payload = _payload(copy)
     assert payload["thinking"] == {"type": "disabled"}
     assert _sent_sampling(payload, "temperature") is None
+
+
+def test_sonnet_5_6_with_thinking_off_sends_the_lowest_effort() -> None:
+    """The API refuses `disabled` here and says to set effort low instead."""
+    bound = _adaptive_provider().with_config(
+        config={
+            "configurable": {
+                "model": "claude-sonnet-5-6",
+                "temperature": 0.2,
+                **anthropic_client.thinking_off_configurable("claude-sonnet-5-6"),
+            }
+        }
+    )
+    copy, _ = bound._prepare(bound.config)
+    payload = _payload(copy)
+    assert payload["output_config"]["effort"] == "low"
+    assert (payload.get("thinking") or {}).get("type") != "disabled"
 
 
 def test_thinking_on_older_models_keeps_its_budget() -> None:
