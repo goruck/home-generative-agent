@@ -141,6 +141,9 @@ def test_other_chat_completions_models_keep_top_p(model: str) -> None:
         ("gpt-6.1-terra", False, {"reasoning_effort": "none"}),
         ("gpt-6-astra", False, {"reasoning_effort": "low"}),
         ("gpt-6.1-sol", False, {"reasoning_effort": "low"}),
+        ("gpt-6.2-astra", False, {"reasoning_effort": "low"}),
+        ("gpt-6.2-sol", False, {"reasoning_effort": "low"}),
+        ("gpt-6.2-sol", "none", {"reasoning_effort": "low"}),
         # GPT-6 has no minimal.
         ("gpt-6-luna", "minimal", {"reasoning_effort": "low"}),
         ("gpt-6-astra", "xhigh", {"reasoning_effort": "xhigh"}),

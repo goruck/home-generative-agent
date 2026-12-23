@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -21,10 +22,18 @@ from ..const import (  # noqa: TID252
     HTTP_STATUS_BAD_REQUEST,
     OLLAMA_EXACT_TOKEN_COUNT,
 )
+from ..core.anthropic_client import model_is_adaptive_only  # noqa: TID252
 
 OPENAI_PREFIXES: tuple[str, ...] = ("gpt",)
 
 LOGGER = logging.getLogger(__name__)
+
+# The tokenizer Claude Opus 4.7 and every later model share fits about 555k
+# words in 1M tokens, against about 750k for earlier Claude models (Anthropic
+# models overview, checked 2026-12-22, #1109). The local tiktoken count is
+# scaled up for those models so history is trimmed before the real count runs
+# past the budget.
+ANTHROPIC_NEW_TOKENIZER_FACTOR = 1.35
 
 # Longest provider error body we keep when reporting a failed remote count.
 _MAX_ERROR_BODY_CHARS = 500
@@ -376,7 +385,9 @@ def count_tokens_cross_provider(
 
     if provider == "anthropic":
         # Anthropic's token-count API is a network call; use tiktoken as fallback.
-        return _count_tokens_tiktoken(messages, model="gpt-4o")
+        count = _count_tokens_tiktoken(messages, model="gpt-4o")
+        factor = ANTHROPIC_NEW_TOKENIZER_FACTOR if model_is_adaptive_only(model) else 1
+        return math.ceil(count * factor)
 
     if provider == "gemini":
 

@@ -293,7 +293,11 @@ from .const import (
     VLM_REPEAT_PENALTY,
     VLM_TOP_P,
 )
-from .core.anthropic_client import SharedClientChatAnthropic, async_prime_async_client
+from .core.anthropic_client import (
+    SharedClientChatAnthropic,
+    async_prime_async_client,
+    thinking_off_configurable,
+)
 from .core.caption_store import CaptionPruner, async_backfill_caption_cameras
 from .core.database_guard import (
     async_check_database_reachable,
@@ -4498,13 +4502,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             }
         )
     elif vlm_provider == "anthropic":
+        anthropic_vlm_name = options.get(CONF_ANTHROPIC_VLM, RECOMMENDED_ANTHROPIC_VLM)
         vision_model = (
             _head_model("vlm", anthropic_provider) or NullChat()
         ).with_config(
             config={
                 "configurable": {
-                    "model": options.get(CONF_ANTHROPIC_VLM, RECOMMENDED_ANTHROPIC_VLM),
+                    "model": anthropic_vlm_name,
                     "temperature": vlm_temp,
+                    **thinking_off_configurable(anthropic_vlm_name),
                 }
             }
         )
@@ -4597,16 +4603,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             }
         )
     elif sum_provider == "anthropic":
+        anthropic_sum_name = options.get(
+            CONF_ANTHROPIC_SUMMARIZATION_MODEL,
+            RECOMMENDED_ANTHROPIC_SUMMARIZATION_MODEL,
+        )
         summarization_model = (
             _head_model("summarization", anthropic_provider) or NullChat()
         ).with_config(
             config={
                 "configurable": {
-                    "model": options.get(
-                        CONF_ANTHROPIC_SUMMARIZATION_MODEL,
-                        RECOMMENDED_ANTHROPIC_SUMMARIZATION_MODEL,
-                    ),
+                    "model": anthropic_sum_name,
                     "temperature": sum_temp,
+                    **thinking_off_configurable(anthropic_sum_name),
                 }
             }
         )
@@ -4703,16 +4711,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
             }
         )
     elif sentinel_provider == "anthropic":
+        anthropic_sentinel_name = options.get(
+            CONF_ANTHROPIC_SENTINEL_MODEL,
+            RECOMMENDED_ANTHROPIC_SENTINEL_MODEL,
+        )
         sentinel_model = (
             _head_model("sentinel", anthropic_provider) or NullChat()
         ).with_config(
             config={
                 "configurable": {
-                    "model": options.get(
-                        CONF_ANTHROPIC_SENTINEL_MODEL,
-                        RECOMMENDED_ANTHROPIC_SENTINEL_MODEL,
-                    ),
+                    "model": anthropic_sentinel_name,
                     "temperature": sentinel_temp,
+                    **thinking_off_configurable(anthropic_sentinel_name),
                 }
             }
         )
@@ -5002,6 +5012,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HGAConfigEntry) -> bool:
                         "anthropic", model_name, default_to_flat=False
                     )
                 )
+            else:
+                # Vision, summarization and Sentinel calls never asked for
+                # thinking; on Claude 5 they get it unless it is turned off.
+                anthropic_config.update(thinking_off_configurable(model_name))
             return model.with_config(config={"configurable": anthropic_config})
         if provider.provider_type == "ollama":
             return _configured_ollama_model(

@@ -35,6 +35,7 @@ from custom_components.home_generative_agent.const import (
     ANTHROPIC_THINKING_RESPONSE_TOKENS,
 )
 from custom_components.home_generative_agent.core import anthropic_client
+from custom_components.home_generative_agent.core import utils as utils_module
 from custom_components.home_generative_agent.core.anthropic_client import (
     LOGGER,
     SAMPLING_PARAMS_REJECTED_BY_SDK_2,
@@ -610,6 +611,126 @@ def test_thinking_off_on_opus_4_7_sends_nothing() -> None:
         )
         == {}
     )
+
+
+# --- #1109: Claude 5 thinks unless told not to; few models can be told -------
+
+
+@pytest.mark.parametrize(
+    ("model", "thinks", "can_stop"),
+    [
+        ("claude-haiku-5-5", True, True),
+        ("claude-opus-5", True, True),
+        ("claude-sonnet-5", True, True),
+        ("claude-sonnet-5-5", True, False),
+        ("claude-sonnet-5-6", True, False),
+        ("claude-opus-5-5", True, False),
+        ("claude-opus-5-6", True, False),
+        ("claude-fable-5-2", True, False),
+        ("claude-mythos-5-2", True, False),
+        ("claude-haiku-6", True, False),
+        ("claude-opus-4-7", False, True),
+        ("claude-opus-4-8", False, True),
+        ("claude-sonnet-4-6", False, True),
+        ("claude-haiku-4-5-20251001", False, True),
+        ("", False, True),
+        (None, False, True),
+    ],
+)
+def test_which_claude_models_think_and_which_can_stop(
+    model: object, *, thinks: bool, can_stop: bool
+) -> None:
+    assert anthropic_client.model_thinks_by_default(model) is thinks
+    assert anthropic_client.model_can_turn_thinking_off(model) is can_stop
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-haiku-5-5", {"thinking": {"type": "disabled"}}),
+        ("claude-sonnet-5-6", {"reasoning_effort": "low"}),
+        ("claude-opus-5-6", {"reasoning_effort": "low"}),
+        ("claude-fable-5-2", {"reasoning_effort": "low"}),
+        ("claude-haiku-4-5-20251001", {}),
+        ("claude-opus-4-7", {}),
+    ],
+)
+def test_thinking_off_configurable(model: str, expected: dict[str, Any]) -> None:
+    assert anthropic_client.thinking_off_configurable(model) == expected
+
+
+def test_thinking_off_on_haiku_5_5_sends_disabled() -> None:
+    assert thinking_configurable(
+        provider_type="anthropic", reasoning=False, model="claude-haiku-5-5"
+    ) == {"thinking": {"type": "disabled"}}
+
+
+def test_thinking_off_on_a_model_that_always_thinks_warns_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Off cannot be honored on Sonnet 5.6: lowest effort, and say so once."""
+    model = "claude-sonnet-5-6"
+    utils_module._warned_anthropic_always_thinks.discard(model)
+    with caplog.at_level(logging.WARNING):
+        for _ in range(2):
+            assert thinking_configurable(
+                provider_type="anthropic", reasoning=False, model=model
+            ) == {"reasoning_effort": "low"}
+    warnings = [r for r in caplog.records if "always thinks" in r.getMessage()]
+    assert len(warnings) == 1
+    assert model in warnings[0].getMessage()
+
+
+def test_thinking_default_on_claude_5_sends_nothing() -> None:
+    """No setting keeps the model's own default (adaptive on Claude 5)."""
+    assert (
+        thinking_configurable(
+            provider_type="anthropic", reasoning=None, model="claude-haiku-5-5"
+        )
+        == {}
+    )
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-6", "claude-haiku-5-5"])
+def test_thinking_on_claude_5_is_adaptive(model: str) -> None:
+    thinking = thinking_configurable(
+        provider_type="anthropic", reasoning=True, budget=4096, model=model
+    )
+    assert thinking["thinking"] == {"type": "adaptive"}
+    assert thinking["reasoning_effort"] == "medium"
+
+
+def test_haiku_5_5_with_thinking_off_reaches_the_payload() -> None:
+    bound = _adaptive_provider().with_config(
+        config={
+            "configurable": {
+                "model": "claude-haiku-5-5",
+                "temperature": 0.2,
+                **anthropic_client.thinking_off_configurable("claude-haiku-5-5"),
+            }
+        }
+    )
+    copy, _ = bound._prepare(bound.config)
+    payload = _payload(copy)
+    assert payload["thinking"] == {"type": "disabled"}
+    assert _sent_sampling(payload, "temperature") is None
+
+
+def test_sonnet_5_6_with_thinking_off_sends_the_lowest_effort() -> None:
+    """The API refuses `disabled` here and says to set effort low instead."""
+    bound = _adaptive_provider().with_config(
+        config={
+            "configurable": {
+                "model": "claude-sonnet-5-6",
+                "temperature": 0.2,
+                **anthropic_client.thinking_off_configurable("claude-sonnet-5-6"),
+            }
+        }
+    )
+    copy, _ = bound._prepare(bound.config)
+    payload = _payload(copy)
+    assert payload["output_config"]["effort"] == "low"
+    assert (payload.get("thinking") or {}).get("type") != "disabled"
 
 
 def test_thinking_on_older_models_keeps_its_budget() -> None:

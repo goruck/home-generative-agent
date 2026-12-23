@@ -133,6 +133,60 @@ def model_is_adaptive_only(model: object) -> bool:
     return bool(_ADAPTIVE_ONLY_MODEL_RE.search(str(model or "").lower()))
 
 
+# Claude 5 and later think adaptively when a request has no `thinking` field;
+# Claude 4.x does not think then (thinking configuration reference, checked
+# 2026-12-22, #1109).
+_THINKS_BY_DEFAULT_MODEL_RE = re.compile(
+    r"claude-(?:opus|sonnet|haiku|fable|mythos)-(?:[5-9]|[1-9]\d)(?![\d.])"
+)
+# Of those, the ones that accept `thinking: {"type": "disabled"}` (at `high`
+# effort or below, which is all the integration sends). Every other Claude 5
+# model answers it with a 400, so an unknown later model is assumed not to.
+_THINKING_OFF_MODEL_RE = re.compile(r"claude-(?:haiku-5-5|opus-5|sonnet-5)(?![\d.-])")
+THINKING_DISABLED: dict[str, str] = {"type": "disabled"}
+
+
+def model_thinks_by_default(model: object) -> bool:
+    """Return True for a Claude model that thinks when no thinking is sent."""
+    return bool(_THINKS_BY_DEFAULT_MODEL_RE.search(str(model or "").lower()))
+
+
+def model_can_turn_thinking_off(model: object) -> bool:
+    """
+    Return True when thinking can be off for ``model``.
+
+    Claude 4.x is off by default; of the Claude 5 models only Haiku 5.5,
+    Opus 5 and Sonnet 5 accept ``"disabled"``.
+    """
+    name = str(model or "").lower()
+    if not model_thinks_by_default(name):
+        return True
+    return bool(_THINKING_OFF_MODEL_RE.search(name))
+
+
+# The least a Claude 5 model that cannot stop thinking will do: the API's own
+# answer to `thinking: disabled` on Sonnet 5.6 is "use adaptive and set
+# output_config.effort to low" (checked 2026-12-22, #1109).
+THINKING_LEAST_EFFORT = "low"
+
+
+def thinking_off_configurable(model: object) -> dict[str, Any]:
+    """
+    Return the configurable entries that keep ``model`` from thinking.
+
+    Empty for Claude 4.x, which does not think unless asked. Haiku 5.5, Opus 5
+    and Sonnet 5 get ``thinking: disabled``, so a Sentinel, camera or summary
+    call on them is as quick as it was on Claude 4.x. Every other Claude 5
+    model refuses that with a 400 and gets the lowest effort instead, so it
+    thinks as little as it can.
+    """
+    if not model_thinks_by_default(model):
+        return {}
+    if model_can_turn_thinking_off(model):
+        return {"thinking": dict(THINKING_DISABLED)}
+    return {"reasoning_effort": THINKING_LEAST_EFFORT}
+
+
 def default_max_tokens(model: str) -> int:
     """Return ``max_tokens`` for a request to ``model`` that does not set it."""
     try:
