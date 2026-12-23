@@ -42,6 +42,30 @@
 **Priority:** P3
 **Depends on:** None
 
+### Claude's thinking blocks are dropped between the requests of a tool loop
+
+**What:** `_call_model` (`agent/graph.py`, after `_invoke_chat_model_with_schema_recovery`) keeps only the reply's text and tool calls: `AIMessage(content=extract_final(...), tool_calls=...)`. A Claude reply's `thinking` and `redacted_thinking` blocks, with their signatures, are never saved, so the request carrying the tool result does not send them back. Anthropic accepts that (dropping all of a turn's thinking blocks is no error, dropping some is a 400) but Claude reasons again from scratch after every tool result. That already held for Opus 4.7 and Sonnet 4.6 with thinking On; since #1109 it holds by default, since Claude 5 models think unless told not to.
+
+**Why:** Codex adversarial pass, review of #1109 (2026-12-22); Codex called it a 400, Anthropic's "Thinking with tool use" page says it is not. Quality and token cost, not a failure.
+
+**How to apply:** Keep the raw AIMessage (content blocks included) in graph state and derive the displayed and streamed text separately. Then every non-Anthropic model needs those blocks removed before it is called: langchain-ollama raises on a `thinking` block ("Unsupported message content type") and langchain-google-genai sends its signature to Gemini as a thought signature. `adapt_system_message_for_model` (`core/prompt_cache.py`) runs per fallback member and for a single model, so the removal belongs there. Also check the streamed-vs-final comparison (#628) and summarization, which reads `_message_text`.
+
+**Effort:** M
+**Priority:** P3
+**Depends on:** None
+
+### A Sentinel without its own model takes the chat model's thinking
+
+**What:** With no Sentinel Model feature, `sentinel_llm = chat_model` (`__init__.py`), so triage, discovery and explanations run with the chat feature's thinking setting. On `claude-haiku-5-5` with thinking left at Default they think, where `claude-haiku-4-5` did not, and a slow triage hits its 10 s limit and lets the alert through. A Sentinel Model feature on Haiku 5.5 sends thinking off (#1109).
+
+**Why:** Codex adversarial pass, review of #1109 (2026-12-22). Low: triage fails open, #1188 raises a Repairs notice when it keeps failing, and chat thinking set to Off turns it off.
+
+**How to apply:** When Sentinel borrows the chat chain, apply `thinking_off_configurable(<member's model>)` to each Anthropic member. `FallbackChatModel.with_config` merges one config into every member, so it needs a per-member variant that knows each member's model name (sending `disabled` to Sonnet 5.6 is a 400).
+
+**Effort:** S
+**Priority:** P3
+**Depends on:** None
+
 ### A cloud fallback running the primary's model drops the primary's flat thinking setting
 
 **What:** Since #1022 a second OpenAI, Gemini or Anthropic account behind a primary of its type runs the primary's model. Its thinking settings still come from `_chat_thinking_for_model(..., default_to_flat=False)` (`__init__.py`, `_configured_cloud_model` and the Anthropic branch), so the Conversation feature's flat reasoning setting and budget are not sent unless a per-model entry is stored: the fallback answers without reasoning while the primary reasons.
