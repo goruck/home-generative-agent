@@ -19,6 +19,7 @@ import re
 import sys
 import textwrap
 import types
+from datetime import UTC, datetime
 from enum import IntFlag
 from time import monotonic
 from typing import TYPE_CHECKING, Any, cast
@@ -2591,13 +2592,14 @@ _PERSON = types.SimpleNamespace(
 )
 
 
-def _speaker_entity(
+def _speaker_entity(  # noqa: PLR0913
     monkeypatch: pytest.MonkeyPatch,
     state: str | None,
     *,
     persons: list[Any] | None = None,
     sensors: list[str] | None = None,
     devices: dict[str, str] | None = None,
+    attributes: dict[str, Any] | None = None,
 ) -> Any:
     """Entity whose speaker sensors sit on the given devices ("device" by default)."""
     devices = {"sensor.voice": "device"} if devices is None else devices
@@ -2612,10 +2614,13 @@ def _speaker_entity(
         {CONF_SPEAKER_SENSORS: list(devices) if sensors is None else sensors}
     )
     entity.hass.states.get.side_effect = lambda _entity_id: (
-        None if state is None else types.SimpleNamespace(state=state)
+        None
+        if state is None
+        else types.SimpleNamespace(state=state, attributes=attributes or {})
     )
     entity.hass.states.async_all.return_value = persons or []
     entity._warned_speaker_sensors = set()
+    entity._warned_speaker_heard_at = set()
     entity.hass.auth.async_get_user = AsyncMock(
         return_value=types.SimpleNamespace(name="Ivan")
     )
@@ -2669,6 +2674,98 @@ async def test_speaker_optional_voxprint_wait(
 
     assert await entity._async_speaker("device") == Speaker(name=expected_name)
     assert listener.call_count == unsubscribe.call_count == int(waits)
+
+
+_SPEAKER_REQUEST_AT = datetime(2026, 12, 24, 12, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("heard_at", "expected_name"),
+    [("2026-12-24T11:58:59Z", None), ("2026-12-24T11:59:30Z", "Ivan")],
+)
+async def test_speaker_checks_heard_at_after_voxprint_wait(
+    monkeypatch: pytest.MonkeyPatch, heard_at: str, expected_name: str | None
+) -> None:
+    """Check the final result's timestamp after waiting for Voxprint."""
+    entity = _speaker_entity(monkeypatch, "unknown", attributes={"error": "listening"})
+    entity.entry.runtime_data.options[CONF_VOXPRINT_WAIT] = True
+    registry = MagicMock()
+    registry.async_get.return_value = types.SimpleNamespace(
+        device_id="device", platform="voxprint"
+    )
+    monkeypatch.setattr(f"{_CONV}.er.async_get", MagicMock(return_value=registry))
+    entity._async_wait_for_voxprint = AsyncMock(
+        return_value=types.SimpleNamespace(
+            state="Ivan", attributes={"heard_at": heard_at}
+        )
+    )
+    speaker = await entity._async_speaker("device", request_at=_SPEAKER_REQUEST_AT)
+    assert speaker == Speaker(name=expected_name)
+    entity._async_wait_for_voxprint.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {},
+        {"heard_at": "2026-12-24T11:59:30Z"},
+        {"heard_at": datetime(2026, 12, 24, 11, 59, 30, tzinfo=UTC)},
+        {"heard_at": "2026-12-24T12:59:30+01:00"},
+        {"heard_at": "2026-12-24T11:59:00Z"},
+    ],
+)
+async def test_speaker_accepts_missing_or_fresh_heard_at(
+    monkeypatch: pytest.MonkeyPatch, attributes: dict[str, Any]
+) -> None:
+    """An absent timestamp or one up to 60 seconds old keeps the recognized name."""
+    entity = _speaker_entity(monkeypatch, "Ivan", attributes=attributes)
+    speaker = await entity._async_speaker("device", request_at=_SPEAKER_REQUEST_AT)
+    assert speaker == Speaker(name="Ivan")
+
+
+async def test_speaker_with_stale_heard_at_does_not_resolve_person(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A stale name is anonymous, even if it matches a person with a user."""
+    entity = _speaker_entity(
+        monkeypatch,
+        "ivan",
+        persons=[_PERSON],
+        attributes={"heard_at": "2026-12-24T11:58:59.999999Z"},
+    )
+    speaker = await entity._async_speaker("device", request_at=_SPEAKER_REQUEST_AT)
+    assert speaker == Speaker(name=None)
+    entity.hass.states.async_all.assert_not_called()
+    entity.hass.auth.async_get_user.assert_not_awaited()
+    assert not any("heard_at" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize(
+    "heard_at",
+    [
+        "invalid",
+        "2026-12-24T11:59:30",
+        datetime(2026, 12, 24, 11, 59, 30),  # noqa: DTZ001
+        None,
+        123,
+    ],
+)
+async def test_speaker_with_invalid_heard_at_warns_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, heard_at: object
+) -> None:
+    """Invalid timestamps leave the request anonymous and warn once per sensor."""
+    entity = _speaker_entity(monkeypatch, "Ivan", attributes={"heard_at": heard_at})
+    for _ in range(2):
+        speaker = await entity._async_speaker("device", request_at=_SPEAKER_REQUEST_AT)
+        assert speaker == Speaker(name=None)
+    warnings = [
+        record
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+        and "sensor.voice" in record.message
+        and "heard_at" in record.message
+    ]
+    assert len(warnings) == 1
 
 
 async def test_speaker_prompt_names_the_recognized_voice(

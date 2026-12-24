@@ -1422,6 +1422,8 @@ allows it, or use a sensible default. The rule does not apply when a tool you
 called returned an error or no data.
 """
 
+SPEAKER_HEARD_MAX_AGE_SECONDS = 60
+
 # A recognized voice is quoted in the prompt and can come from any integration,
 # so it is limited in length and stripped of what could break out of the quotes.
 SPEAKER_NAME_MAX_CHARS = 64
