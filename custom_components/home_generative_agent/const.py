@@ -213,6 +213,7 @@ RECOMMENDED_VOICE_ACK_TIMING = VOICE_ACK_TIMING_TURN_START
 # Sensors that name the voice a satellite recognized. Each applies to requests
 # from the device it belongs to. Empty means speaker recognition is off.
 CONF_SPEAKER_SENSORS = "speaker_sensors"
+CONF_VOXPRINT_WAIT = "voxprint_wait"
 # How many long-term memories one person may keep. 0 means unlimited.
 CONF_MEMORY_MAX_PER_PERSON = "memory_max_per_person"
 RECOMMENDED_MEMORY_MAX_PER_PERSON = 0

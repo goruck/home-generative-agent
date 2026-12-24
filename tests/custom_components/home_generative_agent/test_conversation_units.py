@@ -45,6 +45,7 @@ from custom_components.home_generative_agent.const import (
     CONF_NOTIFY_SERVICE,
     CONF_SPEAKER_SENSORS,
     CONF_TOOL_EXCLUSIONS,
+    CONF_VOXPRINT_WAIT,
     NO_REPLY_APOLOGY,
     SPEAKER_NAME_MAX_CHARS,
     TOOL_SUBSET_PROMPT,
@@ -2619,6 +2620,55 @@ def _speaker_entity(
         return_value=types.SimpleNamespace(name="Ivan")
     )
     return entity
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (True, "voxprint", "listening", ("h202", None), "h202", True),
+        (True, "voxprint", "listening", ("unknown", "too_short"), None, True),
+        (True, "voxprint", "listening", ("unknown", "listening"), None, True),
+        (True, "voxprint", "listening", None, None, True),
+        (False, "voxprint", "listening", None, None, False),
+        (True, "template", "listening", None, None, False),
+        (True, "voxprint", "too_short", None, None, False),
+    ],
+)
+async def test_speaker_optional_voxprint_wait(
+    monkeypatch: pytest.MonkeyPatch,
+    case: tuple[bool, str, str, tuple[str, str | None] | None, str | None, bool],
+) -> None:
+    """Only wait for a pending result from a selected Voxprint sensor."""
+    enabled, platform, initial_error, result, expected_name, waits = case
+    entity = _speaker_entity(monkeypatch, "unknown")
+    entity.entry.runtime_data.options[CONF_VOXPRINT_WAIT] = enabled
+    initial = types.SimpleNamespace(
+        state="unknown", attributes={"error": initial_error}
+    )
+    entity.hass.states.get.side_effect = None
+    entity.hass.states.get.return_value = initial
+    registry = MagicMock()
+    registry.async_get.return_value = types.SimpleNamespace(
+        device_id="device", platform=platform
+    )
+    monkeypatch.setattr(f"{_CONV}.er.async_get", MagicMock(return_value=registry))
+    unsubscribe = MagicMock()
+
+    def subscribe(_hass: Any, _ids: list[str], callback: Any) -> Any:
+        if result is not None:
+            value, error = result
+            state = types.SimpleNamespace(state=value, attributes={"error": error})
+            event = types.SimpleNamespace(
+                data={"old_state": initial, "new_state": state}
+            )
+            asyncio.get_running_loop().call_soon(callback, event)
+        return unsubscribe
+
+    listener = MagicMock(side_effect=subscribe)
+    monkeypatch.setattr(f"{_CONV}.async_track_state_change_event", listener)
+
+    assert await entity._async_speaker("device") == Speaker(name=expected_name)
+    assert listener.call_count == unsubscribe.call_count == int(waits)
 
 
 async def test_speaker_prompt_names_the_recognized_voice(

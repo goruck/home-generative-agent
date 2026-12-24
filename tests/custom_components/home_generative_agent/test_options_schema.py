@@ -12,6 +12,7 @@ import voluptuous as vol
 from homeassistant.const import CONF_LLM_HASS_API
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     ConstantSelector,
     EntitySelector,
     NumberSelector,
@@ -37,6 +38,7 @@ from custom_components.home_generative_agent.const import (
     CONF_VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_S,
     CONF_VIDEO_ANALYZER_RECORDING_MAX_FRAMES,
     CONF_VOICE_TOOL_ACK,
+    CONF_VOXPRINT_WAIT,
     DOMAIN,
     VIDEO_ANALYZER_HOUSE_NOTIFICATION_COOLDOWN_MAX_S,
     VIDEO_ANALYZER_NOTIFICATION_COOLDOWN_MAX_S,
@@ -383,6 +385,22 @@ async def test_speaker_sensors_are_offered_and_can_be_cleared(hass: Any) -> None
     ]
     for cleared in ({}, {CONF_SPEAKER_SENSORS: []}):
         assert CONF_SPEAKER_SENSORS not in await _submit_options(hass, stored, cleared)
+
+
+@pytest.mark.asyncio
+async def test_voxprint_wait_is_off_by_default_and_can_be_toggled(hass: Any) -> None:
+    """The wait is opt-in, and turning it off again is saved."""
+    for stored, shown in (({}, False), ({CONF_VOXPRINT_WAIT: True}, True)):
+        schema = await _schema_for_options(hass, stored)
+        key = _schema_key(schema, CONF_VOXPRINT_WAIT)
+        assert isinstance(schema[key], BooleanSelector)
+        assert key.default() is shown
+
+    for before, after in ((False, True), (True, False)):
+        saved = await _submit_options(
+            hass, {CONF_VOXPRINT_WAIT: before}, {CONF_VOXPRINT_WAIT: after}
+        )
+        assert saved[CONF_VOXPRINT_WAIT] is after
 
 
 @pytest.mark.parametrize(
