@@ -30,11 +30,13 @@ from homeassistant.components.conversation import (
 )
 from homeassistant.components.conversation.models import AbstractConversationAgent
 from homeassistant.const import MATCH_ALL, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, TemplateError, Unauthorized
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import intent, llm, template
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import ulid
 from langchain_core.globals import set_debug, set_verbose
 from langchain_core.messages import (
@@ -121,6 +123,7 @@ from .const import (
     CONF_STT_HALLUCINATION_PATTERNS,
     CONF_VOICE_TOOL_ACK,
     CONF_VOICE_TOOL_ACK_TIMING,
+    CONF_VOXPRINT_WAIT,
     CRITICAL_ACTION_PROMPT,
     DECLINE_FOLLOW_UPS,
     DEFAULT_STT_HALLUCINATION_EXACT_PATTERNS,
@@ -180,7 +183,8 @@ if TYPE_CHECKING:
     )
 
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.core import HomeAssistant
+    from homeassistant.core import Event, EventStateChangedData, HomeAssistant
+    from homeassistant.core import State as HAState
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
     from homeassistant.util.json import JsonObjectType
     from langchain_core.runnables import RunnableConfig
@@ -1915,12 +1919,52 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         if sensor is None:
             return None
         state = self.hass.states.get(sensor)
+        if (
+            self.entry.runtime_data.options.get(CONF_VOXPRINT_WAIT, False)
+            and state is not None
+            and state.state == STATE_UNKNOWN
+            and (entry := registry.async_get(sensor)) is not None
+            and entry.platform == "voxprint"
+            and state.attributes.get("error") == "listening"
+        ):
+            state = await self._async_wait_for_voxprint(sensor, state)
         value = state.state.strip() if state else ""
         if value.casefold() in _NO_SPEAKER_STATES:
             return Speaker(name=None)
         return await self._async_person_speaker(value) or Speaker(
             name=_clean_speaker_name(value) or None
         )
+
+    async def _async_wait_for_voxprint(
+        self, sensor: str, initial: HAState
+    ) -> HAState | None:
+        """Wait up to 200 ms for the current listening turn to finish."""
+        result: asyncio.Future[HAState | None] = (
+            asyncio.get_running_loop().create_future()
+        )
+
+        @callback
+        def state_changed(event: Event[EventStateChangedData]) -> None:
+            if result.done():
+                return
+            new_state = event.data["new_state"]
+            # A fresh listening transition belongs to a later request.
+            if event.data["old_state"] is not initial or (
+                new_state is not None
+                and new_state.state == STATE_UNKNOWN
+                and new_state.attributes.get("error") == "listening"
+            ):
+                result.set_result(initial)
+            else:
+                result.set_result(new_state)
+
+        unsubscribe = async_track_state_change_event(self.hass, [sensor], state_changed)
+        try:
+            return await asyncio.wait_for(result, timeout=0.2)
+        except TimeoutError:
+            return initial
+        finally:
+            unsubscribe()
 
     def _warn_unusable_speaker_sensors(
         self, sensors: list[str], registry: er.EntityRegistry

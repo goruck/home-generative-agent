@@ -85,6 +85,7 @@ from .const import (
     CONF_VLM_RESPONSE_LANGUAGE,
     CONF_VOICE_TOOL_ACK,
     CONF_VOICE_TOOL_ACK_TIMING,
+    CONF_VOXPRINT_WAIT,
     CONFIG_ENTRY_MINOR_VERSION,
     CONFIG_ENTRY_VERSION,
     CRITICAL_PIN_MAX_LEN,
@@ -1051,6 +1052,9 @@ async def _schema_for_options(
                 description={"suggested_value": opts.get(CONF_SPEAKER_SENSORS, [])},
                 default=[],
             ): EntitySelector(EntitySelectorConfig(domain="sensor", multiple=True)),
+            vol.Optional(
+                CONF_VOXPRINT_WAIT, default=opts.get(CONF_VOXPRINT_WAIT, False)
+            ): BooleanSelector(),
             vol.Optional(
                 CONF_VOICE_TOOL_ACK,
                 description={"suggested_value": opts.get(CONF_VOICE_TOOL_ACK, "")},
