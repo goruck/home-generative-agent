@@ -1422,7 +1422,12 @@ allows it, or use a sensible default. The rule does not apply when a tool you
 called returned an error or no data.
 """
 
+# A name is dropped when its sensor's heard_at is older than this at request
+# arrival. The limit covers a long command plus transcription.
 SPEAKER_HEARD_MAX_AGE_SECONDS = 60
+# How far ahead heard_at may be: small clock differences, and a result that lands
+# just after the request. Further ahead is a wrong clock or time zone.
+SPEAKER_HEARD_MAX_AHEAD_SECONDS = 10
 
 # A recognized voice is quoted in the prompt and can come from any integration,
 # so it is limited in length and stripped of what could break out of the quotes.

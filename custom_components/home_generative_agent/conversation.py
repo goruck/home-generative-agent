@@ -139,6 +139,7 @@ from .const import (
     SHARED_MEMORY_USER,
     SIGNAL_TOOL_INDEX_UPDATED,
     SPEAKER_HEARD_MAX_AGE_SECONDS,
+    SPEAKER_HEARD_MAX_AHEAD_SECONDS,
     SPEAKER_KNOWN_PROMPT,
     SPEAKER_NAME_MAX_CHARS,
     SPEAKER_PERSON_PROMPT,
@@ -1935,12 +1936,13 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             state = await self._async_wait_for_voxprint(sensor, state)
         if state is None:
             return Speaker(name=None)
+        value = state.state.strip()
+        if value.casefold() in _NO_SPEAKER_STATES:
+            # Checked first: a source may clear heard_at along with the name.
+            return Speaker(name=None)
         if "heard_at" in state.attributes and not self._speaker_heard_at_is_fresh(
             sensor, state.attributes["heard_at"], request_at or dt_util.utcnow()
         ):
-            return Speaker(name=None)
-        value = state.state.strip()
-        if value.casefold() in _NO_SPEAKER_STATES:
             return Speaker(name=None)
         return await self._async_person_speaker(value) or Speaker(
             name=_clean_speaker_name(value) or None
@@ -1988,15 +1990,16 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             elif isinstance(value, datetime):
                 heard_at = value
             if heard_at is not None and heard_at.utcoffset() is not None:
-                age = request_at - dt_util.as_utc(heard_at)
-                return age.total_seconds() <= SPEAKER_HEARD_MAX_AGE_SECONDS
+                age = (request_at - dt_util.as_utc(heard_at)).total_seconds()
+                if age >= -SPEAKER_HEARD_MAX_AHEAD_SECONDS:
+                    return age <= SPEAKER_HEARD_MAX_AGE_SECONDS
         except (ValueError, OverflowError):
             pass
         if sensor not in self._warned_speaker_heard_at:
             self._warned_speaker_heard_at.add(sensor)
             _LOGGER.warning(
                 "Speaker recognition sensor %s has an invalid heard_at timestamp. "
-                "Expected a datetime with a time zone.",
+                "Expected a datetime with a time zone that is not in the future.",
                 sensor,
             )
         return False

@@ -2712,6 +2712,7 @@ async def test_speaker_checks_heard_at_after_voxprint_wait(
         {"heard_at": datetime(2026, 12, 24, 11, 59, 30, tzinfo=UTC)},
         {"heard_at": "2026-12-24T12:59:30+01:00"},
         {"heard_at": "2026-12-24T11:59:00Z"},
+        {"heard_at": "2026-12-24T12:00:10Z"},
     ],
 )
 async def test_speaker_accepts_missing_or_fresh_heard_at(
@@ -2745,6 +2746,8 @@ async def test_speaker_with_stale_heard_at_does_not_resolve_person(
     [
         "invalid",
         "2026-12-24T11:59:30",
+        "2026-12-24T12:00:10.000001Z",
+        "2026-12-24T15:00:00Z",
         datetime(2026, 12, 24, 11, 59, 30),  # noqa: DTZ001
         None,
         123,
@@ -2766,6 +2769,16 @@ async def test_speaker_with_invalid_heard_at_warns_once(
         and "heard_at" in record.message
     ]
     assert len(warnings) == 1
+
+
+async def test_speaker_reset_with_cleared_heard_at_does_not_warn(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A source that clears heard_at when it resets to unknown is not misreported."""
+    entity = _speaker_entity(monkeypatch, "unknown", attributes={"heard_at": None})
+    speaker = await entity._async_speaker("device", request_at=_SPEAKER_REQUEST_AT)
+    assert speaker == Speaker(name=None)
+    assert not any("heard_at" in message for message in caplog.messages)
 
 
 async def test_speaker_prompt_names_the_recognized_voice(
