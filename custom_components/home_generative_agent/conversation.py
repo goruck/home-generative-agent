@@ -12,6 +12,7 @@ import json
 import logging
 import re
 from collections import deque
+from datetime import datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypedDict, cast
 
@@ -137,6 +138,8 @@ from .const import (
     SCHEMA_FIRST_YAML_PROMPT,
     SHARED_MEMORY_USER,
     SIGNAL_TOOL_INDEX_UPDATED,
+    SPEAKER_HEARD_MAX_AGE_SECONDS,
+    SPEAKER_HEARD_MAX_AHEAD_SECONDS,
     SPEAKER_KNOWN_PROMPT,
     SPEAKER_NAME_MAX_CHARS,
     SPEAKER_PERSON_PROMPT,
@@ -1555,6 +1558,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
 
         self.tz = dt_util.get_default_time_zone()
         self._warned_speaker_sensors: set[str] = set()
+        self._warned_speaker_heard_at: set[str] = set()
 
     async def async_added_to_hass(self) -> None:
         """When entity is added to Home Assistant."""
@@ -1892,7 +1896,9 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
 
         return "\n".join(stable_parts), volatile.strip()
 
-    async def _async_speaker(self, device_id: str | None) -> Speaker | None:
+    async def _async_speaker(
+        self, device_id: str | None, *, request_at: datetime | None = None
+    ) -> Speaker | None:
         """
         Return who is speaking, when the requesting device recognizes voices.
 
@@ -1928,8 +1934,15 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             and state.attributes.get("error") == "listening"
         ):
             state = await self._async_wait_for_voxprint(sensor, state)
-        value = state.state.strip() if state else ""
+        if state is None:
+            return Speaker(name=None)
+        value = state.state.strip()
         if value.casefold() in _NO_SPEAKER_STATES:
+            # Checked first: a source may clear heard_at along with the name.
+            return Speaker(name=None)
+        if "heard_at" in state.attributes and not self._speaker_heard_at_is_fresh(
+            sensor, state.attributes["heard_at"], request_at or dt_util.utcnow()
+        ):
             return Speaker(name=None)
         return await self._async_person_speaker(value) or Speaker(
             name=_clean_speaker_name(value) or None
@@ -1965,6 +1978,31 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             return initial
         finally:
             unsubscribe()
+
+    def _speaker_heard_at_is_fresh(
+        self, sensor: str, value: object, request_at: datetime
+    ) -> bool:
+        """Check the sensor timestamp against the time HGA received the request."""
+        heard_at = None
+        try:
+            if isinstance(value, str):
+                heard_at = dt_util.parse_datetime(value)
+            elif isinstance(value, datetime):
+                heard_at = value
+            if heard_at is not None and heard_at.utcoffset() is not None:
+                age = (request_at - dt_util.as_utc(heard_at)).total_seconds()
+                if age >= -SPEAKER_HEARD_MAX_AHEAD_SECONDS:
+                    return age <= SPEAKER_HEARD_MAX_AGE_SECONDS
+        except (ValueError, OverflowError):
+            pass
+        if sensor not in self._warned_speaker_heard_at:
+            self._warned_speaker_heard_at.add(sensor)
+            _LOGGER.warning(
+                "Speaker recognition sensor %s has an invalid heard_at timestamp. "
+                "Expected a datetime with a time zone that is not in the future.",
+                sensor,
+            )
+        return False
 
     def _warn_unusable_speaker_sensors(
         self, sensors: list[str], registry: er.EntityRegistry
@@ -2802,6 +2840,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         chat_log: conversation.ChatLog,
     ) -> conversation.ConversationResult:
         """Process the user input."""
+        request_at = dt_util.utcnow()
         runtime_data = self.entry.runtime_data
         intent_response = intent.IntentResponse(language=user_input.language)
 
@@ -2839,6 +2878,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                         message_history,
                         conversation_id,
                         pin_turn_id=pin_turn_id,
+                        request_at=request_at,
                     )
         finally:
             end_pin_turn(runtime_data.pending_actions, pin_turn_id)
@@ -2853,6 +2893,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         conversation_id: str,
         *,
         pin_turn_id: str,
+        request_at: datetime,
     ) -> conversation.ConversationResult:
         """Process user input while local chat activity is already marked."""
         hass = self.hass
@@ -2870,7 +2911,9 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                 response=intent_response, conversation_id=conversation_id
             )
 
-        speaker = await self._async_speaker(llm_context.device_id)
+        speaker = await self._async_speaker(
+            llm_context.device_id, request_at=request_at
+        )
         thread_id, waiting_prompt = await self._async_turn_thread(
             conversation_id, speaker, user_input.text
         )
