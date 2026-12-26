@@ -293,6 +293,7 @@ _ENVIRONMENTAL_SIGNAL_TERMS = (
 _CYCLICAL_LOAD_TOKENS: frozenset[str] = frozenset(
     {"fridge", "refrigerator", "freezer", "compressor"}
 )
+_TIME_OF_DAY_TERMS = ("time_of_day", "time-of-day", "time of day")
 # Environmental signals with a hard day/night cycle (issue #541 ship
 # adversarial review): illuminance swings 0 ↔ tens of thousands of lux every
 # dawn and dusk, so a rolling-average baseline mixes day and night readings
@@ -1263,6 +1264,8 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             ),
         )
         sensor_id = preferred_sensor_ids[0]
+        if power_signal and _pattern_overrides_number(candidate, sensor_id):
+            threshold = None
         if threshold is not None:
             default_rule_id = f"sensor_threshold_{sensor_id.replace('.', '_')}"
             below = limit is not None and limit[1]
@@ -1334,7 +1337,7 @@ def explain_normalize_candidate(  # noqa: C901, PLR0911, PLR0912, PLR0915
             _is_cyclical_load(sensor_id)
             or _has_diurnal_env_signal(text, sensor_id)
             or sensor_id in diurnal_class_ids
-            or _contains_any(text, ("time_of_day", "time-of-day", "time of day"))
+            or _contains_any(text, _TIME_OF_DAY_TERMS)
         ):
             default_rule_id = f"sensor_tod_{sensor_id.replace('.', '_')}"
             return NormalizationResult(
@@ -2374,6 +2377,26 @@ def _is_cyclical_load(entity_id: str) -> bool:
 
     tokens = set(re.split(r"[._\s]+", entity_id.lower()))
     return bool(tokens & _CYCLICAL_LOAD_TOKENS)
+
+
+def _pattern_overrides_number(candidate: dict[str, Any], sensor_id: str) -> bool:
+    """
+    Return True when a power candidate's pattern makes its number no limit.
+
+    The model often writes the reading it just saw into a statistical
+    proposal: "unexpected power consumption from the fridge (above 4.5 W)"
+    with pattern time_of_day_anomaly became a fixed 4.5 W limit, which every
+    compressor run crosses. A time-of-day pattern is honored on any power
+    sensor, the other statistical wordings only on a cyclical load. Read from
+    the pattern field alone, so "fridge draws more than 500 W" with a plain
+    threshold pattern keeps its limit.
+    """
+    pattern = candidate_pattern_prose(candidate)
+    if _contains_any(pattern, _TIME_OF_DAY_TERMS):
+        return True
+    return _is_cyclical_load(sensor_id) and _contains_any(
+        pattern, ("baseline", "deviat", "statistical", "anomaly")
+    )
 
 
 def _contains_any(text: str, words: tuple[str, ...]) -> bool:
