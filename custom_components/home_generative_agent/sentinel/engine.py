@@ -123,7 +123,7 @@ from custom_components.home_generative_agent.snapshot.upnp import (
 from . import owed as owed_alerts
 from .alarm_enrichment import async_enrich_alarm_last_changed
 from .autonomy import autonomy_level, override_minutes
-from .baseline import CYCLICAL_LOAD_HINTS
+from .baseline import is_cyclical
 from .correlator import SentinelCorrelator
 from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
 from .execution import (
@@ -417,25 +417,6 @@ def _anomaly_type_for_state(entity_id: str, new_state: State) -> str | None:
         return _DEVICE_CLASS_TO_ANOMALY_TYPE.get(device_class)
 
     return None
-
-
-def _is_cyclical(entity_id: str, friendly_name: str) -> bool:
-    """
-    Return True if this entity is a known normal high-power cycler.
-
-    Splits on dots, underscores, and spaces so that entity IDs like
-    ``sensor.refrigerator_power`` correctly tokenise to ``{"sensor",
-    "refrigerator", "power"}``.  Matching is token-exact (no substring),
-    which prevents short hints from matching unrelated tokens.
-
-    Entities matching CYCLICAL_LOAD_HINTS undergo the sustained deviation gate
-    before firing baseline_deviation or time_of_day_anomaly findings.
-    """
-    tokens = set(
-        re.split(r"[._\s]+", entity_id.lower())
-        + re.split(r"[._\s]+", friendly_name.lower())
-    )
-    return bool(tokens & CYCLICAL_LOAD_HINTS)
 
 
 class SentinelEngine:
@@ -3494,7 +3475,7 @@ class SentinelEngine:
 
         For each finding whose ``template_id`` is ``baseline_deviation`` or
         ``time_of_day_anomaly`` and whose entity matches
-        :data:`CYCLICAL_LOAD_HINTS`:
+        ``CYCLICAL_LOAD_HINTS``:
 
         * First appearance: record ``now`` in
           ``_cyclical_deviation_above_since`` and **suppress** the finding
@@ -3559,7 +3540,7 @@ class SentinelEngine:
             entity_id = finding.triggering_entities[0]
             friendly_name = finding.evidence.get("friendly_name", "")
 
-            if not _is_cyclical(entity_id, str(friendly_name)):
+            if not is_cyclical(entity_id, str(friendly_name)):
                 passed.append(finding)
                 continue
 

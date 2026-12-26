@@ -73,6 +73,8 @@ const HGA_PROPOSALS_I18N = {
     dedupe_entity_text_mismatch: "Text names an entity that its evidence does not cite",
     dedupe_cumulative_energy_sensor:
       "Cumulative energy sensor (kWh total), cannot become a rule",
+    dedupe_mostly_idle_sensor:
+      "Appliance that is off most of the day, using it is not an anomaly",
     dedupe_unknown_network_key:
       "Refers to a network device or setting missing from the router data",
     dedupe_novel: "Novel candidate",
@@ -165,6 +167,8 @@ const HGA_PROPOSALS_I18N = {
       "Text jmenuje entitu, kterou její podklady neuvádějí",
     dedupe_cumulative_energy_sensor:
       "Kumulativní senzor energie (celkem kWh), nemůže se stát pravidlem",
+    dedupe_mostly_idle_sensor:
+      "Spotřebič je většinu dne vypnutý, jeho použití není anomálie",
     dedupe_unknown_network_key:
       "Odkazuje na síťového klienta nebo nastavení routeru, které v datech nejsou",
     dedupe_novel: "Nový kandidát",
@@ -252,6 +256,7 @@ const HGA_PROPOSALS_I18N = {
     dedupe_derived_only_paths: "只引用了派生值，没有具体实体",
     dedupe_entity_text_mismatch: "文字中提到的实体不在其证据中",
     dedupe_cumulative_energy_sensor: "累计能耗传感器（kWh 总量），不能成为规则",
+    dedupe_mostly_idle_sensor: "该电器一天中大部分时间处于关闭状态，使用它不算异常",
     dedupe_unknown_network_key: "引用了路由器数据中不存在的网络设备或设置",
     dedupe_novel: "新候选",
     dedupe_unknown: "未知",

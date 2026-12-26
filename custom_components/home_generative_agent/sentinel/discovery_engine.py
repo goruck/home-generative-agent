@@ -7,7 +7,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
 import voluptuous as vol
@@ -75,6 +75,7 @@ from .evidence_paths import (
     is_derived_path,
     network_client_keys,
     network_posture_keys,
+    presence_signal,
     recordable_device_class,
 )
 from .logging_utils import RepeatingLogLimiter
@@ -110,11 +111,11 @@ _MAX_SEMANTIC_KEYS_IN_PROMPT: int = 60
 # with predicate=power_anomaly may be multi-entity bundles from rejected or
 # pending proposals, and a single bundle key must not suppress individual
 # entity proposals for all entities it lists.
+_BASELINE_TEMPLATES: frozenset[str] = frozenset(
+    {"baseline_deviation", "time_of_day_anomaly"}
+)
 _BASELINE_TEMPLATE_MARKERS: frozenset[str] = frozenset(
-    {
-        "|template=baseline_deviation",
-        "|template=time_of_day_anomaly",
-    }
+    f"|template={template}" for template in _BASELINE_TEMPLATES
 )
 
 _ENTITIES_FIELD_RE = re.compile(r"\|entities=([^|]*)")
@@ -185,6 +186,35 @@ def _is_unpromotable_cumulative_energy(candidate: dict[str, Any]) -> bool:
     return (
         explain_normalize_candidate(candidate).reason_code == "cumulative_energy_sensor"
     )
+
+
+def _reports_ordinary_use(
+    candidate: dict[str, Any], mostly_idle: Collection[str]
+) -> bool:
+    """
+    Return True for a statistical candidate about using an idle appliance.
+
+    Such a rule reports a mostly idle appliance only while everyone is away
+    (#1264), so a proposal that does not say "away" would describe alerts it
+    never gives. The normalizer is asked for the sensor and the template, as
+    in _is_unpromotable_cumulative_energy.
+    """
+    evidence_paths = candidate.get("evidence_paths")
+    if (
+        not mostly_idle
+        or not isinstance(evidence_paths, list)
+        or not all(isinstance(p, str) for p in evidence_paths)
+    ):
+        return False
+    normalized = explain_normalize_candidate(candidate).normalized
+    if normalized is None or normalized.template_id not in _BASELINE_TEMPLATES:
+        return False
+    if normalized.params.get("entity_id") not in mostly_idle:
+        return False
+    text = " ".join(
+        str(candidate.get(key, "")) for key in ("title", "summary", "pattern")
+    ).lower()
+    return presence_signal(evidence_paths, text) != "away"
 
 
 def _is_battery_level_entity(hass: HomeAssistant, entity_id: str) -> bool:
@@ -699,7 +729,11 @@ class SentinelDiscoveryEngine:
             "Discovery snapshot build recovered after %d failed cycle(s).",
         )
 
+        mostly_idle: set[str] = set()
         if self._baseline_updater is not None:
+            mostly_idle = (
+                await self._baseline_updater.async_fetch_mostly_idle_entity_ids()
+            )
             ready_ids = await self._baseline_updater.async_fetch_ready_entity_ids()
             snapshot["derived"]["baseline_ready_entities"] = ready_ids
 
@@ -772,10 +806,13 @@ class SentinelDiscoveryEngine:
         # on it is only a laggy low-battery detector — and gap-hinting them
         # makes the LLM propose confusing occupancy/night-conditioned battery
         # candidates the threshold template never evaluates.
+        # An appliance that is off most of the day is far from its average in
+        # every ordinary use, so it is no gap either (#1264).
         unmonitored = [
             eid
             for eid in baseline_ready
             if eid not in covered_entity_ids
+            and eid not in mostly_idle
             and not _is_cumulative_energy_entity(eid)
             and not _is_battery_level_entity(self._hass, eid)
         ]
@@ -936,6 +973,7 @@ class SentinelDiscoveryEngine:
             # prompt is still the sensor a candidate's device address names
             # (issue #571).
             _battery_level_entity_ids(self._hass, snapshot),
+            mostly_idle,
         )
         filtered_candidates = [*unknown_network, *filtered_candidates]
         stats["candidates_novel"] = len(filtered)
@@ -1070,6 +1108,7 @@ class SentinelDiscoveryEngine:
         existing_keys: set[str],
         known_entity_ids: list[str] | None = None,
         battery_entity_ids: list[str] | None = None,
+        mostly_idle: Collection[str] = (),
     ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         seen_batch: set[str] = set()
         filtered: list[dict[str, Any]] = []
@@ -1164,6 +1203,14 @@ class SentinelDiscoveryEngine:
                     {
                         "candidate_id": str(candidate.get("candidate_id", "")),
                         "dedupe_reason": "cumulative_energy_sensor",
+                    }
+                )
+                continue
+            if _reports_ordinary_use(candidate, mostly_idle):
+                dropped.append(
+                    {
+                        "candidate_id": str(candidate.get("candidate_id", "")),
+                        "dedupe_reason": "mostly_idle_sensor",
                     }
                 )
                 continue
