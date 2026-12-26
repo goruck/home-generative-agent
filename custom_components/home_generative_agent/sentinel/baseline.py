@@ -1367,7 +1367,13 @@ class SentinelBaselineUpdater:
             str(row.get("entity_id") if isinstance(row, dict) else row[0])
             for row in rows
         }
-        return {entity_id for entity_id in ids if not is_cyclical(entity_id, "")}
+        # By name too, as evaluation does: a freezer may sit on "plug_7".
+        idle: set[str] = set()
+        for entity_id in ids:
+            state = self._hass.states.get(entity_id)
+            if not is_cyclical(entity_id, state.name if state else ""):
+                idle.add(entity_id)
+        return idle
 
     async def async_fetch_counter_baselines(
         self, metrics: Sequence[str], min_samples: int | None = None

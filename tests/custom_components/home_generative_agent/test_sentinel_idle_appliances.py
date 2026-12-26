@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from homeassistant.core import State
 from homeassistant.util import dt as dt_util
 
 from custom_components.home_generative_agent.sentinel.baseline import (
@@ -20,6 +21,7 @@ from custom_components.home_generative_agent.sentinel.baseline import (
 )
 from custom_components.home_generative_agent.sentinel.discovery_engine import (
     SentinelDiscoveryEngine,
+    _reports_ordinary_use,
 )
 
 if TYPE_CHECKING:
@@ -204,13 +206,23 @@ async def test_active_share_is_sampled_in_watts(
 
 @pytest.mark.asyncio
 async def test_fetch_mostly_idle_leaves_cyclical_loads_out() -> None:
-    """A fridge is never offered as an idle appliance."""
+    """A fridge is no idle appliance, by entity ID or by friendly name."""
     cursor = MagicMock()
     cursor.execute = AsyncMock()
     cursor.fetchall = AsyncMock(
-        return_value=[{"entity_id": KETTLE}, ("sensor.fridge_power",)]
+        return_value=[
+            {"entity_id": KETTLE},
+            ("sensor.fridge_power",),
+            ("sensor.plug_7_power",),
+        ]
     )
     updater = _updater(cursor)
+    names = {"sensor.plug_7_power": "Garage Freezer Power"}
+    updater._hass.states.get = lambda entity_id: (
+        State(entity_id, "0", {"friendly_name": names[entity_id]})
+        if entity_id in names
+        else None
+    )
     assert await updater.async_fetch_mostly_idle_entity_ids() == {KETTLE}
     cursor.execute.side_effect = RuntimeError("db down")
     assert await updater.async_fetch_mostly_idle_entity_ids() == set()
@@ -247,3 +259,16 @@ def test_discovery_drops_ordinary_use(
     assert bool(novel) is kept
     if not kept:
         assert [d["dedupe_reason"] for d in dropped] == ["mostly_idle_sensor"]
+
+
+def test_away_stated_in_suggested_type_is_kept() -> None:
+    """The normalizer reads the occupancy from that field too."""
+    candidate = {
+        "candidate_id": "kettle",
+        "title": "Kettle power",
+        "summary": "Kettle power deviates from normal.",
+        "pattern": "power",
+        "suggested_type": "power anomaly while away",
+        "evidence_paths": [f"entities[entity_ids contains {KETTLE}].state"],
+    }
+    assert not _reports_ordinary_use(candidate, {KETTLE})

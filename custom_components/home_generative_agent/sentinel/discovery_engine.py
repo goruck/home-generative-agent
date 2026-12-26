@@ -212,7 +212,8 @@ def _reports_ordinary_use(
     if normalized.params.get("entity_id") not in mostly_idle:
         return False
     text = " ".join(
-        str(candidate.get(key, "")) for key in ("title", "summary", "pattern")
+        str(candidate.get(key, ""))
+        for key in ("title", "summary", "pattern", "suggested_type")
     ).lower()
     return presence_signal(evidence_paths, text) != "away"
 
