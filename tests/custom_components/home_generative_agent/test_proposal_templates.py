@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import hashlib
+from typing import Any
 
 import pytest
 
 from custom_components.home_generative_agent.sentinel.discovery_semantic import (
     candidate_semantic_key,
+    rule_key_covers_candidate_key,
     rule_semantic_key,
 )
 from custom_components.home_generative_agent.sentinel.evidence_paths import (
@@ -1718,6 +1720,79 @@ def test_normalize_candidate_cyclical_load_routes_to_time_of_day_anomaly() -> No
             f"Expected time_of_day_anomaly for {entity_id}, got {normalized.template_id}"
         )
         assert normalized.params["entity_id"] == entity_id
+
+
+def _numbered_power_candidate(
+    pattern: str, entity_id: str = "sensor.fridge_switch_0_power"
+) -> dict[str, Any]:
+    """Return the proposal from the field that became a 4.5 W limit."""
+    return {
+        "candidate_id": "fridge_power_time_of_day_anomaly_home_night",
+        "title": "Fridge Power Anomaly at Night While Home",
+        "summary": (
+            "Detects unexpected power consumption from the fridge (above 4.5 W) "
+            "during night hours while occupants are home."
+        ),
+        "pattern": pattern,
+        "suggested_type": "energy_deviation",
+        "confidence_hint": 0.6,
+        "evidence_paths": [
+            "derived.is_night",
+            "derived.anyone_home",
+            f"entities[entity_ids contains {entity_id}].state",
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("pattern", "entity_id"),
+    [
+        ("time_of_day_anomaly", "sensor.fridge_switch_0_power"),
+        ("deviation from normal", "sensor.fridge_switch_0_power"),
+        ("baseline_deviation", "sensor.freezer_power"),
+        ("time_of_day_anomaly", "sensor.kettle_switch_0_power"),
+    ],
+)
+def test_statistical_pattern_wins_over_number_in_prose(
+    pattern: str, entity_id: str
+) -> None:
+    """A reading quoted in a statistical power proposal is not a limit."""
+    candidate = _numbered_power_candidate(pattern, entity_id)
+    normalized = normalize_candidate(candidate)
+    assert normalized is not None
+    assert normalized.template_id == "time_of_day_anomaly"
+    assert normalized.params == {"entity_id": entity_id}
+    # The rule it registers covers the same proposal when it comes back.
+    rule_key = rule_semantic_key(
+        {"template_id": normalized.template_id, "params": normalized.params}
+    )
+    candidate_key = candidate_semantic_key(candidate)
+    assert rule_key is not None
+    assert candidate_key is not None
+    assert rule_key_covers_candidate_key(rule_key, candidate_key)
+
+
+@pytest.mark.parametrize(
+    ("pattern", "entity_id"),
+    [
+        ("power above limit", "sensor.fridge_switch_0_power"),
+        ("deviation from normal", "sensor.kettle_switch_0_power"),
+    ],
+)
+def test_number_still_gives_threshold_rule(pattern: str, entity_id: str) -> None:
+    """A real limit on a fridge, or a loose pattern elsewhere, is kept."""
+    normalized = normalize_candidate(_numbered_power_candidate(pattern, entity_id))
+    assert normalized is not None
+    assert normalized.template_id == "sensor_threshold_condition"
+    assert normalized.params["threshold"] == 4.5
+
+
+def test_time_of_day_pattern_with_number_on_energy_counter_rejected() -> None:
+    """A running total has no time-of-day baseline, number or not."""
+    candidate = _numbered_power_candidate(
+        "time_of_day_anomaly", "sensor.kitchen_energy"
+    )
+    assert normalize_candidate(candidate) is None
 
 
 def test_normalize_candidate_cumulative_energy_sensor_rejected() -> None:
