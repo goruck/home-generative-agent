@@ -234,7 +234,7 @@
             "sentinel_baseline_weekly_patterns": "Enable day-of-week baselines (reduces weekend false positives)",
             "sentinel_baseline_dow_min_samples": "DOW baseline minimum samples (weeks of data per slot)",
             "sentinel_baseline_min_samples": "Baseline minimum samples before deviation alerts fire",
-            "sentinel_baseline_sustained_minutes": "Cyclical load gate: minutes above threshold before alerting (0 = disabled)",
+            "sentinel_baseline_sustained_minutes": "Cyclical load gate: minutes too high or too low before alerting (0 = disabled)",
             "sentinel_appliance_power_threshold_w": "Appliance power rule: power threshold (W)",
             "sentinel_appliance_duration_min": "Appliance power rule: duration before alert (minutes)",
             "sentinel_away_plugs": "Розетки, за которыми следить, когда никого нет дома",

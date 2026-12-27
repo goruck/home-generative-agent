@@ -19,6 +19,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_BASELINE_MIN_SAMPLES,
     CONF_SENTINEL_BASELINE_WEEKLY_PATTERNS,
     RECOMMENDED_SENTINEL_BASELINE_MIN_SAMPLES,
+    RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
 )
 from custom_components.home_generative_agent.sentinel.baseline import (
     _DOW_METRIC_PARTS,
@@ -36,6 +37,7 @@ from custom_components.home_generative_agent.sentinel.baseline import (
     _baseline_notices,
     evaluate_baseline_deviation,
     evaluate_time_of_day_anomaly,
+    is_cyclical,
 )
 from custom_components.home_generative_agent.sentinel.engine import SentinelEngine
 from custom_components.home_generative_agent.sentinel.models import AnomalyFinding
@@ -2376,7 +2378,7 @@ async def test_async_initialize_reconstructs_dow_state_from_db() -> None:
 def _make_gate_engine() -> SentinelEngine:
     """Return a minimal SentinelEngine with only gate-relevant state populated."""
     engine = object.__new__(SentinelEngine)
-    engine._cyclical_deviation_above_since = {}
+    engine._cyclical_deviation_since = {}
     engine._log_limiter = MagicMock()
     return engine
 
@@ -2385,6 +2387,7 @@ def _make_deviation_finding(
     entity_id: str,
     friendly_name: str = "",
     template_id: str = "baseline_deviation",
+    direction: str = "above",
 ) -> AnomalyFinding:
     """Construct a minimal AnomalyFinding for gate testing."""
     return AnomalyFinding(
@@ -2396,6 +2399,7 @@ def _make_deviation_finding(
         evidence={
             "template_id": template_id,
             "friendly_name": friendly_name,
+            "deviation_direction": direction,
         },
         suggested_actions=[],
         is_sensitive=False,
@@ -2430,14 +2434,14 @@ def test_gate_fires_after_duration() -> None:
 
     # Seed the clock as if it started 21 minutes ago.
     entity_id = finding.triggering_entities[0]
-    engine._cyclical_deviation_above_since[entity_id] = now - timedelta(minutes=21)
+    engine._cyclical_deviation_since[(entity_id, "above")] = now - timedelta(minutes=21)
 
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert len(result) == 1, "Gate exceeded — finding should fire"
     assert result[0] is finding
 
     # Clock should have been reset to now.
-    assert engine._cyclical_deviation_above_since[entity_id] == now
+    assert engine._cyclical_deviation_since[(entity_id, "above")] == now
 
 
 def test_gate_clears_when_entity_absent() -> None:
@@ -2448,12 +2452,12 @@ def test_gate_clears_when_entity_absent() -> None:
 
     # Seed the clock.
     entity_id = finding.triggering_entities[0]
-    engine._cyclical_deviation_above_since[entity_id] = now - timedelta(minutes=5)
+    engine._cyclical_deviation_since[(entity_id, "above")] = now - timedelta(minutes=5)
 
     # Run with an empty findings list — entity has dropped below threshold.
     result = SentinelEngine._apply_sustained_gate(engine, [], now, 20)
     assert result == []
-    assert entity_id not in engine._cyclical_deviation_above_since
+    assert (entity_id, "above") not in engine._cyclical_deviation_since
 
     # Next appearance restarts clock — should be suppressed again.
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
@@ -2472,7 +2476,7 @@ def test_gate_applies_to_time_of_day_anomaly() -> None:
 
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert result == [], "time_of_day_anomaly for cyclical entity should be gated"
-    assert "sensor.fridge_energy" in engine._cyclical_deviation_above_since
+    assert ("sensor.fridge_energy", "above") in engine._cyclical_deviation_since
 
 
 def test_gate_passes_non_cyclical_entity() -> None:
@@ -2484,7 +2488,7 @@ def test_gate_passes_non_cyclical_entity() -> None:
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert len(result) == 1, "Non-cyclical entity should pass through unchanged"
     assert result[0] is finding
-    assert engine._cyclical_deviation_above_since == {}
+    assert engine._cyclical_deviation_since == {}
 
 
 def test_gate_disabled_when_zero() -> None:
@@ -2498,7 +2502,7 @@ def test_gate_disabled_when_zero() -> None:
         engine, [fridge_finding, tv_finding], now, 0
     )
     assert len(result) == 2, "sustained_minutes=0 — all findings should pass through"
-    assert engine._cyclical_deviation_above_since == {}
+    assert engine._cyclical_deviation_since == {}
 
 
 def test_gate_dot_split_entity_id() -> None:
@@ -2528,7 +2532,7 @@ def test_gate_non_gated_template_passes_through() -> None:
         "Non-gated template_id must pass through even for cyclical entity"
     )
     assert result[0] is finding
-    assert engine._cyclical_deviation_above_since == {}
+    assert engine._cyclical_deviation_since == {}
 
 
 def test_gate_friendly_name_match() -> None:
@@ -2541,7 +2545,7 @@ def test_gate_friendly_name_match() -> None:
 
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert result == [], "friendly_name match should trigger the gate"
-    assert "sensor.smart_plug_1_power" in engine._cyclical_deviation_above_since
+    assert ("sensor.smart_plug_1_power", "above") in engine._cyclical_deviation_since
 
 
 def test_gate_empty_triggering_entities_passes_through() -> None:
@@ -2563,7 +2567,7 @@ def test_gate_empty_triggering_entities_passes_through() -> None:
 
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert result == [finding], "empty triggering_entities must pass through"
-    assert engine._cyclical_deviation_above_since == {}
+    assert engine._cyclical_deviation_since == {}
 
 
 def test_gate_two_cyclical_stale_cleanup() -> None:
@@ -2575,14 +2579,14 @@ def test_gate_two_cyclical_stale_cleanup() -> None:
 
     # Run 1: both entities appear; gate starts both clocks.
     SentinelEngine._apply_sustained_gate(engine, [fridge, freezer], now, 20)
-    assert "sensor.fridge_power" in engine._cyclical_deviation_above_since
-    assert "sensor.freezer_power" in engine._cyclical_deviation_above_since
+    assert ("sensor.fridge_power", "above") in engine._cyclical_deviation_since
+    assert ("sensor.freezer_power", "above") in engine._cyclical_deviation_since
 
     # Run 2: only fridge appears; freezer clock must be cleared.
     later = datetime(2026, 4, 14, 12, 10, 0, tzinfo=UTC)
     SentinelEngine._apply_sustained_gate(engine, [fridge], later, 20)
-    assert "sensor.fridge_power" in engine._cyclical_deviation_above_since
-    assert "sensor.freezer_power" not in engine._cyclical_deviation_above_since
+    assert ("sensor.fridge_power", "above") in engine._cyclical_deviation_since
+    assert ("sensor.freezer_power", "above") not in engine._cyclical_deviation_since
 
 
 def test_cyclical_entities_gated_count_tracks_state() -> None:
@@ -2610,7 +2614,7 @@ def test_gate_boundary_exactly_at_duration() -> None:
     finding = _make_deviation_finding("sensor.fridge_power", "")
 
     # Seed the clock so that elapsed is exactly sustained_minutes.
-    engine._cyclical_deviation_above_since["sensor.fridge_power"] = datetime(
+    engine._cyclical_deviation_since[("sensor.fridge_power", "above")] = datetime(
         2026,
         4,
         14,
@@ -2634,7 +2638,7 @@ def test_gate_clock_skew_resets_clock() -> None:
     finding = _make_deviation_finding("sensor.fridge_power", "")
 
     # Seed the clock AFTER now (clock went backward since last run).
-    engine._cyclical_deviation_above_since["sensor.fridge_power"] = datetime(
+    engine._cyclical_deviation_since[("sensor.fridge_power", "above")] = datetime(
         2026,
         4,
         14,
@@ -2647,7 +2651,83 @@ def test_gate_clock_skew_resets_clock() -> None:
     result = SentinelEngine._apply_sustained_gate(engine, [finding], now, 20)
     assert result == [], "clock skew must suppress (not fire) and reset the clock"
     # Clock should be reset to now, not left at the future timestamp.
-    assert engine._cyclical_deviation_above_since["sensor.fridge_power"] == now
+    assert engine._cyclical_deviation_since[("sensor.fridge_power", "above")] == now
+
+
+def test_gate_switching_direction_restarts_the_clock() -> None:
+    """A normal off/on cycle never fires, though every reading deviates (#1266)."""
+    engine = _make_gate_engine()
+    off = _make_deviation_finding("sensor.fridge_power", direction="below")
+    on = _make_deviation_finding("sensor.fridge_power", direction="above")
+    now = _gate_now()
+
+    fired: list[AnomalyFinding] = []
+    for minute in range(0, 24 * 60, 5):
+        # 100 minutes of rest, 55 of running: the longest ones measured.
+        finding = off if minute % 155 < 100 else on
+        fired += SentinelEngine._apply_sustained_gate(
+            engine,
+            [finding],
+            now + timedelta(minutes=minute),
+            RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
+        )
+        assert engine.cyclical_entities_gated_count == 1
+
+    assert fired == []
+
+
+@pytest.mark.parametrize("direction", ["above", "below"])
+def test_gate_fires_for_a_fridge_stuck_one_way(direction: str) -> None:
+    """A fridge that stops cycling is reported once the time is up."""
+    engine = _make_gate_engine()
+    finding = _make_deviation_finding("sensor.fridge_power", direction=direction)
+    now = _gate_now()
+
+    fired_at = [
+        minute
+        for minute in range(0, 180, 5)
+        if SentinelEngine._apply_sustained_gate(
+            engine,
+            [finding],
+            now + timedelta(minutes=minute),
+            RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
+        )
+    ]
+
+    assert fired_at == [120]
+
+
+def test_gate_times_opposite_findings_of_one_run_apart() -> None:
+    """Two rules that disagree on the direction keep a clock each, for one entity."""
+    engine = _make_gate_engine()
+    now = _gate_now()
+    findings = [
+        _make_deviation_finding("sensor.fridge_power", direction="below"),
+        _make_deviation_finding("sensor.fridge_power", direction="above"),
+    ]
+
+    assert SentinelEngine._apply_sustained_gate(engine, findings, now, 20) == []
+    assert len(engine._cyclical_deviation_since) == 2
+    assert engine.cyclical_entities_gated_count == 1
+
+    later = now + timedelta(minutes=20)
+    assert SentinelEngine._apply_sustained_gate(engine, findings, later, 20) == findings
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Mini-Fridge Power", True),
+        ("Fridge/Freezer", True),
+        ("Garage (freezer)", True),
+        ("Air-Compressor", True),
+        ("Fridgeside Lamp", False),
+        ("Wine Cooler", False),
+    ],
+)
+def test_is_cyclical_splits_names_on_punctuation(name: str, *, expected: bool) -> None:
+    """A hint is matched as a whole word, whatever separates the words."""
+    assert is_cyclical("sensor.plug_7_power", name) is expected
 
 
 # ---------------------------------------------------------------------------

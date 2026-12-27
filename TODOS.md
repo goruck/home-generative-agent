@@ -1518,7 +1518,7 @@ Smaller gaps in the same feature (review of #789 step 4, second part, 2026-12-05
 
 ### Cyclical load gate: notification body with duration
 
-**What:** When the sustained gate fires, include elapsed time in the notification body ("Fridge compressor has been running for 22 minutes — possible problem?"). Reads `_cyclical_deviation_above_since[entity_id]` and formats elapsed time.
+**What:** When the sustained gate fires, include elapsed time in the notification body ("Fridge compressor has been running for 22 minutes — possible problem?"). Reads `_cyclical_deviation_since[(entity_id, direction)]` and formats elapsed time.
 
 **Effort:** S
 **Priority:** P3

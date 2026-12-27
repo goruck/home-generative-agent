@@ -673,11 +673,11 @@ class SentinelEngine:
         # Stores the set of person entity IDs known to be home from the last run.
         self._last_people_home: set[str] = set()
         # Cyclical load sustained deviation gate (Sprint 4).
-        # Maps entity_id -> datetime when entity first exceeded the deviation
-        # threshold in the current sustained episode.  Reset on engine stop.
+        # Maps (entity_id, deviation direction) -> datetime when the entity first
+        # deviated that way in the current sustained episode.  Reset on engine stop.
         # Note: HA restart clears this dict; the first compressor-on cycle after
         # restart waits the full sustained_minutes before notifying (acceptable).
-        self._cyclical_deviation_above_since: dict[str, datetime] = {}
+        self._cyclical_deviation_since: dict[tuple[str, str], datetime] = {}
         # Run telemetry exposed to SentinelHealthSensor.
         self.run_stats: dict[str, Any] = run_stats if run_stats is not None else {}
         # One-way latch set by stop(). An engine belongs to exactly one
@@ -717,7 +717,7 @@ class SentinelEngine:
         while waiting for the sustained_minutes threshold to elapse.  Exposed on
         the health sensor as ``cyclical_entities_gated``.
         """
-        return len(self._cyclical_deviation_above_since)
+        return len({entity_id for entity_id, _ in self._cyclical_deviation_since})
 
     # ---------------------------------------------------------------------- #
     # Autonomy level management
@@ -3477,9 +3477,8 @@ class SentinelEngine:
         ``time_of_day_anomaly`` and whose entity matches
         ``CYCLICAL_LOAD_HINTS``:
 
-        * First appearance: record ``now`` in
-          ``_cyclical_deviation_above_since`` and **suppress** the finding
-          (start the clock).
+        * First appearance: record ``now`` in ``_cyclical_deviation_since``
+          and **suppress** the finding (start the clock).
         * Subsequent appearances while elapsed < ``sustained_minutes``:
           **suppress** (keep suppressing).
         * After ``sustained_minutes`` have elapsed: **fire** the finding,
@@ -3488,16 +3487,20 @@ class SentinelEngine:
 
         All other findings pass through unchanged.
 
-        Clock cleanup: after iterating findings, any entity_id that was in
-        ``_cyclical_deviation_above_since`` but did **not** appear in any
-        finding this run is removed (the entity dropped back below threshold).
+        One clock per entity **and direction**: the average of a load that
+        switches between off and full power lies between the two, so every
+        reading deviates.  A single clock would never reset (#1266).
+
+        Clock cleanup: after iterating findings, any clock whose entity did
+        **not** deviate that way this run is removed (the entity is back to
+        normal, or deviates the other way).
         Cleanup runs after gate processing so an entity that rises and falls
         within a single run is tracked from first rise and cleared at end of
         that same run.
 
-        Note on semantics: "sustained" means the entity was present in
-        findings on consecutive engine runs, not that it was continuously
-        above threshold for N wall-clock minutes.  At the default 5-minute
+        Note on semantics: "sustained" means the entity deviated the same way
+        on consecutive engine runs, not that it did so continuously for N
+        wall-clock minutes.  At the default 5-minute
         run cadence the approximation is close enough; document this rather
         than adding wall-clock gap tracking.
 
@@ -3505,7 +3508,7 @@ class SentinelEngine:
         from ``evaluate_dynamic_rules()``.  If static baseline rules are ever
         added, apply the gate to their output as well.
 
-        Note on HA restart: ``_cyclical_deviation_above_since`` is in-memory
+        Note on HA restart: ``_cyclical_deviation_since`` is in-memory
         only and is cleared on restart.  The first compressor-on cycle after
         restart waits the full ``sustained_minutes`` before notifying.
         """
@@ -3513,9 +3516,9 @@ class SentinelEngine:
             return findings
 
         passed: list[AnomalyFinding] = []
-        # Track which entity_ids appeared in this run's cyclical findings so we
+        # Track which clocks this run's cyclical findings kept running so we
         # can clear stale entries at the end.
-        seen_cyclical: set[str] = set()
+        seen_cyclical: set[tuple[str, str]] = set()
 
         for finding in findings:
             template_id = finding.evidence.get("template_id", "")
@@ -3544,12 +3547,13 @@ class SentinelEngine:
                 passed.append(finding)
                 continue
 
-            seen_cyclical.add(entity_id)
+            clock = (entity_id, str(finding.evidence.get("deviation_direction") or ""))
+            seen_cyclical.add(clock)
 
-            first_seen = self._cyclical_deviation_above_since.get(entity_id)
+            first_seen = self._cyclical_deviation_since.get(clock)
             if first_seen is None:
-                # First time above threshold — start the clock, suppress.
-                self._cyclical_deviation_above_since[entity_id] = now
+                # First deviation this way — start the clock, suppress.
+                self._cyclical_deviation_since[clock] = now
                 continue
 
             elapsed = (now - first_seen).total_seconds() / 60.0
@@ -3562,21 +3566,19 @@ class SentinelEngine:
                     entity_id,
                     elapsed,
                 )
-                self._cyclical_deviation_above_since[entity_id] = now
+                self._cyclical_deviation_since[clock] = now
                 continue
             if elapsed < sustained_minutes:
                 # Still within the gate window — suppress.
                 continue
 
             # Gate exceeded — fire and reset clock.
-            self._cyclical_deviation_above_since[entity_id] = now
+            self._cyclical_deviation_since[clock] = now
             passed.append(finding)
 
-        # Remove entries for entities that dropped below threshold this run.
-        # (Not in seen_cyclical means no cyclical finding appeared for them.)
-        stale = set(self._cyclical_deviation_above_since) - seen_cyclical
-        for entity_id in stale:
-            del self._cyclical_deviation_above_since[entity_id]
+        # Remove clocks that no finding of this run kept running.
+        for clock in set(self._cyclical_deviation_since) - seen_cyclical:
+            del self._cyclical_deviation_since[clock]
 
         return passed
 

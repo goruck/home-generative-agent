@@ -114,9 +114,7 @@ MINIMUM_POWER_DEVIATION_WATTS = 50.0
 # v1 scope: unambiguous cyclers only.  HVAC/heat/AC/water-heater hints are
 # deferred because they can also indicate genuine away-energy anomalies.
 #
-# Matching uses dot-and-word-boundary-aware tokenisation in _is_cyclical():
-# re.split(r"[._\s]+", entity_id) so sensor.refrigerator_power correctly
-# produces the token "refrigerator".
+# Matching is by whole word; see is_cyclical().
 CYCLICAL_LOAD_HINTS: frozenset[str] = frozenset(
     {
         "fridge",
@@ -1921,19 +1919,16 @@ def is_cyclical(entity_id: str, friendly_name: str) -> bool:
     """
     Return True if this entity is a known normal high-power cycler.
 
-    Splits on dots, underscores, and spaces so that entity IDs like
-    ``sensor.refrigerator_power`` correctly tokenise to ``{"sensor",
-    "refrigerator", "power"}``.  Matching is token-exact (no substring),
+    Splits on anything but letters and digits, so ``sensor.refrigerator_power``
+    gives ``{"sensor", "refrigerator", "power"}`` and "Mini-Fridge" gives
+    ``{"mini", "fridge"}``.  Matching is token-exact (no substring),
     which prevents short hints from matching unrelated tokens.
 
     Entities matching CYCLICAL_LOAD_HINTS undergo the engine's sustained
     deviation gate before firing baseline_deviation or time_of_day_anomaly
     findings.
     """
-    tokens = set(
-        re.split(r"[._\s]+", entity_id.lower())
-        + re.split(r"[._\s]+", friendly_name.lower())
-    )
+    tokens = set(re.split(r"[\W_]+", f"{entity_id} {friendly_name}".lower()))
     return bool(tokens & CYCLICAL_LOAD_HINTS)
 
 

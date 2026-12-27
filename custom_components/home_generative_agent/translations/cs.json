@@ -285,7 +285,7 @@
             "sentinel_baseline_weekly_patterns": "Povolit základní úrovně podle dnů v týdnu (snižuje falešná pozitiva o víkendech)",
             "sentinel_baseline_dow_min_samples": "Minimální počet vzorků pro den v týdnu (týdny dat na slot)",
             "sentinel_baseline_min_samples": "Minimální počet vzorků před spuštěním upozornění na odchylku",
-            "sentinel_baseline_sustained_minutes": "Filtr cyklické zátěže: minuty nad prahem před upozorněním (0 = vypnuto)",
+            "sentinel_baseline_sustained_minutes": "Filtr cyklické zátěže: minuty příliš vysoké nebo příliš nízké hodnoty před upozorněním (0 = vypnuto)",
             "sentinel_appliance_power_threshold_w": "Pravidlo výkonu spotřebiče: práh výkonu (W)",
             "sentinel_appliance_duration_min": "Pravidlo výkonu spotřebiče: doba trvání před upozorněním (minuty)",
             "sentinel_away_plugs": "Zásuvky hlídané, když jsou všichni pryč",
@@ -318,6 +318,8 @@
             "notify_service": "Sentinel oznamovací služba (volitelné)"
           },
           "data_description": {
+            "sentinel_baseline_freshness_threshold_seconds": "Určuje pouze to, kdy se základní úroveň hlásí jako zastaralá na senzoru stavu Sentinelu a v akcích pro základní úrovně. Pravidla zastaralou základní úroveň používají dál. Nastavte delší dobu, než je interval aktualizace.",
+            "sentinel_baseline_sustained_minutes": "Pro ledničky, mrazničky a kompresory, které se celý den zapínají a vypínají. Upozornění na neobvyklou hodnotu počká, dokud není hodnota takto dlouho bez přerušení příliš vysoká, nebo příliš nízká. Nastavte delší dobu, než je nejdelší běžná přestávka spotřebiče. Výchozí hodnota je 120.",
             "sentinel_outdoor_temperature_entity": "Volitelné. Entita počasí nebo senzor venkovní teploty pro teplotu, která se zobrazí, když výkonové upozornění vysvětluje vytápění nebo chlazení. Když zůstane prázdné, použije se první entita počasí.",
             "explain_enabled": "Nechá model formulovat znění každého upozornění místo pevného shrnutí daného pravidla. Mění to pouze to, jak se upozornění čte -- nikdy to, zda ho dostanete; o tom rozhoduje LLM triáž výše. Stojí to jedno volání modelu na každé skutečně odeslané upozornění a probíhá až po triáži, takže potlačený nález se sem nikdy nedostane. Upozornění na zabezpečení Home Assistant a sítě a upozornění na vypnutí alarmu si vždy ponechají své přesné znění a nejsou tím ovlivněna. Chcete-li toto znění v jiném jazyce, nastavte níže jazyk vysvětlení nálezu. Ve výchozím stavu vypnuto.",
             "sentinel_response_language": "Jazyk, ve kterém LLM generuje vysvětlení nálezu zobrazované v oznámeních, např. „Czech“. Ponechte prázdné pro angličtinu. Návrhy pravidel a rozhodnutí triáže tím nejsou ovlivněny: zpracovává je kód Sentinelu, proto vždy zůstávají v angličtině.",

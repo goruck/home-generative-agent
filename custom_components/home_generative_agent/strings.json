@@ -285,7 +285,7 @@
             "sentinel_baseline_weekly_patterns": "Enable day-of-week baselines (reduces weekend false positives)",
             "sentinel_baseline_dow_min_samples": "DOW baseline minimum samples (weeks of data per slot)",
             "sentinel_baseline_min_samples": "Baseline minimum samples before deviation alerts fire",
-            "sentinel_baseline_sustained_minutes": "Cyclical load gate: minutes above threshold before alerting (0 = disabled)",
+            "sentinel_baseline_sustained_minutes": "Cyclical load gate: minutes too high or too low before alerting (0 = disabled)",
             "sentinel_appliance_power_threshold_w": "Appliance power rule: power threshold (W)",
             "sentinel_appliance_duration_min": "Appliance power rule: duration before alert (minutes)",
             "sentinel_away_plugs": "Plugs to watch while everyone is away",
@@ -318,6 +318,8 @@
             "notify_service": "Sentinel Notify Service (optional)"
           },
           "data_description": {
+            "sentinel_baseline_freshness_threshold_seconds": "Only sets when a baseline is reported as stale on the Sentinel Health sensor and by the baseline actions. Rules keep using a stale baseline. Keep it longer than the update interval.",
+            "sentinel_baseline_sustained_minutes": "For fridges, freezers and compressors, which switch on and off all day. An unusual-value alert waits until the reading has been too high, or too low, for this long without a break. Set it longer than the longest normal rest of your appliance. Default 120.",
             "sentinel_outdoor_temperature_entity": "Optional. A weather entity or an outdoor temperature sensor for the temperature shown when heating or cooling explains a power alert. Left empty, the first weather entity is used.",
             "explain_enabled": "Let a model write the wording of each alert instead of using the rule's own fixed summary. This only changes how an alert reads -- never whether you get it, which is what LLM triage above decides. It costs one model call per alert actually sent, and runs after triage, so a suppressed finding never reaches it. The Home Assistant & network security alerts and the alarm-disarm alerts always keep their exact wording and are not affected. Set the finding explanation language below to have that wording written in another language. Off by default.",
             "sentinel_response_language": "Language for the LLM-authored finding explanation shown in notifications, e.g. 'Czech'. Leave empty for English. Discovery proposals and triage decisions are unaffected: Sentinel's code reads them, so they always stay in English.",

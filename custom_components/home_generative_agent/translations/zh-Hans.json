@@ -285,7 +285,7 @@
             "sentinel_baseline_weekly_patterns": "启用按星期区分的基线（减少周末误报）",
             "sentinel_baseline_dow_min_samples": "按星期基线的最少样本数（每个时段所需的周数）",
             "sentinel_baseline_min_samples": "触发偏离提醒前所需的最少基线样本数",
-            "sentinel_baseline_sustained_minutes": "周期性负载门槛：超过阈值多少分钟后才提醒（0 = 禁用）",
+            "sentinel_baseline_sustained_minutes": "周期性负载门槛：读数持续过高或过低多少分钟后才提醒（0 = 禁用）",
             "sentinel_appliance_power_threshold_w": "电器功率规则：功率阈值（W）",
             "sentinel_appliance_duration_min": "电器功率规则：持续多久后提醒（分钟）",
             "sentinel_away_plugs": "所有人离家时要留意的插座",
@@ -318,6 +318,8 @@
             "notify_service": "Sentinel 通知服务（可选）"
           },
           "data_description": {
+            "sentinel_baseline_freshness_threshold_seconds": "仅决定基线何时在 Sentinel 健康传感器和基线操作中显示为过期。规则仍会使用过期的基线。请设置为长于更新间隔。",
+            "sentinel_baseline_sustained_minutes": "适用于整天反复启停的冰箱、冰柜和压缩机。读数必须连续过高或连续过低达到此时长，才会发出异常数值提醒。请设置为长于设备最长的正常停机时间。默认 120。",
             "sentinel_outdoor_temperature_entity": "可选。用于在供暖或制冷解释功率警报时显示温度的天气实体或室外温度传感器。留空时使用第一个天气实体。",
             "explain_enabled": "让模型撰写每条提醒的措辞，而不是使用规则自带的固定摘要。这只改变提醒的写法——不影响你是否会收到提醒，那是上面的 LLM 过滤决定的。每条实际发出的提醒会多一次模型调用；它在过滤之后运行，所以被屏蔽的异常不会走到这一步。Home Assistant 与网络安全提醒、以及警报解除相关的提醒始终保持原有的确切措辞，不受影响。在下面设置异常说明的语言，即可让这些措辞用其他语言撰写。默认关闭。",
             "sentinel_response_language": "通知中由 LLM 撰写的异常说明所用的语言，例如 'Chinese'。留空则为英文。规则提议和分诊决定不受影响：它们由 Sentinel 的代码读取，因此始终保持英文。",
