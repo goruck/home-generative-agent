@@ -323,17 +323,21 @@ When an entity's baseline is established (it reaches `sentinel_baseline_min_samp
 |---|---|---|
 | `sentinel_baseline_enabled` | `false` | Enable baseline collection |
 | `sentinel_baseline_update_interval_minutes` | `15` | How often baselines are recalculated |
-| `sentinel_baseline_freshness_threshold_seconds` | `3600` | Age after which a baseline is considered stale |
+| `sentinel_baseline_freshness_threshold_seconds` | `3600` | Age after which a baseline is reported as stale by the health sensor and `sentinel_get_baselines`. Rules still use a stale baseline. |
 | `sentinel_baseline_min_samples` | `20` | Minimum samples before a global baseline is usable |
 | `sentinel_baseline_max_samples` | `500` | Rolling window size; older samples discarded when reached |
 | `sentinel_baseline_drift_threshold_pct` | `30.0` | With weekly patterns on, the minimum percent deviation `time_of_day_anomaly` uses in a day-of-week slot that has data, measured from that slot's expected value (blended with the hourly average until the slot has `sentinel_baseline_dow_min_samples` samples); once the slot has a spread, the threshold is the larger of this and twice its standard deviation. `baseline_deviation`, and `time_of_day_anomaly` without weekly patterns or in a slot with no data yet, use the rule's own `threshold_pct` (default `50.0`). Not shown in the Sentinel setup form, so it is always `30.0`. |
 | `sentinel_baseline_weekly_patterns` | `false` | Enable per-(day-of-week, hour) baselines for `time_of_day_anomaly` |
 | `sentinel_baseline_dow_min_samples` | `4` | Observations per DOW-hour slot before blend weight reaches 1.0 |
-| `sentinel_baseline_sustained_minutes` | `45` | Minutes a cyclical-load entity (fridge, freezer, compressor) must remain anomalous before a notification fires. Set to `0` to disable the gate. |
+| `sentinel_baseline_sustained_minutes` | `120` | Minutes a cyclical-load entity (fridge, freezer, compressor) must stay too high, or too low, before a notification fires (form maximum 240). Set to `0` to disable the gate. |
 
 > **Tuning `sentinel_baseline_sustained_minutes` for cyclical loads**
 >
-> Appliances with a natural on/off duty cycle — refrigerators, freezers, and anything with a compressor — will always read far below their time-averaged baseline while the compressor is idle. Sentinel suppresses these transient deviations until they have persisted for `sentinel_baseline_sustained_minutes` across consecutive detection cycles. The default of 45 minutes is chosen because normal compressor off-cycles typically last 20–40 minutes, while genuine malfunctions (door left open, failed compressor) sustain for hours. If your fridge has unusually long idle cycles you may need to raise this value; if you want faster alerting for high-value appliances you can lower it or set it to `0` to fire immediately.
+> Appliances with a natural on/off duty cycle (refrigerators, freezers, anything with a compressor) average somewhere between off and full power, so they read far from that average both while they rest and while they run. Sentinel holds such a finding back until the reading has been too high, or too low, on every detection cycle for `sentinel_baseline_sustained_minutes`. High and low are timed separately, so each switch between resting and running starts over ([#1266](https://github.com/goruck/home-generative-agent/issues/1266)). The default of 120 minutes is longer than the normal rests of 85–100 minutes measured on a household fridge, while a real fault (door left open, failed compressor) lasts for hours. Set it above the longest normal rest or run of your appliance; `0` turns the gate off.
+>
+> The default was 45 minutes before 3.47.0. Your saved setting is not changed by an update: if it says 45, raise it in **Advanced** setup.
+>
+> An appliance is recognized by the word `fridge`, `refrigerator`, `freezer` or `compressor` in its entity ID or name.
 
 ---
 

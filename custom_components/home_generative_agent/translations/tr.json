@@ -251,7 +251,7 @@
             "sentinel_baseline_weekly_patterns": "Haftanın günü temellerini etkinleştir (hafta sonu yanlış pozitiflerini azaltır)",
             "sentinel_baseline_dow_min_samples": "HGG temel minimum örnek sayısı (slot başına veri haftası)",
             "sentinel_baseline_min_samples": "Sapma uyarıları tetiklenmeden önce gereken minimum örnek sayısı",
-            "sentinel_baseline_sustained_minutes": "Döngüsel yük kapısı: Uyarı vermeden önce eşiğin üzerinde geçen dakika (0 = devre dışı)",
+            "sentinel_baseline_sustained_minutes": "Döngüsel yük kapısı: Uyarı vermeden önce değerin çok yüksek veya çok düşük kaldığı dakika (0 = devre dışı)",
             "sentinel_appliance_power_threshold_w": "Cihaz güç kuralı: güç eşiği (W)",
             "sentinel_appliance_duration_min": "Cihaz güç kuralı: uyarıdan önceki süre (dakika)",
             "sentinel_away_plugs": "Herkes dışarıdayken izlenecek prizler",

@@ -931,7 +931,7 @@ class SentinelSubentryFlow(ConfigSubentryFlow):
                         RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
                     )
                 ),
-            ): NumberSelector(NumberSelectorConfig(min=0, max=120, step=5)),
+            ): NumberSelector(NumberSelectorConfig(min=0, max=240, step=5)),
             vol.Required(
                 CONF_SENTINEL_APPLIANCE_POWER_THRESHOLD_W,
                 default=float(
