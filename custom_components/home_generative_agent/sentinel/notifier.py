@@ -66,6 +66,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     SEMANTIC_KEY_SLUG_PREFIX,
     SEVERITY_RANK,
     enrolled_people,
+    is_appliance_away,
     is_stranger_sighting,
     motion_subject,
     occurrence_key,
@@ -1143,6 +1144,10 @@ def _display_type(finding: AnomalyFinding, hass: HomeAssistant | None = None) ->
         # A low-side rule (#958): "above threshold" would say the opposite.
         # Before the type lookup, which a rule named after the template hits.
         return notif_msg(hass, "type_sensor_threshold_condition_below")
+    if is_appliance_away(finding):
+        return notif_msg(
+            hass, "type_appliance_away", appliance=_appliance_away_name(finding)
+        )
     if finding.type in _KNOWN_TYPE_LABEL_KEYS:
         return notif_msg(hass, _KNOWN_TYPE_LABEL_KEYS[finding.type])
     if template_id in _KNOWN_TYPE_LABEL_KEYS:
@@ -1295,6 +1300,36 @@ def _appliance_power_duration_mobile_message(
         note=note or "",
     )
     return _cap_keeping_note(msg, note, cap)
+
+
+# Longest appliance name the away alert repeats: the title is one line.
+_APPLIANCE_NAME_MAX_LEN = 40
+
+
+def _appliance_away_name(finding: AnomalyFinding) -> str:
+    """Return the appliance an away finding is about: "Washing machine"."""
+    name = printable(str(finding.evidence.get("friendly_name") or "")).strip()
+    name = _strip_power_suffix(name or _friendly_entity(finding.triggering_entities[0]))
+    if len(name) > _APPLIANCE_NAME_MAX_LEN:
+        name = name[: _APPLIANCE_NAME_MAX_LEN - 1].rstrip() + "…"
+    return name[:1].upper() + name[1:]
+
+
+def _appliance_away_message(
+    finding: AnomalyFinding, hass: HomeAssistant | None = None
+) -> str:
+    """Return fixed copy for an appliance running in an empty home (#1270)."""
+    power_w = finding.evidence.get("power_w")
+    return notif_msg(
+        hass,
+        "body_appliance_away",
+        appliance=_appliance_away_name(finding),
+        power=(
+            notif_msg(hass, "body_power_watts", watts=round(power_w))
+            if isinstance(power_w, (int, float))
+            else notif_msg(hass, "body_power_unknown")
+        ),
+    )
 
 
 def _plug_on_while_away_mobile_message(
@@ -2214,6 +2249,8 @@ def _deterministic_mobile_message(
     """
     if type_formatter := _TYPE_MOBILE_FORMATTERS.get(finding.type):
         return type_formatter(finding, hass)
+    if is_appliance_away(finding):
+        return _appliance_away_message(finding, hass)
     if (summary := _network_summary(finding, hass)) is not None:
         hint = _trust_hint(finding, hass)
         if hint is None:
@@ -2968,7 +3005,7 @@ def _mobile_message(
     return _fallback_message(finding, hass)[:MAX_MOBILE_MESSAGE_CHARS].rstrip()
 
 
-def _persistent_message(
+def _persistent_message(  # noqa: PLR0911
     explanation: str | None,
     finding: AnomalyFinding,
     hass: HomeAssistant | None = None,
@@ -3002,6 +3039,8 @@ def _persistent_message(
     # The record is the full text: no push length cap.
     if (full_text := _FULL_TEXT_FORMATTERS.get(finding.type)) is not None:
         return escape_markdown(full_text(finding, hass, cap=None))
+    if is_appliance_away(finding):
+        return escape_markdown(_appliance_away_message(finding, hass))
     if hvac_explained_by(finding.evidence) is not None:
         # A power deviation heating or cooling explains: the same body as the
         # push, so the record says why too (#922).

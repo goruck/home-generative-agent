@@ -25,6 +25,7 @@ from custom_components.home_generative_agent.sentinel.models import (
     SEMANTIC_KEY_SLUG_PREFIX,
     SWITCHED_ON_AGAIN_EVIDENCE_KEY,
     enrolled_people,
+    is_appliance_away,
     subject_entity,
 )
 from custom_components.home_generative_agent.sentinel.redaction import (
@@ -266,6 +267,8 @@ def _display_type(finding: AnomalyFinding) -> str:
         # A low-side rule (#958): "above threshold" would say the opposite.
         # Before the type lookup, which a rule named after the template hits.
         return "Sensor below threshold"
+    if is_appliance_away(finding):
+        return "Appliance running while away"
     if finding.type in _KNOWN_TYPE_LABELS:
         return _KNOWN_TYPE_LABELS[finding.type]
     if template_id in _KNOWN_TYPE_LABELS:

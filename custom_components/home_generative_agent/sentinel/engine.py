@@ -125,7 +125,11 @@ from .alarm_enrichment import async_enrich_alarm_last_changed
 from .autonomy import autonomy_level, override_minutes
 from .baseline import is_cyclical
 from .correlator import SentinelCorrelator
-from .dynamic_rules import RuleSensorLogs, evaluate_dynamic_rules
+from .dynamic_rules import (
+    RuleSensorLogs,
+    drop_covered_by_appliance_away,
+    evaluate_dynamic_rules,
+)
 from .execution import (
     MIN_AUTO_EXECUTE_LEVEL,
     ExecutionState,
@@ -227,6 +231,7 @@ from .suppression import (
     SuppressionManager,
     cooldown_stamps,
     false_alarm_cooldown,
+    is_snoozed,
     prompt_is_dismissal,
     purge_expired_prompts,
     register_device_cooldown,
@@ -549,6 +554,10 @@ class SentinelEngine:
             is_entity_excluded=self._entity_excluded_for_type,
             dry_run_in_force=self._dry_run_in_force,
         )
+        # When this trip's empty home was first seen, or None with someone
+        # home: an appliance left running is one anomaly per trip (#1270).
+        # In memory, so a restart during a trip starts a new one.
+        self._away_since: datetime | None = None
         self._plug_wake: Callable[[], None] | None = None
         self._plug_wake_at: datetime | None = None
         # Contexts automations and scripts started lately, by id, with when:
@@ -2348,11 +2357,15 @@ class SentinelEngine:
             # Entity was removed — ignore.
             return
 
-        if (
-            self._plug_rule.plugs
+        came_home = (
+            (self._plug_rule.plugs or self._away_since is not None)
             and new_state.domain == "person"
             and self._person_home_now(new_state)
-        ):
+        )
+        if came_home:
+            # Home and away again between two runs is a new trip (#1270).
+            self._away_since = None
+        if self._plug_rule.plugs and came_home:
             # Told now, not only at the next snapshot: someone who pops home
             # and leaves again between two runs still ends the trip (#789).
             # When this was reported, not when the state last changed: a
@@ -3202,6 +3215,10 @@ class SentinelEngine:
                     self._options.get(CONF_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT),
                     RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
                 )
+                if snapshot["derived"]["anyone_home"]:
+                    self._away_since = None
+                elif self._away_since is None:
+                    self._away_since = now
                 dynamic_findings = evaluate_dynamic_rules(
                     snapshot,
                     dynamic_rules,
@@ -3211,6 +3228,7 @@ class SentinelEngine:
                     global_drift_pct=global_drift_pct,
                     unresolved_log=self._rule_sensor_logs.unresolved,
                     unreadable_log=self._rule_sensor_logs.unreadable,
+                    away_since=self._away_since,
                 )
                 sustained_minutes = _coerce_int(
                     self._options.get(CONF_SENTINEL_BASELINE_SUSTAINED_MINUTES),
@@ -3239,6 +3257,11 @@ class SentinelEngine:
 
         if self._rule_entity_exclusions:
             all_findings = self._filter_excluded_findings(all_findings)
+        # After the exclusions: an excluded away finding covers nothing.
+        all_findings = drop_covered_by_appliance_away(
+            all_findings,
+            lambda finding: is_snoozed(self._suppression.state, finding, now),
+        )
         all_findings = self._with_hvac_context(all_findings, snapshot)
 
         # Whether this run's auth-change finding reached the user: None when

@@ -1932,6 +1932,29 @@ def is_cyclical(entity_id: str, friendly_name: str) -> bool:
     return bool(tokens & CYCLICAL_LOAD_HINTS)
 
 
+# Appliances a person runs and can leave on. Whole words, unlike
+# _APPLIANCE_HINTS, which would find "iron" in "environment". A fridge runs
+# whoever is home, and a meter or a solar inverter is no appliance.
+_ATTENDED_APPLIANCE_WORDS: frozenset[str] = _APPLIANCE_HINTS | {
+    "cooker",
+    "cooktop",
+    "drier",
+    "fryer",
+    "heater",
+    "hob",
+    "stove",
+    "washingmachine",
+}
+
+
+def is_attended_appliance(entity_id: str, friendly_name: str) -> bool:
+    """Return True if this entity is an appliance a person switches on."""
+    if is_cyclical(entity_id, friendly_name):
+        return False
+    tokens = set(re.split(r"[\W_]+", f"{entity_id} {friendly_name}".lower()))
+    return bool(tokens & _ATTENDED_APPLIANCE_WORDS)
+
+
 def _active_samples(
     entity_values: Mapping[str, float], snapshot: FullStateSnapshot | None
 ) -> dict[str, float]:

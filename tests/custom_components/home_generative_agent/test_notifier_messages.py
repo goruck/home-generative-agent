@@ -264,6 +264,8 @@ _CALL_SITE_KWARGS: dict[str, set[str]] = {
     "digest_message": {"count", "plural", "sev_summary"},
     "snooze_confirm_message": {"friendly"},
     "body_appliance_power": {"appliance", "power", "duration", "threshold"},
+    "type_appliance_away": {"appliance"},
+    "body_appliance_away": {"appliance", "power"},
     "body_plug_on_while_away": {"plugs", "minutes"},
     "body_plugs_on_while_away": {"plugs", "minutes"},
     "body_appliance_power_explained": {
