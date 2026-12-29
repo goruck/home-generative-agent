@@ -142,15 +142,7 @@ Reviews and PRs are the exception: they are sized to the change, see the two sec
 
 Key routing rules:
 - Product ideas, "is this worth building", brainstorming → invoke office-hours
-- Bugs, errors, "why is this broken", 500 errors → invoke investigate
-- QA, test the site, find bugs → invoke qa
-- Update docs after shipping → invoke document-release
-- Weekly retro → invoke retro
-- Design system, brand → invoke design-consultation
-- Visual audit, design polish → invoke design-review
 - Architecture review → invoke plan-eng-review
-- Save progress, checkpoint, resume → invoke checkpoint
-- Code quality, health check → invoke health
 
 ### Reviews
 
@@ -170,7 +162,7 @@ pass and the Red Team stay on the session's model. If the user names a model, us
 
 ### PRs and releases
 
-Do **not** invoke the gstack `ship` skill in this repo. It bumps a `VERSION` file and writes a
+Do **not** invoke the gstack `gstack-ship` skill in this repo. It bumps a `VERSION` file and writes a
 CHANGELOG release entry on every PR; this repo has no `VERSION` file and bundles releases.
 
 - **Open a PR** — branch, commit, push, `gh pr create`. Add the `## [Unreleased]` CHANGELOG entry
