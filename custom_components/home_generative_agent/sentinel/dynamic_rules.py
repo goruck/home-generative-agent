@@ -18,12 +18,19 @@ from custom_components.home_generative_agent.const import (
 )
 from custom_components.home_generative_agent.snapshot.schema import entity_last_heard
 
-from .baseline import evaluate_baseline_deviation, evaluate_time_of_day_anomaly
+from .baseline import (
+    evaluate_baseline_deviation,
+    evaluate_time_of_day_anomaly,
+    is_attended_appliance,
+)
 from .models import (
+    APPLIANCE_AWAY_EVIDENCE_KEY,
+    SEVERITY_RANK,
     AnomalyFinding,
     Severity,
     build_anomaly_id,
     hashable_evidence,
+    is_appliance_away,
     unknown_person_sighting_is_actionable,
 )
 from .power_units import is_power_unit, watts_per_unit
@@ -34,7 +41,7 @@ from .proposal_templates import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping
+    from collections.abc import Callable, Iterable, Mapping
     from datetime import datetime
 
     from custom_components.home_generative_agent.snapshot.schema import (
@@ -140,9 +147,13 @@ def evaluate_dynamic_rules(  # noqa: PLR0913
     global_drift_pct: float = RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
     unresolved_log: dict[str, tuple[str, ...]] | None = None,
     unreadable_log: dict[tuple[str, str], tuple[str, ...]] | None = None,
+    away_since: datetime | None = None,
 ) -> list[AnomalyFinding]:
     """
     Evaluate generated rules deterministically.
+
+    *away_since* is when the caller first saw the home empty on this trip. It
+    makes an appliance left running one anomaly per trip (#1270).
 
     *unresolved_log* is the caller's record of rules that name an entity
     with no state, ``{rule_id: missing entity IDs}``. The Sentinel engine passes
@@ -301,7 +312,7 @@ def evaluate_dynamic_rules(  # noqa: PLR0913
             snapshot, rule, entity_map
         ),
         "sensor_threshold_condition": lambda rule: _eval_sensor_threshold_condition(
-            snapshot, rule, entity_map
+            snapshot, rule, entity_map, away_since
         ),
         "entity_staleness": lambda rule: _eval_entity_staleness(
             snapshot, rule, entity_map
@@ -1404,10 +1415,44 @@ def _eval_entity_state_duration(
     return [_build_finding(rule, [entity_id], evidence)]
 
 
+# Below this limit a rule may be about standby draw, so its finding does not
+# say that the appliance is running.
+_RUNNING_MIN_LIMIT_W = 5.0
+# What changes while one appliance runs through one trip: the reading, and
+# night falling. Kept out of the anomaly id, or each is a new alert (#1270).
+_APPLIANCE_AWAY_UNHASHED = frozenset({"sensor_value", "is_night", "power_w"})
+
+
+def _appliance_away_evidence(
+    sensor: SnapshotEntity,
+    value: float,
+    limit_w: float | None,
+    away_since: datetime | None,
+) -> dict[str, Any]:
+    """Return the evidence that an appliance runs in an empty home, or nothing."""
+    attributes = sensor.get("attributes") or {}
+    unit = attributes.get("unit_of_measurement")
+    factor = watts_per_unit(unit) if is_power_unit(unit) else None
+    name = str(sensor.get("friendly_name") or "")
+    if factor is None or not is_attended_appliance(sensor["entity_id"], name):
+        return {}
+    power_w = value * factor
+    # A limit with no unit was compared in the sensor's own.
+    if not math.isfinite(power_w) or limit_w is None or limit_w < _RUNNING_MIN_LIMIT_W:
+        return {}
+    return {
+        APPLIANCE_AWAY_EVIDENCE_KEY: True,
+        "power_w": power_w,
+        "friendly_name": name or None,
+        **({"away_since": away_since.isoformat()} if away_since else {}),
+    }
+
+
 def _eval_sensor_threshold_condition(  # noqa: PLR0911
     snapshot: FullStateSnapshot,
     rule: dict[str, Any],
     entity_map: Mapping[str, SnapshotEntity],
+    away_since: datetime | None = None,
 ) -> list[AnomalyFinding]:
     params = _rule_params(rule)
     sensor_id = params.get("sensor_entity_id")
@@ -1476,7 +1521,60 @@ def _eval_sensor_threshold_condition(  # noqa: PLR0911
         "anyone_home": anyone_home,
         "is_night": snapshot["derived"]["is_night"],
     }
+    if require_away and not below:
+        sensor_factor = watts_per_unit(sensor_unit)
+        limit_w = (
+            limit
+            if converted
+            else (threshold * sensor_factor if sensor_factor is not None else None)
+        )
+        appliance = _appliance_away_evidence(sensor, value, limit_w, away_since)
+        if appliance:
+            return [
+                _build_finding(
+                    rule,
+                    [sensor_id],
+                    {**evidence, **appliance},
+                    unhashed=_APPLIANCE_AWAY_UNHASHED,
+                )
+            ]
     return [_build_finding(rule, [sensor_id], evidence)]
+
+
+def drop_covered_by_appliance_away(
+    findings: list[AnomalyFinding], is_silenced: Callable[[AnomalyFinding], bool]
+) -> list[AnomalyFinding]:
+    """
+    Let the away rule speak for an appliance several threshold rules match.
+
+    With nobody home, "running while away" already says what a rule with no
+    away condition ("above 50 W at night") would say of the same sensor, and
+    each rule has its own reminder clock, so one wash alerted for both (#1270).
+    A more severe finding stays, and so does another away rule: its higher
+    limit is a different message. An away finding the user silenced covers
+    nothing.
+    """
+    covering: dict[str, int] = {}
+    for finding in findings:
+        if is_appliance_away(finding) and not is_silenced(finding):
+            sensor_id = finding.triggering_entities[0]
+            covering[sensor_id] = max(
+                covering.get(sensor_id, 0), SEVERITY_RANK[finding.severity]
+            )
+    if not covering:
+        return findings
+
+    def _covered(finding: AnomalyFinding) -> bool:
+        evidence = finding.evidence
+        return (
+            evidence.get("template_id") == "sensor_threshold_condition"
+            and not evidence.get("require_away")
+            and evidence.get("below") is not True
+            and SEVERITY_RANK[finding.severity]
+            <= covering.get(str(evidence.get("sensor_entity_id")), -1)
+        )
+
+    return [finding for finding in findings if not _covered(finding)]
 
 
 def _eval_entity_staleness(

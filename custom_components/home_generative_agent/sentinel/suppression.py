@@ -426,6 +426,11 @@ def purge_expired_prompts(
     return len(expired)
 
 
+def is_snoozed(state: SuppressionState, finding: AnomalyFinding, now: datetime) -> bool:
+    """Return True while the user has *finding*'s type snoozed."""
+    return _check_snooze(state, finding, now) is not None
+
+
 def _check_snooze(
     state: SuppressionState, finding: AnomalyFinding, now: datetime
 ) -> str | None:

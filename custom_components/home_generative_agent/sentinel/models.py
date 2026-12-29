@@ -189,6 +189,16 @@ DISPLAY_ONLY_EVIDENCE_KEYS: frozenset[str] = frozenset(
 )
 
 
+# Evidence flag on a threshold finding that says an appliance draws power in
+# an empty home (#1270). Rule code sets it; the notifier words the alert by it.
+APPLIANCE_AWAY_EVIDENCE_KEY = "appliance_running_while_away"
+
+
+def is_appliance_away(finding: AnomalyFinding) -> bool:
+    """Return True for a threshold finding about an appliance on while away."""
+    return finding.evidence.get(APPLIANCE_AWAY_EVIDENCE_KEY) is True
+
+
 def hashable_evidence(evidence: dict[str, Any]) -> dict[str, Any]:
     """Return *evidence* without the display-only fields, for anomaly-id hashing."""
     return {k: v for k, v in evidence.items() if k not in DISPLAY_ONLY_EVIDENCE_KEYS}
