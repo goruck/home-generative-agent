@@ -461,7 +461,12 @@ from .explain.llm_explain import LLMExplainer
 from .http import EnrollPersonView
 from .notify.actions import ActionHandler
 from .sentinel.auth_inventory import AuthInventory
-from .sentinel.baseline import SentinelBaselineUpdater
+from .sentinel.baseline import (
+    AVERAGE_TEMPLATE_IDS,
+    SentinelBaselineUpdater,
+    async_fetch_rule_baselines,
+    has_average_to_compare,
+)
 from .sentinel.discovery_engine import SentinelDiscoveryEngine
 from .sentinel.discovery_semantic import (
     candidate_semantic_key,
@@ -470,7 +475,7 @@ from .sentinel.discovery_semantic import (
     sanitize_environmental_candidate,
 )
 from .sentinel.discovery_store import DiscoveryStore
-from .sentinel.dynamic_rules import evaluate_dynamic_rule
+from .sentinel.dynamic_rules import evaluate_dynamic_rules
 from .sentinel.engine import SentinelEngine, forget_entry, pending_prompt_ttl_from
 from .sentinel.evidence_paths import (
     NETWORK_POSTURE_ALERT_VALUE,
@@ -1742,7 +1747,33 @@ async def _preview_rule_proposal(
         }
 
     snapshot = await async_build_full_state_snapshot(hass)
-    findings = evaluate_dynamic_rule(snapshot, normalized.as_dict())
+    rule = normalized.as_dict()
+    if normalized.template_id in AVERAGE_TEMPLATE_IDS:
+        updater = entry.runtime_data.baseline_updater
+        stored = await async_fetch_rule_baselines(updater, entry.runtime_data.options)
+        if not has_average_to_compare(snapshot, rule, stored):
+            # No finding here would mean "not checked", not "would not alert"
+            # (#1273), so would_trigger is left out.
+            return {
+                "status": "baseline_unavailable",
+                "candidate_id": candidate_id,
+                "rule_id": normalized.rule_id,
+                "template_id": normalized.template_id,
+                "severity": normalized.severity,
+                "reason_code": (
+                    "baselines_off" if updater is None else "baseline_not_ready"
+                ),
+            }
+        findings = evaluate_dynamic_rules(
+            snapshot,
+            [rule],
+            baselines=stored.baselines,
+            dow_data=stored.dow_data,
+            dow_min_samples=stored.dow_min_samples,
+            global_drift_pct=stored.global_drift_pct,
+        )
+    else:
+        findings = evaluate_dynamic_rules(snapshot, [rule])
     matching_entity_ids = sorted(
         {entity_id for finding in findings for entity_id in finding.triggering_entities}
     )

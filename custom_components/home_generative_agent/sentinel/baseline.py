@@ -31,7 +31,7 @@ import logging
 import math
 import re
 from dataclasses import dataclass, field
-from datetime import UTC, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import persistent_notification
@@ -41,6 +41,8 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import PressureConverter
 
 from custom_components.home_generative_agent.const import (
+    CONF_SENTINEL_BASELINE_DOW_MIN_SAMPLES,
+    CONF_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
     CONF_SENTINEL_BASELINE_FRESHNESS_THRESHOLD_SECONDS,
     CONF_SENTINEL_BASELINE_MAX_SAMPLES,
     CONF_SENTINEL_BASELINE_MIN_SAMPLES,
@@ -70,7 +72,6 @@ _PRESSURE_UNITS = frozenset(str(unit) for unit in PressureConverter.VALID_UNITS)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-    from datetime import datetime
 
     from homeassistant.components.persistent_notification import (
         Notification,
@@ -161,6 +162,9 @@ BASELINE_UNAVAILABLE = "unavailable"
 METRIC_ROLLING_AVG = "rolling_avg"
 # Share (0-1) of the samples in which a power sensor was active (#1264).
 METRIC_ACTIVE_SHARE = "active_share"
+
+# The rule templates that compare a sensor with a stored average.
+AVERAGE_TEMPLATE_IDS = frozenset({"baseline_deviation", "time_of_day_anomaly"})
 # Ids of the network section's counters (``snapshot["network"]["counters"]``),
 # stored next to entity ids; they never collide with an entity id, which
 # always carries a Home Assistant domain before its dot.
@@ -1498,6 +1502,100 @@ def _deviation_distance(
     return interval_scale_distance(unit, device_class, baseline_value)
 
 
+@dataclass(frozen=True)
+class RuleBaselines:
+    """The stored averages and settings that dynamic rules are evaluated with."""
+
+    baselines: dict[str, dict[str, float]]
+    # None when weekday patterns are off.
+    dow_data: dict[str, dict[str, tuple[float, int]]] | None
+    dow_min_samples: int
+    global_drift_pct: float
+
+
+async def async_fetch_rule_baselines(
+    updater: SentinelBaselineUpdater | None, options: Mapping[str, Any]
+) -> RuleBaselines:
+    """
+    Return what a dynamic rule is compared with.
+
+    The engine and the proposal preview both read it here, so a preview
+    cannot leave out something the live rule uses (#1273).
+    """
+    baselines: dict[str, dict[str, float]] = {}
+    dow_data: dict[str, dict[str, tuple[float, int]]] | None = None
+    if updater is not None:
+        baselines = await updater.async_fetch_baselines()
+        if options.get(
+            CONF_SENTINEL_BASELINE_WEEKLY_PATTERNS,
+            RECOMMENDED_SENTINEL_BASELINE_WEEKLY_PATTERNS,
+        ):
+            dow_data = await updater.async_fetch_dow_data()
+    return RuleBaselines(
+        baselines=baselines,
+        dow_data=dow_data,
+        dow_min_samples=_coerce_int(
+            options.get(CONF_SENTINEL_BASELINE_DOW_MIN_SAMPLES),
+            RECOMMENDED_SENTINEL_BASELINE_DOW_MIN_SAMPLES,
+        ),
+        global_drift_pct=_coerce_float(
+            options.get(CONF_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT),
+            RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
+        ),
+    )
+
+
+def has_average_to_compare(
+    snapshot: FullStateSnapshot, rule: Mapping[str, Any], stored: RuleBaselines
+) -> bool:
+    """
+    Return True when an average-based rule has an average to compare with now.
+
+    Without one its evaluator returns no finding, which is not the same as
+    the reading being ordinary.
+    """
+    params: Mapping[str, Any] = rule.get("params") or {}
+    entity_id = str(params.get("entity_id") or "")
+    metric = str(params.get("metric") or METRIC_ROLLING_AVG)
+    weekday_row: tuple[float, int] | None = None
+    if rule.get("template_id") == "time_of_day_anomaly":
+        slot = _time_of_day_slot(snapshot)
+        if slot is None:
+            return False
+        hour_str, dow, local_hour = slot
+        metric = f"{METRIC_HOURLY_PREFIX}{hour_str}"
+        weekday_row = ((stored.dow_data or {}).get(entity_id) or {}).get(
+            f"{METRIC_DOW_AVG_PREFIX}{dow}_{local_hour}"
+        )
+    average = (stored.baselines.get(entity_id) or {}).get(metric)
+    # The weekday comparison blends the two, so a poisoned (NaN/inf) value in
+    # either leaves nothing to compare with.
+    values = [
+        value
+        for value in (average, weekday_row[0] if weekday_row else None)
+        if value is not None
+    ]
+    return bool(values) and all(math.isfinite(value) for value in values)
+
+
+def _time_of_day_slot(snapshot: FullStateSnapshot) -> tuple[str, int, int] | None:
+    """
+    Return the snapshot's (UTC hour, local weekday, local hour), or None.
+
+    snapshot["derived"]["now"] is always UTC (see snapshot/derived.py). Global
+    hourly baselines are written by UTC hour; day-of-week baselines are
+    written in local time (dt_util.now() in _write_samples), 0 = Monday.
+    """
+    try:
+        now_dt = datetime.fromisoformat(snapshot.get("derived", {}).get("now", ""))
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=UTC)
+        local_dt = dt_util.as_local(now_dt)
+    except (TypeError, ValueError):
+        return None
+    return str(now_dt.hour), local_dt.weekday(), local_dt.hour
+
+
 def evaluate_baseline_deviation(  # noqa: PLR0911, PLR0912, PLR0915
     snapshot: FullStateSnapshot,
     rule: dict[str, Any],
@@ -1725,24 +1823,10 @@ def evaluate_time_of_day_anomaly(  # noqa: PLR0913
     if not entity_id:
         return []
 
-    derived = snapshot.get("derived", {})
-    now_str = derived.get("now", "")
-    try:
-        from datetime import datetime  # noqa: PLC0415
-
-        now_dt = datetime.fromisoformat(now_str)
-        if now_dt.tzinfo is None:
-            now_dt = now_dt.replace(tzinfo=UTC)
-        # snapshot["derived"]["now"] is always UTC (see snapshot/derived.py).
-        # Global hourly baselines are also written in UTC, so hour_str stays UTC.
-        hour_str = str(now_dt.hour)
-        # DOW baselines are written in local time (dt_util.now() in
-        # _update_baselines), so DOW key lookups must also use local time.
-        local_dt = dt_util.as_local(now_dt)
-        dow = local_dt.weekday()  # 0=Monday, 6=Sunday, local time
-        local_hour = local_dt.hour
-    except (TypeError, ValueError):
+    slot = _time_of_day_slot(snapshot)
+    if slot is None:
         return []
+    hour_str, dow, local_hour = slot
 
     # --- DOW-blended path ---
     if dow_data is not None:

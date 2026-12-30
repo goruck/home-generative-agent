@@ -35,10 +35,7 @@ from custom_components.home_generative_agent.const import (
     CONF_SENTINEL_AUTONOMY_LEVEL,
     CONF_SENTINEL_AWAY_PLUG_DELAY_MIN,
     CONF_SENTINEL_AWAY_PLUGS,
-    CONF_SENTINEL_BASELINE_DOW_MIN_SAMPLES,
-    CONF_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
     CONF_SENTINEL_BASELINE_SUSTAINED_MINUTES,
-    CONF_SENTINEL_BASELINE_WEEKLY_PATTERNS,
     CONF_SENTINEL_CAMERA_ENTRY_LINKS,
     CONF_SENTINEL_COOLDOWN_MINUTES,
     CONF_SENTINEL_ENABLED,
@@ -66,10 +63,7 @@ from custom_components.home_generative_agent.const import (
     RECOMMENDED_SENTINEL_AUTH_IP_RETENTION_DAYS,
     RECOMMENDED_SENTINEL_AUTO_EXEC_CANARY_MODE,
     RECOMMENDED_SENTINEL_AWAY_PLUG_DELAY_MIN,
-    RECOMMENDED_SENTINEL_BASELINE_DOW_MIN_SAMPLES,
-    RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
     RECOMMENDED_SENTINEL_BASELINE_SUSTAINED_MINUTES,
-    RECOMMENDED_SENTINEL_BASELINE_WEEKLY_PATTERNS,
     RECOMMENDED_SENTINEL_ENABLED,
     RECOMMENDED_SENTINEL_HA_TOKEN_STALE_DAYS,
     RECOMMENDED_SENTINEL_NETWORK_AUDIT_SHARE_DETAILS,
@@ -123,7 +117,7 @@ from custom_components.home_generative_agent.snapshot.upnp import (
 from . import owed as owed_alerts
 from .alarm_enrichment import async_enrich_alarm_last_changed
 from .autonomy import autonomy_level, override_minutes
-from .baseline import is_cyclical
+from .baseline import async_fetch_rule_baselines, is_cyclical
 from .correlator import SentinelCorrelator
 from .dynamic_rules import (
     RuleSensorLogs,
@@ -3188,33 +3182,16 @@ class SentinelEngine:
                 # No rule is left to be reported as dead; see the call below.
                 self._rule_sensor_logs.clear()
             else:
-                baselines: dict[str, dict[str, float]] = {}
-                dow_data: dict[str, dict[str, tuple[float, int]]] | None = None
+                stored = await async_fetch_rule_baselines(
+                    self._baseline_updater, self._options
+                )
                 if self._baseline_updater is not None:
-                    baselines = await self._baseline_updater.async_fetch_baselines()
                     # Inject baseline_ready_entities into derived so the discovery
                     # reducer passes them through to the LLM prompt context.
                     ready_ids = (
                         await self._baseline_updater.async_fetch_ready_entity_ids()
                     )
                     snapshot["derived"]["baseline_ready_entities"] = ready_ids
-                    # Fetch DOW data when weekly_patterns is enabled.
-                    weekly_patterns = bool(
-                        self._options.get(
-                            CONF_SENTINEL_BASELINE_WEEKLY_PATTERNS,
-                            RECOMMENDED_SENTINEL_BASELINE_WEEKLY_PATTERNS,
-                        )
-                    )
-                    if weekly_patterns:
-                        dow_data = await self._baseline_updater.async_fetch_dow_data()
-                dow_min_samples = _coerce_int(
-                    self._options.get(CONF_SENTINEL_BASELINE_DOW_MIN_SAMPLES),
-                    RECOMMENDED_SENTINEL_BASELINE_DOW_MIN_SAMPLES,
-                )
-                global_drift_pct = _coerce_float(
-                    self._options.get(CONF_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT),
-                    RECOMMENDED_SENTINEL_BASELINE_DRIFT_THRESHOLD_PCT,
-                )
                 if snapshot["derived"]["anyone_home"]:
                     self._away_since = None
                 elif self._away_since is None:
@@ -3222,10 +3199,10 @@ class SentinelEngine:
                 dynamic_findings = evaluate_dynamic_rules(
                     snapshot,
                     dynamic_rules,
-                    baselines=baselines,
-                    dow_data=dow_data,
-                    dow_min_samples=dow_min_samples,
-                    global_drift_pct=global_drift_pct,
+                    baselines=stored.baselines,
+                    dow_data=stored.dow_data,
+                    dow_min_samples=stored.dow_min_samples,
+                    global_drift_pct=stored.global_drift_pct,
                     unresolved_log=self._rule_sensor_logs.unresolved,
                     unreadable_log=self._rule_sensor_logs.unreadable,
                     away_since=self._away_since,
