@@ -638,6 +638,8 @@ Approving a proposal whose rule id already belongs to a rule of a **different** 
 
 **Dry-run before approval:** Use `preview_rule_proposal` to evaluate the normalized rule against the current snapshot without registering it. For a threshold rule the response also carries `threshold_rule`: the sensor, the threshold, `side` (`above` or `below`), the unit, the night and occupancy conditions, and the severity the rule will register with.
 
+A `baseline_deviation` or `time_of_day_anomaly` rule is compared with the stored averages, and with the weekday averages when weekday patterns are on, as in a live run. When there is no average to compare with, the response has `status: baseline_unavailable` and no `would_trigger`. Its `reason_code` is `baselines_off` when baselines are not being collected, or `baseline_not_ready` when this sensor's average is missing, has too few samples or could not be read. The preview checks the rule itself, not what can hold an alert back afterwards (the cyclical load gate, cooldowns, quiet hours, triage).
+
 **Unsupported proposals:** If a candidate cannot be mapped, preferred handling:
 1. Reject if not useful (excluded from future cycles).
 2. If useful, request a new template via `.github/ISSUE_TEMPLATE/feature_rule_request.yml` — the proposals card pre-populates relevant fields.

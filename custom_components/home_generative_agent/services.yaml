@@ -105,7 +105,7 @@ get_proposal_drafts:
 
 preview_rule_proposal:
   name: Preview rule proposal
-  description: Evaluate a proposal draft against the current snapshot without registering the rule.
+  description: Evaluate a proposal draft against the current snapshot without registering the rule. A rule that needs a learned average reports baseline_unavailable while there is none.
   fields:
     candidate_id:
       name: Candidate ID
