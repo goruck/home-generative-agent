@@ -72,6 +72,7 @@ from custom_components.home_generative_agent.const import (
     PAST_SUMMARY_NOTE,
     READ_ONLY_STATE_QUERY_REGEX,
     REFERENTIAL_FOLLOW_UP_REGEX,
+    ROUND_LIMIT_ANSWER_PROMPT,
     SECURITY_AUDIT_INTENT_REGEX,
     SUMMARIZATION_COMPACT_PROMPT,
     SUMMARIZATION_PROMPT,
@@ -181,6 +182,7 @@ from .indirect_pin import (
     collect_started_automations,
     has_service,
     has_templated_key,
+    intent_script_handlers,
     intent_scripts_are_critical,
     is_script_like_tool,
     named_services,
@@ -4123,6 +4125,18 @@ def _reasoning_off_if_set(model: Any, _deployment: str) -> dict[str, Any]:
     return {"reasoning": False} if _thinking_on(model) else {}
 
 
+def _with_thinking_off(model: Any) -> Any:
+    """Return the model with thinking off for every member that has it on."""
+    members = (
+        [member for member, *_ in model.chain]
+        if isinstance(model, FallbackChatModel)
+        else [model]
+    )
+    if any(_thinking_on(member) for member in members):
+        return with_member_configurable(model, _reasoning_off_if_set, "")
+    return model
+
+
 def _bind_model_tools(model: Any, selected_tools: list[Any]) -> Any:
     """
     Bind tools to a model in a worker thread, with thinking off.
@@ -4133,13 +4147,7 @@ def _bind_model_tools(model: Any, selected_tools: list[Any]) -> Any:
     primary's own setting. A member without a thinking setting gets none:
     some Ollama builds reject one on a model that cannot think (#473).
     """
-    members = (
-        [member for member, *_ in model.chain]
-        if isinstance(model, FallbackChatModel)
-        else [model]
-    )
-    if any(_thinking_on(member) for member in members):
-        model = with_member_configurable(model, _reasoning_off_if_set, "")
+    model = _with_thinking_off(model)
     if isinstance(model, FallbackChatModel):
         return model.bind_tools(
             selected_tools, tools_for_member=_tools_for_chain_member
@@ -5578,9 +5586,334 @@ def _shown_tool_name(name: str) -> str:
     return sanitize_tool_text(base_tool_name(name)).strip()
 
 
+# HGA's own tools that only look something up.
+_LOOKUP_TOOLS = frozenset(
+    {
+        "audit_home_security",
+        "get_and_analyze_camera_image",
+        "get_camera_history",
+        "get_camera_last_events",
+        "get_entity_history",
+        "list_memories",
+        "resolve_entity_ids",
+    }
+)
+# Words in the name of another API's tool (search_web, GetLiveContext,
+# calendar_get_events). Most send no read-only mark, so a name counts as a
+# lookup when it has one of the first and none of the second. Verbs that are as
+# often an action are left out ("find_my_phone" rings it, "read_aloud").
+_NAME_WORD_RE = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_LOOKUP_WORDS = frozenset({"fetch", "get", "list", "look", "lookup", "search"})
+_ACTION_WORDS = frozenset(
+    {
+        "add",
+        "and",
+        "announce",
+        "call",
+        "clear",
+        "create",
+        "delete",
+        "execute",
+        "or",
+        "play",
+        "remove",
+        "run",
+        "save",
+        "send",
+        "set",
+        "start",
+        "stop",
+        "then",
+        "turn",
+        "update",
+        "write",
+    }
+)
+
+
+def _is_lookup_call(call: ToolCall, config: RunnableConfig) -> bool:
+    """
+    Return True for a tool call that only reads, as far as its name tells.
+
+    A tool it does not recognize is taken for an action. This decides only
+    whether the model may word the reply at the round limit; no call runs or
+    skips the PIN because of it.
+    """
+    cfg = config.get("configurable", {})
+    name = call.get("name", "")
+    if name.lower() in _LOOKUP_TOOLS:
+        return True
+    origin = tool_origin(cfg.get("ha_llm_api"), name)
+    if origin.remote:
+        return not origin.ambiguous and _remote_call_is_read_only(
+            origin.tool_name or name,
+            call.get("args") or {},
+            read_only_hint=origin.read_only,
+        )
+    if origin.read_only:
+        return True
+    if (
+        origin.admin_api
+        or is_script_like_tool(name)
+        or bare_script_tool_entity_id(name, cfg.get("hass")) is not None
+        or intent_script_handlers(cfg.get("hass"), name)
+    ):
+        return False
+    base = base_tool_name(name)
+    if is_intent_tool(name):
+        return base in _REMOTE_READ_ONLY_INTENTS
+    words = {word.lower() for word in _NAME_WORD_RE.findall(base)}
+    return bool(words & _LOOKUP_WORDS) and not words & _ACTION_WORDS
+
+
+def _lookup_data(msg: ToolMessage) -> Any | None:
+    """
+    Return what a lookup found, or None when it failed.
+
+    Not `_result_succeeded`, which asks whether an action fully ran: a
+    "warning" next to search results leaves the results usable. JSON is
+    decoded, so it is not escaped a second time in the final call's input.
+    """
+    text = msg.content if isinstance(msg.content, str) else _message_text(msg)
+    data = loads_or_none(text)
+    if isinstance(data, str):
+        # Encoded once more on the way, as in `_result_succeeded`.
+        data = loads_or_none(data) or data
+    if msg.status == "error":
+        return None
+    if isinstance(data, dict) and (
+        data.get("error")
+        or data.get("success") is False
+        or data.get("status") == "error"
+    ):
+        return None
+    return text if data is None else data
+
+
+def _turn_lookups(
+    messages: Sequence[AnyMessage], config: RunnableConfig
+) -> list[dict[str, Any]]:
+    """
+    Return this turn's lookups and their results, or [] when it has no answer.
+
+    Empty when the turn asked for anything but lookups, the calls being cut
+    off included: a model wording that reply could say an action ran that did
+    not. Empty too when no lookup succeeded. A failed one is listed without
+    its error text, which may tell the model to call the tool again.
+    """
+    start = next(
+        (
+            index
+            for index in range(len(messages) - 1, -1, -1)
+            if isinstance(messages[index], HumanMessage)
+        ),
+        None,
+    )
+    if start is None:
+        return []
+    lookups: list[dict[str, Any]] = []
+    calls: list[ToolCall] = []
+    answered = False
+    for msg in messages[start + 1 :]:
+        if isinstance(msg, AIMessage):
+            if not all(_is_lookup_call(call, config) for call in msg.tool_calls):
+                return []
+            calls = list(msg.tool_calls)
+        elif isinstance(msg, ToolMessage):
+            data = _lookup_data(msg)
+            answered = answered or data is not None
+            # By position: results are saved in the order of the calls, and
+            # some servers send no ids, or the same one for each call.
+            call = calls.pop(0) if calls else None
+            lookups.append(
+                {
+                    "tool": base_tool_name(msg.name or ""),
+                    "arguments": call.get("args") if call else None,
+                    "result": "This lookup failed." if data is None else data,
+                }
+            )
+    return lookups if answered else []
+
+
+def _spoken_history(messages: Sequence[AnyMessage]) -> list[AnyMessage]:
+    """
+    Return what was said, with no tool calls or results, up to the request.
+
+    The last message is the user's request. Roles alternate, as some local
+    chat templates require: an assistant's messages in a row are joined, and a
+    user message that got no reply in words is left out.
+    """
+    said: list[AnyMessage] = []
+    for msg in messages:
+        last = said[-1] if said else None
+        if isinstance(msg, HumanMessage):
+            if isinstance(last, HumanMessage):
+                said.pop()
+            said.append(msg)
+        elif isinstance(msg, AIMessage) and (text := _message_text(msg)).strip():
+            if isinstance(last, AIMessage):
+                said[-1] = AIMessage(content=f"{last.content}\n\n{text}")
+            else:
+                said.append(AIMessage(content=text))
+    if said and isinstance(said[-1], AIMessage):
+        # What the model wrote next to this turn's tool calls.
+        said.pop()
+    return said
+
+
+def _with_lookups(
+    request: HumanMessage, lookups: list[dict[str, Any]], limit: int | None
+) -> HumanMessage:
+    """Return the request with the lookups added, each cut to ``limit`` chars."""
+    shown = []
+    for lookup in lookups:
+        result = lookup["result"]
+        text = (
+            result
+            if isinstance(result, str)
+            else json.dumps(result, ensure_ascii=False, default=str)
+        )
+        if limit is not None and len(text) > limit:
+            result = f"{text[:limit]} … (cut short)"
+        shown.append({**lookup, "result": result})
+    note = ROUND_LIMIT_ANSWER_PROMPT.format(
+        results=json.dumps(shown, ensure_ascii=False, default=str)
+    )
+    content: Any = (
+        f"{request.content}\n\n{note}"
+        if isinstance(request.content, str)
+        else [*request.content, {"type": "text", "text": note}]
+    )
+    return HumanMessage(content=content)
+
+
+# How much of each lookup's result the final call gets: all of it, or the most
+# of these that leaves the request inside the context limit.
+_FINAL_RESULT_LIMITS = (None, 16_000, 8_000, 4_000, 2_000, 1_000, 500)
+
+
+async def _final_answer_input(
+    system_message: SystemMessage,
+    messages: Sequence[AnyMessage],
+    lookups: list[dict[str, Any]],
+    conf: dict[str, Any],
+) -> list[AnyMessage] | None:
+    """
+    Return the input of the final call: plain text, with no tool messages.
+
+    No tools are bound to that call, and a provider may reject tool calls and
+    results in a request that defines none; seeing them also invites a local
+    model to write one more. So this turn's results go into the user's
+    message as JSON, which also keeps a web page's text from closing the
+    block it is in, and earlier turns keep only what was said. What is sent
+    is what is measured: results too large for the context limit are cut
+    short, since trimming would drop the request with them. None when it does
+    not fit even so.
+    """
+    said = _spoken_history(messages)
+    if not said:
+        return None
+    for limit in _FINAL_RESULT_LIMITS:
+        request = _with_lookups(cast("HumanMessage", said[-1]), lookups, limit)
+        trimmed = await _trim_messages_for_model(
+            [system_message, *said[:-1], request],
+            conf["options"],
+            conf.get("chat_model_options", {}),
+            conf["hass"],
+        )
+        if trimmed and isinstance(trimmed[-1], HumanMessage):
+            return trimmed
+    return None
+
+
+# A tool call a local model wrote out as text, in the forms the common ones use.
+_WRITTEN_TOOL_CALL_RE = re.compile(
+    r"<\|?tool_call|\[TOOL_CALLS\]|<function=|<\|python_tag\|>"
+)
+
+
+def _is_written_tool_call(text: str, tools: set[str]) -> bool:
+    """
+    Return True for a reply that is a tool call written out as text.
+
+    Bare JSON is one only when it names one of ``tools``, the turn's own: the
+    user may have asked for JSON.
+    """
+    if _WRITTEN_TOOL_CALL_RE.search(text):
+        return True
+    data = loads_or_none(text)
+    return (
+        isinstance(data, dict)
+        and base_tool_name(str(data.get("name", ""))) in tools
+        and ("arguments" in data or "parameters" in data)
+    )
+
+
+async def _answer_from_lookups(
+    state: State, config: RunnableConfig
+) -> tuple[str, Any] | None:
+    """
+    Return the model's answer from the turn's lookups and its token usage.
+
+    One call with no tools bound (#1277): a broad question can spend every
+    round refining a search whose results already answer it. None when the
+    turn is not only lookups, or the call fails, returns nothing, or asks for
+    a tool again; the caller then apologizes. The conversation entity speaks
+    the reply once it is whole, so nothing is said that is then taken back.
+    """
+    conf = config.get("configurable", {})
+    model = conf.get("chat_model")
+    lookups = _turn_lookups(state["messages"], config) if model is not None else []
+    if not lookups:
+        return None
+    hass = conf["hass"]
+    system_message = _build_system_message(
+        conf["prompt"],
+        conf.get("prompt_volatile", ""),
+        (state.get("turn_memories") or {}).get("text", ""),
+        _newest_notes(state.get("summary", ""), SUMMARY_PROMPT_MAX_CHARS),
+    )
+    model_input = await _final_answer_input(
+        system_message, state["messages"], lookups, conf
+    )
+    if model_input is None:
+        LOGGER.warning(
+            "The lookups at the tool-round limit do not fit the context limit; "
+            "apologizing."
+        )
+        return None
+    # As in the turn's other calls, whose tools turn thinking off.
+    model = _with_thinking_off(model)
+    try:
+        raw_response = await _invoke_chat_model_with_sampling_rebind(
+            hass, model, model, model_input, config, []
+        )
+    except HomeAssistantError as err:
+        LOGGER.warning("No answer from the lookups at the tool-round limit: %s", err)
+        return None
+    LOGGER.debug("Final answer at the tool-round limit: %s", raw_response)
+    text = extract_final(
+        getattr(raw_response, "content", "") or "", collapse_whitespace=False
+    )
+    if (
+        getattr(raw_response, "tool_calls", None)
+        or not text.strip()
+        or _is_written_tool_call(text, {lookup["tool"] for lookup in lookups})
+    ):
+        LOGGER.warning(
+            "The model gave no answer from its lookups at the tool-round limit; "
+            "apologizing."
+        )
+        return None
+    return text, getattr(raw_response, "usage_metadata", None) or {}
+
+
 async def _tool_loop_guard(state: State, config: RunnableConfig) -> dict[str, Any]:
     """
-    Emit a friendly message when the action-round limit is reached.
+    Answer from the turn's lookups at the action-round limit, or apologize.
+
+    A turn of lookups with a result gets one last model call, with no tools
+    (`_answer_from_lookups`, #1277). Any other turn gets a friendly message.
 
     The calls being cut off get a "not run" result first, so the history stays
     valid for the next model call. When the round before the cut-off was a
@@ -5594,6 +5927,12 @@ async def _tool_loop_guard(state: State, config: RunnableConfig) -> dict[str, An
     answers: list[BaseMessage] = list(_unanswered_calls(messages))
     if _pin_line_is_the_reply(config):
         return {"messages": answers}
+    if (answer := await _answer_from_lookups(state, config)) is not None:
+        text, usage = answer
+        return {
+            "messages": [*answers, AIMessage(content=text)],
+            "chat_model_usage_metadata": usage,
+        }
     content = (
         "I wasn't able to complete this request after several tool-use "
         "attempts. Please try rephrasing your query or breaking it into "
