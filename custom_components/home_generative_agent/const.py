@@ -1405,7 +1405,9 @@ Always call tools again with your mistakes corrected. Do not repeat mistakes.
 # (#1120): with get_entity_history bound and ranked first, qwen3.8 answered
 # "How many times has the front door been opened?" (no period) with this
 # rule's "no suitable tool" in 6 of 6 runs, because the tool asked for a
-# period the user had not given.
+# period the user had not given. The sentence about web search: with
+# search_web bound, qwen3.8 answered "Give me the news headlines" with "I
+# don't have a news tool", and searched once this rule was removed.
 TOOL_SUBSET_PROMPT = """
 
 Tool availability: the tools listed for a request are a small subset picked
@@ -1416,6 +1418,9 @@ tools. When the user names no period, call it without the times. When a
 request needs home data or a device action that none of the listed tools
 provides, reply that you could not find a suitable tool for this request and
 suggest the user rephrase it. Never say you have no access to device history.
+When a web search tool is listed, it is the tool for news, current events and
+facts about the world outside the home: call it, without asking first, instead
+of answering from memory or saying there is no tool.
 This rule is only for a missing tool. When a listed tool fits but the request
 leaves out a detail, call the tool anyway: leave the detail out if the tool
 allows it, or use a sensible default. The rule does not apply when a tool you
