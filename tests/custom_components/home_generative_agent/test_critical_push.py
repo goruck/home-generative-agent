@@ -198,7 +198,7 @@ async def test_field_leak_alert_is_written_as_a_valid_critical_push(
     assert "critical alerts" in result
     assert "Critical Alerts allowed" in result
     assert "not critical alerts" not in result
-    data = _written(automations_file)[0]["actions"][0]["data"]
+    data = _actions(_written(automations_file)[0])[0]["data"]
     assert data == {
         "title": "Leak Detected!",
         "message": "A leak has been detected in the house. Please check immediately.",
@@ -220,7 +220,7 @@ async def test_an_ordinary_automation_is_written_unchanged(
 
     assert result.startswith("Added automation ")
     assert "critical" not in result
-    data = _written(automations_file)[0]["actions"][0]["data"]
+    data = _actions(_written(automations_file)[0])[0]["data"]
     assert set(data) == {"title", "message"}
 
 
@@ -242,7 +242,7 @@ async def test_a_leak_alert_through_another_notify_service_says_it_is_not_critic
     # Installed already: another add_automation call would add a duplicate.
     assert "do not add it again" in result
     assert "Critical Alerts allowed" not in result
-    data = _written(automations_file)[0]["actions"][0]["data"]
+    data = _actions(_written(automations_file)[0])[0]["data"]
     assert set(data) == {"title", "message"}
     assert "made 0 push(es) in 'Leak Alert' critical alerts; 1 left" in caplog.text
 
@@ -276,7 +276,7 @@ async def test_a_pin_held_automation_is_stored_critical_and_says_so_when_confirm
     assert challenge["status"] == "requires_pin"
     assert _written(automations_file) is None
     (held,) = config["configurable"]["pending_actions"].values()
-    held_payload = held["automation_config"]["actions"][0]["data"]["data"]
+    held_payload = _actions(held["automation_config"])[0]["data"]["data"]
     assert held_payload == CRITICAL_PAYLOAD
 
     configurable = config["configurable"]
@@ -290,7 +290,7 @@ async def test_a_pin_held_automation_is_stored_critical_and_says_so_when_confirm
 
     assert confirmed["status"] == "completed"
     assert "Critical Alerts allowed" in confirmed["result"]
-    written = _written(automations_file)[0]["actions"][0]["data"]["data"]
+    written = _actions(_written(automations_file)[0])[0]["data"]["data"]
     assert written == CRITICAL_PAYLOAD
 
 

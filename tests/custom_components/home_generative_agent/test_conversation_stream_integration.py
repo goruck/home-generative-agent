@@ -221,6 +221,8 @@ class _House:
             agent_id=AGENT_ID,
         )
         self.chat_log.async_add_user_content(conversation.UserContent(content=text))
+        # HA 2027.1 also reports the user message; keep only what the reply streams.
+        self.deltas.clear()
         return await self.entity._async_handle_message(user_input, self.chat_log)
 
     def spoken(self, result: conversation.ConversationResult) -> str:
