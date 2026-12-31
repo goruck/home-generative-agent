@@ -83,6 +83,7 @@ from custom_components.home_generative_agent.const import (
     TOOL_CALL_ERROR_TEMPLATE,
     TOOL_CALL_TRANSIENT_ERROR_TEMPLATE,
     TOOL_INCLUSIONS_MAX_PER_TURN,
+    WEB_SEARCH_REQUEST_NOTE,
 )
 
 from ..core.fallback import (  # noqa: TID252
@@ -4042,6 +4043,87 @@ def _rejected_tool_name(selected_tools: list[Any], index: int | None) -> str | N
     return name if isinstance(name, str) else None
 
 
+# Words that make up a web search tool's own name: "search" with one of the
+# second set. Any other word makes it another tool (brave_local_search,
+# search_internet_radio).
+_WEB_SEARCH_NAME_WORDS = frozenset({"search", "tool"})
+_WEB_SEARCH_KIND_WORDS = frozenset(
+    {
+        "bing",
+        "brave",
+        "duckduckgo",
+        "exa",
+        "firecrawl",
+        "google",
+        "internet",
+        "kagi",
+        "searxng",
+        "serper",
+        "tavily",
+        "web",
+        "websearch",
+    }
+)
+
+
+def _is_web_search_name(name: str) -> bool:
+    """Return whether a tool's name says it searches the web."""
+    words = {word.lower() for word in _NAME_WORD_RE.findall(base_tool_name(name))}
+    if words == {"search"}:
+        # A bare "search" says what it searches in its server's name.
+        words = {word.lower() for word in _NAME_WORD_RE.findall(name)}
+    return (
+        ("search" in words or "websearch" in words)
+        and bool(words & _WEB_SEARCH_KIND_WORDS)
+        and words <= _WEB_SEARCH_NAME_WORDS | _WEB_SEARCH_KIND_WORDS
+    )
+
+
+def _web_search_tool_name(
+    selected_tools: list[Any], config: RunnableConfig
+) -> str | None:
+    """Return this turn's web search tool, a remote house's only if no other is."""
+    names = [
+        name
+        for idx in range(len(selected_tools))
+        if (name := _rejected_tool_name(selected_tools, idx))
+        and _is_web_search_name(name)
+    ]
+    ha_llm_api = config.get("configurable", {}).get("ha_llm_api")
+    return min(
+        names, key=lambda name: tool_origin(ha_llm_api, name).remote, default=None
+    )
+
+
+def _with_web_search_note(
+    messages: list[AnyMessage], selected_tools: list[Any], config: RunnableConfig
+) -> list[AnyMessage]:
+    """
+    Return the model input with the web search note on the user's request.
+
+    Only when a web search tool is bound. The note stays on the request in
+    every call of the turn, so the provider's cached prefix still matches.
+    The input is not changed: its messages are the saved ones.
+    """
+    name = _web_search_tool_name(selected_tools, config)
+    if name is None:
+        return messages
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, HumanMessage):
+            continue
+        LOGGER.debug("Web search note added to the request: %s", name)
+        note = WEB_SEARCH_REQUEST_NOTE.format(name=name)
+        content = (
+            msg.content + note
+            if isinstance(msg.content, str)
+            else [*msg.content, {"type": "text", "text": note.strip()}]
+        )
+        noted = msg.model_copy(update={"content": content})
+        return [*messages[:idx], noted, *messages[idx + 1 :]]
+    return messages
+
+
 async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
     hass: Any,
     base_model: Any,
@@ -4074,7 +4156,8 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
                 hass,
                 base_model,
                 model,
-                messages,
+                # Here, so a dropped search tool takes its note with it.
+                _with_web_search_note(messages, tools, config),
                 config,
                 tools,
             )

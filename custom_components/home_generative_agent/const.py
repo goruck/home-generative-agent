@@ -1466,6 +1466,19 @@ Error: {error}
 
 Call the tool again with your mistake corrected.
 """
+# Added to the user's message in the model's input, never saved, when a web
+# search tool is bound (#1279). qwen3.8 took TOOL_SUBSET_PROMPT to mean that
+# news needs a news tool, and refused with the search tool in its list.
+# Measured on a real voice turn, which has other tools than a typed one:
+# telling it in the system prompt either did not make it search or made it
+# answer "What is the temperature inside?" with an invented reading (#1280,
+# reverted in #1281). Replay both questions before changing the wording.
+WEB_SEARCH_REQUEST_NOTE = (
+    "\n\n(Note for the assistant, not the user's words: if the user asks for the "
+    "news in any form, call {name} and answer from the results, in the user's "
+    "language. If they ask about the home, use the home tools.)"
+)
+
 # Added to the user's message for the last model call of a turn that used up its
 # tool rounds on lookups (#1277). That call has no tools.
 ROUND_LIMIT_ANSWER_PROMPT = """
