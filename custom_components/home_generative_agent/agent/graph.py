@@ -61,6 +61,7 @@ from custom_components.home_generative_agent.const import (
     CONF_TOOL_RETRIEVAL_LIMIT,
     DELAYED_COMMAND_REGEX,
     EMBEDDING_MODEL_PROMPT_TEMPLATE,
+    LIVE_STATE_NOTE_PART,
     MAX_AFFIRMATIVE_FOLLOW_UP_WORDS,
     MAX_REFERENTIAL_FOLLOW_UP_WORDS,
     NO_REPLY_APOLOGY,
@@ -72,6 +73,7 @@ from custom_components.home_generative_agent.const import (
     PAST_SUMMARY_NOTE,
     READ_ONLY_STATE_QUERY_REGEX,
     REFERENTIAL_FOLLOW_UP_REGEX,
+    REQUEST_NOTE,
     ROUND_LIMIT_ANSWER_PROMPT,
     SECURITY_AUDIT_INTENT_REGEX,
     SUMMARIZATION_COMPACT_PROMPT,
@@ -83,7 +85,7 @@ from custom_components.home_generative_agent.const import (
     TOOL_CALL_ERROR_TEMPLATE,
     TOOL_CALL_TRANSIENT_ERROR_TEMPLATE,
     TOOL_INCLUSIONS_MAX_PER_TURN,
-    WEB_SEARCH_REQUEST_NOTE,
+    WEB_SEARCH_NOTE_PART,
 )
 
 from ..core.fallback import (  # noqa: TID252
@@ -4095,25 +4097,52 @@ def _web_search_tool_name(
     )
 
 
-def _with_web_search_note(
+def _live_state_tool_name(
+    selected_tools: list[Any], config: RunnableConfig
+) -> str | None:
+    """Return this house's live state tool, if it is bound this turn."""
+    ha_llm_api = config.get("configurable", {}).get("ha_llm_api")
+    for idx in range(len(selected_tools)):
+        name = _rejected_tool_name(selected_tools, idx)
+        if (
+            name
+            and _is_live_context_tool(name)
+            and not tool_origin(ha_llm_api, name).remote
+        ):
+            return name
+    return None
+
+
+def _request_note(selected_tools: list[Any], config: RunnableConfig) -> str:
+    """Return the note for this turn's tools, or "" when none needs one."""
+    parts: list[str] = []
+    if name := _web_search_tool_name(selected_tools, config):
+        parts.append(WEB_SEARCH_NOTE_PART.format(name=name))
+    if name := _live_state_tool_name(selected_tools, config):
+        who = "they ask" if parts else "the user asks"
+        part = LIVE_STATE_NOTE_PART.format(name=name, who=who)
+        parts.append(part[0].upper() + part[1:] if parts else part)
+    return REQUEST_NOTE.format(parts=" ".join(parts)) if parts else ""
+
+
+def _with_request_note(
     messages: list[AnyMessage], selected_tools: list[Any], config: RunnableConfig
 ) -> list[AnyMessage]:
     """
-    Return the model input with the web search note on the user's request.
+    Return the model input with the note about the tools on the user's request.
 
-    Only when a web search tool is bound. The note stays on the request in
-    every call of the turn, so the provider's cached prefix still matches.
-    The input is not changed: its messages are the saved ones.
+    The note stays on the request in every call of the turn, so the provider's
+    cached prefix still matches. The input is not changed: its messages are
+    the saved ones.
     """
-    name = _web_search_tool_name(selected_tools, config)
-    if name is None:
+    note = _request_note(selected_tools, config)
+    if not note:
         return messages
     for idx in range(len(messages) - 1, -1, -1):
         msg = messages[idx]
         if not isinstance(msg, HumanMessage):
             continue
-        LOGGER.debug("Web search note added to the request: %s", name)
-        note = WEB_SEARCH_REQUEST_NOTE.format(name=name)
+        LOGGER.debug("Note added to the request: %s", note.strip())
         content = (
             msg.content + note
             if isinstance(msg.content, str)
@@ -4156,8 +4185,8 @@ async def _invoke_chat_model_with_schema_recovery(  # noqa: PLR0913
                 hass,
                 base_model,
                 model,
-                # Here, so a dropped search tool takes its note with it.
-                _with_web_search_note(messages, tools, config),
+                # Here, so a dropped tool takes its part of the note with it.
+                _with_request_note(messages, tools, config),
                 config,
                 tools,
             )

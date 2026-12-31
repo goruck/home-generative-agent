@@ -1,5 +1,5 @@
 # ruff: noqa: S101
-"""The web search note on the user's request (#1279)."""
+"""The note about the tools on the user's request (#1279, #1283)."""
 
 from __future__ import annotations
 
@@ -16,12 +16,22 @@ from langchain_core.messages import (
 )
 
 from custom_components.home_generative_agent.agent import graph as agent_graph
-from custom_components.home_generative_agent.const import WEB_SEARCH_REQUEST_NOTE
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
 
-NOTE = WEB_SEARCH_REQUEST_NOTE.format(name="search_web")
+# Written out: this wording is what was replayed against the models.
+PREFIX = "\n\n(Note for the assistant, not the user's words: "
+NEWS = (
+    "if the user asks for the news in any form, call search_web and answer from "
+    "the results, in the user's language."
+)
+LIVE = (
+    " how something in the home is now, such as a temperature, a light or a door, "
+    "call homeassistant__GetLiveContext first, every time: you do not know it, and "
+    "earlier answers are out of date."
+)
+NOTE = f"{PREFIX}{NEWS})"
 
 
 def _tools(*names: str) -> list[dict[str, Any]]:
@@ -116,6 +126,43 @@ async def test_a_dropped_search_tool_takes_its_note_with_it(
     assert sent == ["Read me the news" + NOTE, "Read me the news"]
 
 
+@pytest.mark.parametrize(
+    ("names", "note"),
+    [
+        (("search_web",), f"{PREFIX}{NEWS})"),
+        (("homeassistant__GetLiveContext",), f"{PREFIX}if the user asks{LIVE})"),
+        (
+            ("homeassistant__GetLiveContext", "search_web"),
+            f"{PREFIX}{NEWS} If they ask{LIVE})",
+        ),
+        (("get_entity_history",), ""),
+        ((), ""),
+    ],
+)
+def test_note_names_only_the_tools_of_the_turn(
+    names: tuple[str, ...], note: str
+) -> None:
+    """Each part of the note depends on its own tool."""
+    assert agent_graph._request_note(_tools(*names), {}) == note
+
+
+def test_live_state_part_is_for_this_house_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A remote house's live state tool does not answer for this home."""
+    monkeypatch.setattr(
+        agent_graph,
+        "tool_origin",
+        lambda _api, name: agent_graph.ToolOrigin(remote=name.startswith("cabin")),
+    )
+    remote = _tools("cabin__GetLiveContext")
+    assert agent_graph._request_note(remote, {}) == ""
+    both = [*remote, *_tools("homeassistant__GetLiveContext")]
+    assert "call homeassistant__GetLiveContext first" in agent_graph._request_note(
+        both, {}
+    )
+
+
 def test_note_goes_on_the_last_request_only() -> None:
     """Earlier requests, and the results after this one, stay as they are."""
     messages: list[Any] = [
@@ -130,7 +177,7 @@ def test_note_goes_on_the_last_request_only() -> None:
     ]
     before = [m.model_copy(deep=True) for m in messages]
 
-    noted = agent_graph._with_web_search_note(messages, _tools("search_web"), {})
+    noted = agent_graph._with_request_note(messages, _tools("search_web"), {})
 
     assert noted[3].content == "Read me the news" + NOTE
     assert noted[3].id == "h2"
@@ -144,7 +191,7 @@ def test_note_follows_an_attachment() -> None:
         {"type": "text", "text": "What is this?"},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
     ]
-    noted = agent_graph._with_web_search_note(
+    noted = agent_graph._with_request_note(
         [HumanMessage(content=parts)], _tools("search_web"), {}
     )
     assert noted[0].content == [*parts, {"type": "text", "text": NOTE.strip()}]
@@ -152,10 +199,10 @@ def test_note_follows_an_attachment() -> None:
 
 
 @pytest.mark.parametrize("tools", [[], _tools("get_entity_history")])
-def test_no_note_without_a_web_search_tool(tools: list[dict[str, Any]]) -> None:
-    """A turn without web search is sent as before."""
+def test_no_note_leaves_the_input_alone(tools: list[dict[str, Any]]) -> None:
+    """A turn with neither tool is sent as before."""
     messages: list[Any] = [HumanMessage(content="Read me the news")]
-    assert agent_graph._with_web_search_note(messages, tools, {}) is messages
+    assert agent_graph._with_request_note(messages, tools, {}) is messages
 
 
 async def test_call_model_sends_the_note_and_keeps_the_saved_request(
