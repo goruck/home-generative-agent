@@ -336,6 +336,8 @@ Then:
 
 Ask something the model cannot know ("who won the match last night?") to check it. If a server exposes several near-identical search tools, use [Excluded tools](#excluded-tools) to leave only the one you want.
 
+**Outside temperature with Tools for Assist:** if you also select its **Weather Forecast** API, the agent may answer "What's the temperature outside?" from the hourly forecast, and give the figure for a later hour. To give it the current reading, open the Tools for Assist weather settings and set **Current Temperature Sensor** to an outdoor temperature sensor. The reading is added to today's hourly forecast, so **Hourly Weather Entity** must be set too.
+
 ---
 
 ## Speech-to-Text (STT)
