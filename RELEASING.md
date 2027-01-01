@@ -92,11 +92,16 @@ HACS offers it only to users who have enabled beta versions for this repository;
 sees nothing. The `Release` workflow fires on `release: published`, which pre-releases also
 trigger, so the ZIP asset is built and attached exactly as for a stable release.
 
-Use one when:
+Keep them few: each one is an update badge and a restart for every tester. In general, publish one
+only when:
 
-- A reporter needs to verify a fix on hardware or against a service the maintainer cannot reach —
-  an OpenRouter key, a Czech locale, a Z-Wave stick, a particular model provider.
-- A change is large enough to want real-world exposure before it reaches everyone.
+- **The monthly release is close**, and the bundle needs a release candidate.
+- **Someone asks for one with a good reason**, such as a reporter who needs to verify a fix on
+  hardware or against a service the maintainer cannot reach — an OpenRouter key, a Czech locale,
+  a Z-Wave stick, a particular model provider.
+
+New merges on `main` are not a reason on their own. Between betas, test on the field-test box from
+`main` or the branch.
 
 Ask the reporter to enable beta versions for Home Generative Agent in HACS, then install the
 pre-release. (Confirm the exact HACS menu wording the first time you walk someone through it.)
@@ -153,6 +158,7 @@ who had the context, at the time they had it.
 A bundled fix means someone who reported a bug waits weeks for a release instead of hours. That
 responsiveness is worth protecting, so say the schedule out loud rather than leaving them
 guessing. When closing an issue whose fix is bundled, state that it is merged to `main`, name the
-release it will ship in, and offer a pre-release if they want to verify sooner.
+release it will ship in. Don't offer a pre-release by default; if they ask for one, see
+[Pre-releases](#pre-releases).
 
 Urgent fixes are unaffected — they ship the same day, as they always have.
