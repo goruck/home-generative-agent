@@ -60,11 +60,14 @@ cutoff about two weeks before the cut (fixes keep landing until the cut).
 
 Every PR with user-visible behavior adds its entry to the `## [Unreleased]` section of
 `CHANGELOG.md` — that is what the next release's notes are built from, so a PR without one is not
-finished. Use a GitHub **pre-release** when a reporter needs to field-validate on hardware or a
-service you can't reach; HACS only offers those to users who opted into betas.
+finished.
 
-When closing an issue whose fix is bundled, tell the reporter it's merged, name the release it
-ships in, and offer the pre-release.
+Keep GitHub **pre-releases** (betas) few: publish one only close to the monthly release, or when
+someone asks for one with a good reason, such as a reporter who must field-validate on hardware or
+a service you can't reach. New merges on `main` are not a reason on their own.
+
+When closing an issue whose fix is bundled, tell the reporter it's merged and name the release it
+ships in. Don't offer a pre-release by default.
 
 ## Follow-ups: GitHub Issue or TODOS.md
 
