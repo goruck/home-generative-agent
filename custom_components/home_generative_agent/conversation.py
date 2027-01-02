@@ -169,6 +169,7 @@ from .core.pipeline_guard import async_check_pin_pipeline_conflict
 from .core.subentry_resolver import held_local_features
 from .core.utils import (
     builds_differ,
+    close_pending_coroutines,
     extract_final,
     gather_store_puts_in_chunks,
     local_chat_session,
@@ -200,10 +201,16 @@ _LOGGER = logging.getLogger(__name__)
 # Cap on the error detail appended to the user-visible fallback chat message.
 _STREAM_ERROR_REASON_MAX_CHARS = 280
 
-# Time budget for the inline tool-index delta write; it runs on the
-# conversational turn's critical path, so a hung embedding provider must
-# degrade to the retry-next-turn path instead of stalling the voice turn.
-_TOOL_INDEX_DELTA_TIMEOUT_S = 30.0
+# How long a turn waits for the tool-index top-up it started, so the tools it
+# brought can be found on that same turn. Past it the turn goes on with the
+# tools already indexed, and the write finishes in the background (#1289).
+_TOOL_INDEX_DELTA_WAIT_S = 10.0
+# A top-up writes one tool first, then this many at once for as long as a write
+# takes no longer than the limit. The store runs its operations one batch after
+# another, so a turn's tool search waits for the batch in progress: on slow
+# hardware that must be one tool.
+_TOOL_INDEX_DELTA_BATCH = 4
+_TOOL_INDEX_DELTA_FAST_S = 1.0
 
 # Page size for listing the tool index. `BaseStore.asearch` defaults to 10, so
 # the eviction sweep has to page explicitly or it would see a tenth of the
@@ -2869,7 +2876,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             # A provider this turn cannot connect to is tried once, not once
             # per model call (#1027).
             async with local_chat_session(deployment, category="chat"):
-                with skipping_unreachable_providers():
+                with skipping_unreachable_providers(), runtime_data.turn_active():
                     return await self._async_handle_message_active(
                         user_input,
                         chat_log,
@@ -3349,9 +3356,9 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
         hashes detects tools that exist this turn but were never indexed —
         device-gated Assist tools (e.g. the timer intents, exposed only when a
         timer-capable satellite is the requester) can never appear in the
-        device-less startup pass. Any missing key triggers an inline top-up
-        sourced from the already-loaded API instances, so the new tools are
-        retrievable on the triggering turn.
+        device-less startup pass. Any missing key triggers a top-up sourced from
+        the already-loaded API instances. The turn waits for it briefly, so the
+        new tools are normally retrievable on the triggering turn.
         """
         if (
             runtime_data.tool_indexing_in_progress
@@ -3389,6 +3396,11 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                 for tool in llm_api.apis[api_id].tools
             }
             if not missing_keys:
+                return
+            if runtime_data.pool is not None and runtime_data.pool.closed:
+                # The turn outlived its entry. Before the "indexing" signal: the
+                # reloaded entry's sensor would get it, and nothing after it.
+                _LOGGER.debug("Tool index top-up skipped: the entry unloaded.")
                 return
             inline_delta = True
             _LOGGER.info(
@@ -3491,11 +3503,23 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                     len(new_hashes),
                 )
                 if inline_delta:
-                    # Await the write so this very turn (the one whose device
-                    # exposed the new tools) retrieves from the updated index.
-                    await self._async_write_tool_index_delta(
-                        runtime_data, index_tasks, new_hashes
+                    # A task of its own, so neither the end of the wait nor a
+                    # cancelled turn stops it (#1289). The entry unload and an
+                    # embedder switch cancel it through tool_index_task.
+                    turn_waiting = asyncio.Event()
+                    turn_waiting.set()
+                    delta_task = self.hass.async_create_background_task(
+                        self._async_write_tool_index_delta(
+                            runtime_data, index_tasks, new_hashes, turn_waiting
+                        ),
+                        name="hga_tool_index_top_up",
                     )
+                    runtime_data.tool_index_task = delta_task
+                    handed_off = True
+                    try:
+                        await self._async_wait_for_tool_index_delta(delta_task)
+                    finally:
+                        turn_waiting.clear()
                 elif runtime_data.pool is not None and runtime_data.pool.closed:
                     # The entry unloaded while this turn was in discovery:
                     # the write would only die on the closed pool.
@@ -3555,11 +3579,7 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
                 runtime_data.tool_index_rearmed = False
                 # Close never-awaited store.aput coroutines from interrupted
                 # paths; close() on a consumed coroutine is a no-op.
-                for task in index_tasks:
-                    close_fn = getattr(task, "close", None)
-                    if callable(close_fn):
-                        with contextlib.suppress(Exception):
-                            close_fn()
+                close_pending_coroutines(index_tasks)
 
     async def _async_evict_stale_tool_index_rows(
         self,
@@ -3633,74 +3653,105 @@ class HGAConversationEntity(conversation.ConversationEntity, AbstractConversatio
             _format_tool_keys_for_log(set(stale)),
         )
 
+    @staticmethod
+    async def _async_wait_for_tool_index_delta(task: asyncio.Task[None]) -> None:
+        """Wait a limited time for a top-up, without stopping it after that."""
+        # asyncio.wait neither cancels the task nor raises what it ended in.
+        _done, pending = await asyncio.wait([task], timeout=_TOOL_INDEX_DELTA_WAIT_S)
+        if pending:
+            _LOGGER.warning(
+                "Tool index top-up not finished after %.0f s (the embedding model "
+                "is slow or still loading); this request goes on without the "
+                "tools not indexed yet, and the top-up continues in the background",
+                _TOOL_INDEX_DELTA_WAIT_S,
+            )
+
     async def _async_write_tool_index_delta(
         self,
         runtime_data: HGAData,
         index_tasks: list[Any],
         new_hashes: dict[str, str],
+        turn_waiting: asyncio.Event,
     ) -> None:
         """
-        Write a per-turn index delta inline and record its hashes.
+        Write a turn's index delta, recording the tools as they are written.
+
+        Runs as a background task, which owns ``tool_indexing_in_progress``.
+        Recording them along the way means a write that fails or is cancelled
+        partway leaves only the rest for the next turn (#1289). Once
+        ``turn_waiting`` is cleared, it writes only while no turn is running.
 
         Unlike the startup path, a failure here must not latch
         ``tool_index_failed``: the existing index is still valid and keeps
-        serving retrieval (``tool_index_ready`` remains True) — only the delta
-        is missing. The next turn recomputes the same missing keys and retries
-        cheaply from the already-loaded API instances, so a transient store or
-        embedding-provider blip recovers on its own.
+        serving retrieval (``tool_index_ready`` remains True) — only the rest
+        of the delta is missing, and the next turn queues it again.
         """
         before = runtime_data.embedding_fingerprint
-        # Time budget: this write sits on the user-facing turn's critical
-        # path; a hung embedding provider must not stall the voice turn.
-        budget = asyncio.timeout(_TOOL_INDEX_DELTA_TIMEOUT_S)
+        keys = list(new_hashes)
+        # Two tools of one name share a key; positions then do not line up, and
+        # the hashes are recorded only once everything is written.
+        aligned = len(keys) == len(index_tasks)
+
+        def _build_changed() -> bool:
+            # A build adopted during the write: these vectors are the old
+            # build's, and a hash would keep the rebuild from replacing them.
+            after = runtime_data.embedding_fingerprint
+            return bool(before and after and builds_differ(before.digest, after.digest))
+
+        def _record(written: int) -> None:
+            if aligned and not _build_changed():
+                runtime_data.tool_content_hashes.update(
+                    {key: new_hashes[key] for key in keys[:written]}
+                )
+
         try:
-            async with budget:
-                await gather_store_puts_in_chunks(index_tasks)
+            written, size = 0, 1
+            while written < len(index_tasks):
+                if not turn_waiting.is_set():
+                    await runtime_data.turns_idle.wait()
+                started = monotonic()
+                batch = index_tasks[written : written + size]
+                await gather_store_puts_in_chunks(batch)
+                written += len(batch)
+                _record(written)
+                fast = monotonic() - started <= _TOOL_INDEX_DELTA_FAST_S
+                size = _TOOL_INDEX_DELTA_BATCH if fast else 1
+            if _build_changed():
+                async_dispatcher_send(self.hass, SIGNAL_TOOL_INDEX_UPDATED, "stale", 0)
+                return
+            runtime_data.tool_content_hashes.update(new_hashes)
+            _LOGGER.info(
+                "Tool index top-up complete: %d tool(s) indexed (%d total).",
+                len(new_hashes),
+                len(runtime_data.tool_content_hashes),
+            )
+            async_dispatcher_send(
+                self.hass,
+                SIGNAL_TOOL_INDEX_UPDATED,
+                "ready",
+                len(runtime_data.tool_content_hashes),
+            )
         except Exception as err:
             if isinstance(err, EmbeddingsUnavailableError):
                 # Down, held or timed out: the chain logged why (#969).
                 _LOGGER.debug("Tool index top-up skipped; retrying next turn: %s", err)
-            elif budget.expired():
-                # Past this write's own budget, which is shorter than a
-                # provider's limit: most often a model still loading (#1151),
-                # which the store's task goes on waiting for. Expected, so no
-                # traceback; a warning, since a top-up that never fits repeats
-                # this every turn.
-                _LOGGER.warning(
-                    "Tool index top-up not finished within %.0f s (the embedding "
-                    "model may still be loading); retrying next turn",
-                    _TOOL_INDEX_DELTA_TIMEOUT_S,
-                )
             else:
                 _LOGGER.exception("Tool index top-up write failed; retrying next turn")
-            # Terminal sensor signal: retrieval still serves the pre-delta
-            # index, so the state is "ready", not a stuck "indexing", unless
-            # a build adopted during the write made that index stale.
+            # Terminal sensor signal: retrieval still serves what is indexed,
+            # so the state is "ready", not a stuck "indexing", unless a build
+            # adopted during the write made that index stale.
             async_dispatcher_send(
                 self.hass,
                 SIGNAL_TOOL_INDEX_UPDATED,
                 "ready" if runtime_data.tool_index_ready else "stale",
                 len(runtime_data.tool_content_hashes),
             )
-            return
-        after = runtime_data.embedding_fingerprint
-        if before and after and builds_differ(before.digest, after.digest):
-            # A build adopted during the write: these vectors are the old
-            # build's, and a hash would keep the rebuild from replacing them.
-            async_dispatcher_send(self.hass, SIGNAL_TOOL_INDEX_UPDATED, "stale", 0)
-            return
-        runtime_data.tool_content_hashes.update(new_hashes)
-        _LOGGER.info(
-            "Tool index top-up complete: %d tool(s) indexed (%d total).",
-            len(new_hashes),
-            len(runtime_data.tool_content_hashes),
-        )
-        async_dispatcher_send(
-            self.hass,
-            SIGNAL_TOOL_INDEX_UPDATED,
-            "ready",
-            len(runtime_data.tool_content_hashes),
-        )
+        finally:
+            # The writes a failure or a cancel left unstarted.
+            close_pending_coroutines(index_tasks)
+            runtime_data.tool_indexing_in_progress = False
+            # An admission marked during this write is spent with it (#857).
+            runtime_data.tool_index_rearmed = False
 
     async def _async_entry_update_listener(
         self, hass: HomeAssistant, entry: ConfigEntry
