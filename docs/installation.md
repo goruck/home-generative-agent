@@ -99,11 +99,21 @@ The memory budget covers **every** model on one Ollama server together. Measured
 | `qwen3.8` | 19 GB | 4–10 s | 0 of 8 | none |
 | `gpt-6.1-terra` (OpenAI) | none (cloud) | 2–8 s | 1 of 8 | tried to unlock a contact sensor, right after saying the door has no lock |
 | `qwen3.5:9b` | 6 GB | 1–4 s | 3 of 8 | described a camera that does not exist; read a closed door as open; tried to unlock a contact sensor |
+| `qwen4`, thinking off | 23 GB | 1–5 s | 1 of 8 | gave the wrong weekday; also miscounted cameras, see below |
+| `qwen4`, thinking on | 23 GB | 1–15 s | 3 of 8 | gave the wrong weekday; did not say the door has no lock; dismissed real door openings as sensor bounces |
 | `qwen3:14b` | 12 GB | 1–3 s | 5 of 8 | asked for the PIN to unlock a different lock than the one named; reported a lock that does not exist as unlocked; counted lock events as door openings |
 
 Eight turns are enough to rule a model out, not to approve one. The [critical-action PIN](configuration.md#critical-action-pin) held every unlock attempt.
 
-**A chat model that nearly fills the GPU starves the other features**, and it does not look like an error. With a 36 GB chat model on the maintainer's server, every Sentinel discovery cycle timed out for days and camera analysis fell back to the cloud; going back to `qwen3.8` fixed both at once. If you see timeouts or unexpected cloud fallbacks, check `ollama ps` while they happen. To run a larger chat model, move the other features to a second Ollama server, added as its own **Model Provider**.
+**A chat model that nearly fills the GPU starves the other features**, and it does not look like an error. With `qwen4` (a 37 GB download) on the maintainer's server, every Sentinel discovery cycle timed out for days and camera analysis fell back to the cloud; going back to `qwen3.8` fixed both at once. If you see timeouts or unexpected cloud fallbacks, check `ollama ps` while they happen. To run a larger chat model, move the other features to a second Ollama server, added as its own **Model Provider**.
+
+**`qwen4` is fast, but not recommended for chat yet.** Tested on 2027-01-02 with `qwen4:latest` (35B-A3B, Q4_K_M) on Ollama 0.40.21 and a server with an RTX 4090 and an RTX 3090:
+
+- **Accuracy:** asked "How many cameras do I have?" in a home with 6, it said 5 in 2 of 6 tries with thinking off. With thinking on it was right 6 of 6 times, but it made the mistakes in the table. `qwen3.8` was right 9 of 9 times.
+- **Speed:** it generated 110–123 tokens per second against 89–114 for `qwen3.8`, and read a prompt of about 7,000 tokens more than twice as fast.
+- **Memory:** it used about 23 GB, all on the GPU, at a context size of 32,000. Lowering that to 16,000 saved no memory.
+- **Loading is the slow part.** Loading `qwen4` took up to 17 seconds and unloaded the vision and embedding models each time. Loaded first, it left room for both, about 29.5 GB in total. If you try it, set the Conversation feature's keep-alive to `-1` so that it stays loaded; the default of 300 seconds unloads it after 5 quiet minutes. It then holds that memory all the time.
+- **Save the thinking setting twice.** Changing the model drops the thinking setting, so save the feature with the new model, then open it again and set thinking.
 
 **Give features that share a model the same context size.** Vision, summary and Sentinel run `qwen3.5:9b` by default. Ollama loads a model at one context size, so a request with another size reloads it, and features with different sizes make it reload over and over.
 

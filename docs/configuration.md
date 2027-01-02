@@ -208,7 +208,9 @@ Notes:
   several entities ("how many cameras do I have?"). If a model's answers to
   questions like that are wrong, try **On**: each turn then takes longer and uses
   more tokens, and with chat output uncapped a long reasoning turn can run past
-  the provider's time limit and be answered by a fallback.
+  the provider's time limit and be answered by a fallback. **On** is not a full
+  fix for `qwen4`: it counted correctly in a later test but got other answers
+  wrong (see [Hardware tiers](installation.md#hardware-tiers)).
 
 > **Models that pin temperature** — Some OpenAI models (o-series and other reasoning-style models) only accept their default `temperature`/`top_p` and reject any other value with a 400 error. When that happens, HGA logs a warning and automatically retries the call without the rejected parameter, so conversation, camera analysis, summarization, and Sentinel keep working. In a multi-provider fallback chain the retry is applied per provider; a provider that still rejects its sampling settings fails over to the next provider in the chain and counts toward the circuit breaker. To avoid the extra retry on every call, leave the feature's temperature at the model's supported default and its **Top P** empty.
 
