@@ -33,6 +33,8 @@ from homeassistant.helpers import llm as ha_llm
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, MessagesState, StateGraph
+from langgraph.store.base import PutOp, SearchOp
+from langgraph.store.base.batch import AsyncBatchedBaseStore
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -55,9 +57,11 @@ from custom_components.home_generative_agent.core.fallback import (
     EmbeddingsCircuitOpenError,
     EmbeddingsTimedOutError,
 )
+from custom_components.home_generative_agent.core.runtime import HGAData
 from custom_components.home_generative_agent.core.utils import (
     gather_store_puts_in_chunks,
     hash_pin,
+    mark_tool_index_stale,
 )
 
 
@@ -662,7 +666,7 @@ async def test_tool_index_delta_hashes_skip_a_build_adopted_meanwhile(
         new=_write,
     ):
         await HGAConversationEntity._async_write_tool_index_delta(
-            self_stub, rd, [AsyncMock()], {"key": "hash"}
+            self_stub, rd, [MagicMock()], {"key": "hash"}, _waiting_turn()
         )
 
     assert (rd.embedding_fingerprint is before) is not adopted
@@ -670,38 +674,10 @@ async def test_tool_index_delta_hashes_skip_a_build_adopted_meanwhile(
 
 
 @pytest.mark.asyncio
-async def test_tool_index_delta_past_its_budget_warns_without_a_traceback(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    """A model still loading at the budget is retried next turn, and said so."""
-    rd = MagicMock()
-    rd.tool_content_hashes = {}
-
-    async def _still_loading(_tasks: Any) -> None:
-        await asyncio.sleep(3600)
-
-    with (
-        patch(f"{_CONV}.gather_store_puts_in_chunks", new=_still_loading),
-        patch(f"{_CONV}._TOOL_INDEX_DELTA_TIMEOUT_S", 0.01),
-        patch(f"{_CONV}.async_dispatcher_send"),
-        caplog.at_level(logging.DEBUG, logger=_CONV),
-    ):
-        await HGAConversationEntity._async_write_tool_index_delta(
-            MagicMock(), rd, [AsyncMock()], {"key": "hash"}
-        )
-
-    assert rd.tool_content_hashes == {}
-    (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    assert record.levelno == logging.WARNING
-    assert record.exc_info is None
-    assert "retrying next turn" in record.getMessage()
-
-
-@pytest.mark.asyncio
 async def test_tool_index_delta_timeout_of_another_kind_keeps_its_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Only the budget's own timeout is expected; a store's is a failure."""
+    """A store's timeout is a failure, unlike an embedding chain's (#969)."""
     rd = MagicMock()
     rd.tool_content_hashes = {}
 
@@ -714,7 +690,7 @@ async def test_tool_index_delta_timeout_of_another_kind_keeps_its_traceback(
         caplog.at_level(logging.DEBUG, logger=_CONV),
     ):
         await HGAConversationEntity._async_write_tool_index_delta(
-            MagicMock(), rd, [AsyncMock()], {"key": "hash"}
+            MagicMock(), rd, [MagicMock()], {"key": "hash"}, _waiting_turn()
         )
 
     (record,) = [r for r in caplog.records if r.levelno >= logging.WARNING]
@@ -1239,15 +1215,34 @@ def _index_entity() -> Any:
     return entity
 
 
+def _waiting_turn() -> asyncio.Event:
+    """Return the event of a turn that still waits for its top-up."""
+    event = asyncio.Event()
+    event.set()
+    return event
+
+
+def _top_up_entity() -> Any:
+    """Build an index entity whose background tasks really run."""
+    entity = _index_entity()
+    entity.hass.async_create_background_task = MagicMock(
+        side_effect=lambda coro, name: asyncio.create_task(coro, name=name)
+    )
+    return entity
+
+
 def _index_runtime_data(**overrides: Any) -> Any:
     rd = types.SimpleNamespace(
         tool_index_ready=True,
         embedding_fingerprint=None,
         tool_indexing_in_progress=False,
         tool_index_failed=False,
+        tool_index_rearmed=False,
         tool_index_retry_after=0.0,
+        tool_index_task=None,
         tool_content_hashes={},
         tool_index_houses={},
+        turns_idle=_waiting_turn(),
         store=MagicMock(),
         pool=MagicMock(closed=False),
     )
@@ -1304,7 +1299,7 @@ async def test_index_tools_fast_path_all_live_keys_hashed() -> None:
 @pytest.mark.asyncio
 async def test_index_tools_delta_missing_key_indexes_inline() -> None:
     """A live tool missing from the index is indexed inline from loaded APIs."""
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={"assist::HassCancelAllTimers": "h1"})
 
     with (
@@ -1320,12 +1315,11 @@ async def test_index_tools_delta_missing_key_indexes_inline() -> None:
             _loaded_llm_api("HassCancelAllTimers", "HassStartTimer"),
         )
 
-    # Inline await: the write ran before returning, sourced from the loaded
+    # The turn waited: the write ran before returning, sourced from the loaded
     # API instances — no rediscovery via llm.async_get_api (whose failure
     # would leave the key unindexed and re-fire discovery every turn).
     provider_mock.assert_not_called()
-    gather_mock.assert_awaited_once()
-    entity.hass.async_create_background_task.assert_not_called()
+    gather_mock.assert_awaited()
     assert "assist::HassStartTimer" in rd.tool_content_hashes
     assert rd.tool_index_ready is True
     assert rd.tool_indexing_in_progress is False
@@ -1345,7 +1339,7 @@ async def test_index_tools_delta_write_failure_does_not_latch_failed() -> None:
     flag here would permanently disable top-ups after one transient store or
     embedding-provider blip.
     """
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={})
 
     with (
@@ -1366,30 +1360,230 @@ async def test_index_tools_delta_write_failure_does_not_latch_failed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_index_tools_delta_cancelled_resets_in_progress() -> None:
+async def test_index_tools_cancelled_turn_leaves_the_top_up_running() -> None:
     """
-    A cancelled turn mid-write cannot latch the in-progress guard.
+    A cancelled turn neither stops its top-up nor latches the in-progress guard.
 
     Assist pipeline runs are routinely cancelled (client disconnect, pipeline
-    timeout); a latched flag would silently block all future indexing.
+    timeout); a latched flag would silently block all future indexing, and a
+    stopped write would start over on the next turn (#1289).
     """
-    entity = _index_entity()
-    rd = _index_runtime_data(tool_content_hashes={})
+    entity = _top_up_entity()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _put(*_args: Any, **_kwargs: Any) -> None:
+        started.set()
+        await release.wait()
+
+    rd = _index_runtime_data(store=types.SimpleNamespace(aput=_put))
+
+    with patch(f"{_CONV}.async_dispatcher_send"):
+        turn = asyncio.create_task(
+            entity._async_index_tools(MagicMock(), rd, _loaded_llm_api("HassA"))
+        )
+        await started.wait()
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+        assert rd.tool_indexing_in_progress is True
+        release.set()
+        await rd.tool_index_task
+
+    assert "assist::HassA" in rd.tool_content_hashes
+    assert rd.tool_indexing_in_progress is False
+    assert rd.tool_index_failed is False
+
+
+class _SlowStore(AsyncBatchedBaseStore):
+    """langgraph's real batch queue over a store that embeds one text at a time."""
+
+    def __init__(self, gate: asyncio.Semaphore) -> None:
+        super().__init__()
+        self.gate = gate
+        self.written: list[str] = []
+
+    def batch(self, ops: Any) -> list[Any]:
+        raise NotImplementedError
+
+    async def abatch(self, ops: Any) -> list[Any]:
+        ops = list(ops)
+        for op in ops:
+            if isinstance(op, PutOp):
+                await self.gate.acquire()
+                self.written.append(op.key)
+        return [[] if isinstance(op, SearchOp) else None for op in ops]
+
+
+@pytest.mark.asyncio
+async def test_slow_top_up_lets_the_turn_go_on_and_finishes_in_background(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """
+    A top-up slower than the wait costs one turn the wait, once (#1289).
+
+    It used to be dropped whole at the limit, so each request waited again.
+    """
+    entity = _top_up_entity()
+    gate = asyncio.Semaphore(1)
+    store = _SlowStore(gate)
+    rd = _index_runtime_data(store=store)
+    names = ("HassA", "HassB", "HassC")
+
+    with (
+        patch(f"{_CONV}.async_dispatcher_send") as send,
+        patch(f"{_CONV}._TOOL_INDEX_DELTA_WAIT_S", 0.1),
+        patch(f"{_CONV}._TOOL_INDEX_DELTA_FAST_S", -1.0),
+        caplog.at_level(logging.WARNING, logger=_CONV),
+    ):
+        await entity._async_index_tools(MagicMock(), rd, _loaded_llm_api(*names))
+
+        # The turn is released with the write still running, and what was
+        # written so far is recorded already.
+        assert set(rd.tool_content_hashes) == {"assist::HassA"}
+        assert rd.tool_index_ready is True
+        assert rd.tool_indexing_in_progress is True
+        (record,) = caplog.records
+        assert record.exc_info is None
+        assert "continues in the background" in record.getMessage()
+
+        # The next turn neither waits nor starts a second write.
+        first_task = rd.tool_index_task
+        await entity._async_index_tools(MagicMock(), rd, _loaded_llm_api(*names))
+        assert rd.tool_index_task is first_task
+
+        # The turn's tool search waits for the one tool being written, and no
+        # other is started while the turn runs.
+        rd.turns_idle.clear()
+        search = asyncio.create_task(store.asearch(("system", "tools"), query="q"))
+        await asyncio.sleep(0)
+        gate.release()
+        gate.release()
+        await asyncio.wait_for(search, 1)
+        await asyncio.sleep(0.05)
+        assert store.written == ["assist::HassA", "assist::HassB"]
+        assert "assist::HassB" in rd.tool_content_hashes
+
+        # The turn over, the rest is written.
+        rd.turns_idle.set()
+        await asyncio.wait_for(rd.tool_index_task, 1)
+
+    assert set(rd.tool_content_hashes) == {f"assist::{name}" for name in names}
+    assert store.written == [f"assist::{name}" for name in names]
+    assert rd.tool_indexing_in_progress is False
+    assert send.call_args.args[2:4] == ("ready", 3)
+
+
+@pytest.mark.asyncio
+async def test_top_up_that_fails_partway_keeps_what_it_wrote() -> None:
+    """The next turn writes only the tools the failed top-up did not (#1289)."""
+    entity = _top_up_entity()
+    written: list[str] = []
+    down = True
+
+    async def _put(*_args: Any, key: str, **_kwargs: Any) -> None:
+        if down and key.endswith("HassB"):
+            msg = "timed out"
+            raise EmbeddingsTimedOutError(msg)
+        written.append(key)
+
+    rd = _index_runtime_data(store=types.SimpleNamespace(aput=_put))
+    llm_api = _loaded_llm_api("HassA", "HassB")
+
+    with patch(f"{_CONV}.async_dispatcher_send"):
+        await entity._async_index_tools(MagicMock(), rd, llm_api)
+        assert set(rd.tool_content_hashes) == {"assist::HassA"}
+        assert rd.tool_indexing_in_progress is False
+        down = False
+        await entity._async_index_tools(MagicMock(), rd, llm_api)
+
+    assert written == ["assist::HassA", "assist::HassB"]
+    assert set(rd.tool_content_hashes) == {"assist::HassA", "assist::HassB"}
+
+
+@pytest.mark.asyncio
+async def test_an_embedder_switch_stops_a_running_top_up() -> None:
+    """A top-up of the old embedder records nothing after the switch (#1289)."""
+    entity = _top_up_entity()
+    gate = asyncio.Semaphore(1)
+    rd = _index_runtime_data(store=_SlowStore(gate))
 
     with (
         patch(f"{_CONV}.async_dispatcher_send"),
+        patch(f"{_CONV}._TOOL_INDEX_DELTA_WAIT_S", 0.1),
         patch(
-            f"{_CONV}.gather_store_puts_in_chunks",
-            new=AsyncMock(side_effect=asyncio.CancelledError),
+            "custom_components.home_generative_agent.core.utils.async_dispatcher_send"
         ),
-        pytest.raises(asyncio.CancelledError),
     ):
         await entity._async_index_tools(
-            MagicMock(), rd, _loaded_llm_api("HassStartTimer")
+            MagicMock(), rd, _loaded_llm_api("HassA", "HassB")
+        )
+        assert rd.tool_content_hashes
+        mark_tool_index_stale(MagicMock(), rd)
+        gate.release()
+        with pytest.raises(asyncio.CancelledError):
+            await rd.tool_index_task
+
+    assert rd.tool_content_hashes == {}
+    assert rd.tool_index_ready is False
+    assert rd.tool_indexing_in_progress is False
+
+
+@pytest.mark.asyncio
+async def test_a_top_up_after_the_unload_writes_nothing() -> None:
+    """A turn that outlived its entry starts no write on the closed pool."""
+    entity = _top_up_entity()
+    rd = _index_runtime_data(pool=MagicMock(closed=True))
+
+    with patch(f"{_CONV}.async_dispatcher_send") as send:
+        await entity._async_index_tools(MagicMock(), rd, _loaded_llm_api("HassA"))
+
+    entity.hass.async_create_background_task.assert_not_called()
+    # No "indexing" that nothing would follow on the reloaded entry's sensor.
+    send.assert_not_called()
+    assert rd.tool_indexing_in_progress is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("limit", "sizes"), [(60.0, [1, 4, 4, 1]), (-1.0, [1] * 10)])
+async def test_top_up_batches_only_while_the_embedder_is_fast(
+    limit: float, sizes: list[int]
+) -> None:
+    """A fast provider gets batches; a slow one is never held for more than one."""
+    entity = _top_up_entity()
+    rd = _index_runtime_data(store=types.SimpleNamespace(aput=AsyncMock()))
+    batches: list[int] = []
+
+    async def _write(tasks: list[Any]) -> None:
+        batches.append(len(tasks))
+
+    with (
+        patch(f"{_CONV}.async_dispatcher_send"),
+        patch(f"{_CONV}.gather_store_puts_in_chunks", new=_write),
+        patch(f"{_CONV}._TOOL_INDEX_DELTA_FAST_S", limit),
+    ):
+        await entity._async_index_tools(
+            MagicMock(), rd, _loaded_llm_api(*(f"Hass{i}" for i in range(10)))
         )
 
-    assert rd.tool_indexing_in_progress is False
-    assert rd.tool_index_failed is False
+    assert batches == sizes
+    assert len(rd.tool_content_hashes) == 10
+
+
+def test_turns_idle_is_set_only_with_no_turn_running() -> None:
+    """Overlapping turns hold a background top-up until the last ends (#1289)."""
+    required: dict[str, Any] = {
+        field.name: None
+        for field in dataclasses.fields(HGAData)
+        if field.default is dataclasses.MISSING
+        and field.default_factory is dataclasses.MISSING
+    }
+    rd = HGAData(**required)
+    assert rd.turns_idle.is_set()
+    with rd.turn_active():
+        with rd.turn_active():
+            assert not rd.turns_idle.is_set()
+        assert not rd.turns_idle.is_set()
+    assert rd.turns_idle.is_set()
 
 
 @pytest.mark.asyncio
@@ -1462,7 +1656,7 @@ async def test_index_tools_waits_out_a_timed_out_pass() -> None:
 @pytest.mark.asyncio
 async def test_index_tools_retry_time_does_not_hold_back_a_ready_top_up() -> None:
     """A ready index still writes a missing tool inline (#969)."""
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={})
     rd.tool_index_retry_after = monotonic() + 60
 
@@ -1486,7 +1680,7 @@ async def test_a_top_up_an_unavailable_chain_refused_logs_no_traceback(
     caplog: pytest.LogCaptureFixture, error: Exception, *, traceback: bool
 ) -> None:
     """The chain logged why; other write failures keep their traceback (#969)."""
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={})
 
     with (
@@ -1653,7 +1847,7 @@ async def test_index_tools_poisoned_tool_does_not_starve_neighbors() -> None:
     queue pass — the healthy neighbor's key stays missing forever and the
     top-up re-fires every turn (the very bug the top-up exists to fix).
     """
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={})
 
     llm_api = _loaded_llm_api("HassStartTimer", "HassPauseTimer")
@@ -1678,7 +1872,7 @@ async def test_index_tools_poisoned_tool_does_not_starve_neighbors() -> None:
 @pytest.mark.asyncio
 async def test_delta_write_failure_sends_terminal_ready_signal() -> None:
     """A failed delta write must not leave the sensor stuck on 'indexing'."""
-    entity = _index_entity()
+    entity = _top_up_entity()
     rd = _index_runtime_data(tool_content_hashes={"assist::HassCancelAllTimers": "h1"})
 
     with (
@@ -4018,6 +4212,7 @@ def _schema_first_turn(
             options={CONF_SCHEMA_FIRST_YAML: True},
             pending_actions=pending,
             model_deployments={},
+            turn_active=contextlib.nullcontext,
             chat_model=types.SimpleNamespace(bind_tools=MagicMock()),
             chat_has_provider=True,
             chat_model_options={},
@@ -4597,7 +4792,7 @@ def test_the_top_up_indexes_by_this_turns_remote_judgement() -> None:
 @pytest.mark.asyncio
 async def test_a_renamed_remote_server_is_indexed_again() -> None:
     """Renaming a remote MCP entry re-indexes its tools on the next turn."""
-    entity = _index_entity()
+    entity = _top_up_entity()
     instance: Any = types.SimpleNamespace(
         api=types.SimpleNamespace(name="home-assistant"),
         tools=[

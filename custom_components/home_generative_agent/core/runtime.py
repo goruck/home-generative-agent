@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    import asyncio
+    from collections.abc import Iterator
 
     import httpx
     from homeassistant.config_entries import ConfigEntry
@@ -49,6 +51,12 @@ if TYPE_CHECKING:
     from .embedding_record import EmbeddingFallbackGate, EmbeddingFingerprint
     from .provider_stall import ProviderStallTracker
     from .video_analyzer import VideoAnalyzer
+
+
+def _set_event() -> asyncio.Event:
+    event = asyncio.Event()
+    event.set()
+    return event
 
 
 @dataclass
@@ -113,6 +121,10 @@ class HGAData:
     # (any options change) otherwise closes the pool under the write and the
     # task dies with PoolClosed, logged as a failed index.
     tool_index_task: asyncio.Task[None] | None = None
+    # Conversation turns running now, and the event set while there are none:
+    # a top-up no turn waits for writes only between turns (#1289).
+    active_turns: int = 0
+    turns_idle: asyncio.Event = field(default_factory=_set_event)
     # The memory store's embedding client (the fallback chain), the primary's
     # own client the re-embed uses, and the model the store should hold, for
     # the store's model record (#855); and the re-embed in flight, which the
@@ -145,6 +157,18 @@ class HGAData:
     # The hourly prune of old camera captions (#709), cancelled at unload
     # before the pool it deletes on is closed.
     caption_prune_task: asyncio.Task[None] | None = None
+
+    @contextmanager
+    def turn_active(self) -> Iterator[None]:
+        """Mark a conversation turn as running (#1289)."""
+        self.active_turns += 1
+        self.turns_idle.clear()
+        try:
+            yield
+        finally:
+            self.active_turns -= 1
+            if not self.active_turns:
+                self.turns_idle.set()
 
 
 type HGAConfigEntry = ConfigEntry[HGAData]

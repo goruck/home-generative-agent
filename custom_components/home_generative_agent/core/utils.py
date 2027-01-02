@@ -2731,7 +2731,7 @@ def loads_model_json_object(text: str) -> dict[str, Any]:
     return cast("dict[str, Any]", payload)
 
 
-def _close_pending_coroutines(tasks: list[Any]) -> None:
+def close_pending_coroutines(tasks: list[Any]) -> None:
     """Close never-awaited coroutines so abandoned writes cannot leak warnings."""
     for task in tasks:
         close_fn = getattr(task, "close", None)
@@ -2765,7 +2765,7 @@ async def gather_store_puts_in_chunks(
             # the chunks never scheduled (the except below covers it).
             await asyncio.sleep(sleep_s)
     except BaseException:
-        _close_pending_coroutines(tasks[i + chunk_size :])
+        close_pending_coroutines(tasks[i + chunk_size :])
         raise
 
 

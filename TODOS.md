@@ -441,7 +441,7 @@
 
 Two adjacent gaps from the same review, same disposition (document + defer): (5) concurrent turns — while turn A's inline delta is writing, turn B from a *different* device-class short-circuits on `tool_indexing_in_progress` and proceeds without its own gated tools for that one turn (pre-fix behavior; self-heals on B's next turn); fixing needs per-key coordination or awaiting the active delta then recomputing. (6) a transient failure during the *startup* index run latches `tool_index_failed` until reload, which now also disables per-turn top-ups — startup deserves a retry/backoff instead of a one-shot latch.
 
-And two writer-consistency gaps: (7) `_mark_tool_index_stale` (embedding-provider switch) clears hashes with no generation/epoch guard, so an in-flight index write that completes after the switch marks old-provider rows current (and the background leg re-latches `tool_index_ready`), silently mixing embedding spaces until restart — pre-existing on the startup leg, window widened by the per-turn delta writer; fix wants a generation counter checked before `update()`/`ready=True`. (8) a partially-failed delta write commits zero hashes, so already-written chunks are re-embedded next turn — converges, but a per-chunk `(task, key)` commit would stop burning embedding quota under a flaky provider.
+And writer-consistency gaps: (7) `_mark_tool_index_stale` (embedding-provider switch) clears hashes with no generation/epoch guard, so an in-flight index write that completes after the switch marks old-provider rows current (and the background leg re-latches `tool_index_ready`), silently mixing embedding spaces until restart — pre-existing on the startup leg, window widened by the per-turn delta writer; fix wants a generation counter checked before `update()`/`ready=True`. (8) done in #1289: a top-up records each tool as it is written. (9) `_queue_api_instance_tools` updates `tool_index_houses` before the write, so when re-indexing a renamed remote server (#848) fails, its tools keep their old hashes, count as indexed, and are not queued again until a restart; fix by dropping the hashes of the tools a failed top-up did not write.
 
 **Resolution of gap (3) (v3.41.1):** shipped. The full discovery pass now
 deletes index rows whose keys were not seen this pass, scoped to api_ids that
@@ -452,8 +452,8 @@ ranks and truncates to the retrieval limit BEFORE that filter runs, so a dead
 row consumes a retrieval slot and then vanishes. HA 2026.9's rename of every
 built-in tool to `<domain>__<Name>` turned that from a rare nuisance into a
 complete shadow index that outranked the live rows (same embedding text, one
-prefix shorter) and starved the model of real tools. Gaps (1), (2) and (4-8)
-are still open.
+prefix shorter) and starved the model of real tools. Gaps (1), (2), (4-7)
+and (9) are still open.
 
 **Status (2026-11-09):** (3) is done, and so is cancelling a background build on a provider switch. (1), (2) and (4) and the later items stay open.
 
@@ -1105,13 +1105,13 @@ Also: `_anomaly_type_for_state` attributes every image-entity wake-up to `unknow
 
 ---
 
-### Tool index writes that the unload still cannot stop: the inline delta and a failed setup
+### Tool index writes that the unload still cannot stop: a failed setup
 
-**What:** The unload now cancels the background index write and the store's batch worker before the pool closes (see the Completed entry "Tool index background task outlives a config-entry reload"). Two writers remain outside that: the inline delta write (`_async_write_tool_index_delta`, awaited inside a conversation turn, which platform unload does not cancel), and a setup that fails after the conversation platform scheduled the startup build (Home Assistant then runs the on-unload callbacks, not `async_unload_entry`, so nothing cancels the task or closes the pool). Both end in `PoolClosed` on the old generation: the inline path logs a warning and does not latch `tool_index_failed`; the failed-setup path can keep embedding on the dead generation while the retry builds its own.
+**What:** The unload cancels the background index write, the per-turn top-up (a background task since #1289) and the store's batch worker before the pool closes (see the Completed entry "Tool index background task outlives a config-entry reload"). One case remains outside that: a setup that fails after the conversation platform scheduled the startup build. Home Assistant then runs the on-unload callbacks, not `async_unload_entry`, so nothing cancels the task or closes the pool, and it can keep embedding on the dead generation while the retry builds its own.
 
-**Why:** Surfaced by the Codex and Claude passes on the tool-index race PR; left out of that fix to keep it small. Neither is a reload-time regression: the inline path is rare (a per-turn top-up racing an options change) and the failed-setup path needs setup to fail after the platform forwarded.
+**Why:** Surfaced by the Codex and Claude passes on the tool-index race PR; left out of that fix to keep it small. Not a reload-time regression: it needs setup to fail after the platform forwarded.
 
-**How to apply:** Register the cancel as an on-unload callback at the point the task is created (covers the failed-setup path), and make the inline delta write shield-and-await or check `pool.closed` before each chunk.
+**How to apply:** Register the cancel as an on-unload callback at the point the task is created.
 
 **Effort:** S
 **Priority:** P3
